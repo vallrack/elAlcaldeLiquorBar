@@ -138,21 +138,7 @@ DO $$ BEGIN
     ALTER TABLE public.cash_sessions ALTER COLUMN status SET DEFAULT 'abierta';
 EXCEPTION WHEN others THEN null; END $$;
 
-DO $$ 
-DECLARE
-    pol RECORD;
-BEGIN
-    FOR pol IN 
-        SELECT policyname 
-        FROM pg_policies 
-        WHERE tablename = 'profiles' AND schemaname = 'public'
-    LOOP
-        EXECUTE format('DROP POLICY IF EXISTS %I ON public.profiles;', pol.policyname);
-    END LOOP;
-    ALTER TABLE public.profiles ALTER COLUMN role DROP DEFAULT;
-    ALTER TABLE public.profiles ALTER COLUMN role TYPE TEXT USING role::text;
-    ALTER TABLE public.profiles ALTER COLUMN role SET DEFAULT 'toma_pedidos';
-EXCEPTION WHEN others THEN null; END $$;
+
 
 DO $$ BEGIN
     ALTER TABLE public.sales ALTER COLUMN payment_method DROP DEFAULT;
@@ -186,7 +172,11 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+DECLARE
+    v_role_text TEXT;
 BEGIN
+    v_role_text := COALESCE(NEW.raw_user_meta_data->>'role', 'toma_pedidos');
+
     INSERT INTO public.profiles (id, full_name, username, pin_code, pin_email, role, active)
     VALUES (
         NEW.id,
@@ -194,14 +184,14 @@ BEGIN
         COALESCE(NEW.raw_user_meta_data->>'username', split_part(NEW.email, '@', 1)),
         COALESCE(NEW.raw_user_meta_data->>'pin_code', '1234'),
         NEW.email,
-        COALESCE(NEW.raw_user_meta_data->>'role', 'toma_pedidos'),
+        v_role_text::user_role,
         true
     )
     ON CONFLICT (id) DO UPDATE SET
         full_name = COALESCE(EXCLUDED.full_name, public.profiles.full_name),
         pin_code = COALESCE(EXCLUDED.pin_code, public.profiles.pin_code),
         pin_email = EXCLUDED.pin_email,
-        role = COALESCE(EXCLUDED.role, public.profiles.role);
+        role = EXCLUDED.role;
     RETURN NEW;
 END;
 $$;
