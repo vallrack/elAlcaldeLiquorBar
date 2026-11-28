@@ -92,18 +92,25 @@ ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFA
 
 -- Normalización de tipos para evitar errores 22P02 de enums previos
 DO $$ BEGIN
+    ALTER TABLE public.sales ALTER COLUMN status DROP DEFAULT;
     ALTER TABLE public.sales ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+    ALTER TABLE public.sales ALTER COLUMN status SET DEFAULT 'pendiente';
 EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
+    ALTER TABLE public.cash_sessions ALTER COLUMN status DROP DEFAULT;
     ALTER TABLE public.cash_sessions ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+    ALTER TABLE public.cash_sessions ALTER COLUMN status SET DEFAULT 'abierta';
 EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
+    ALTER TABLE public.profiles ALTER COLUMN role DROP DEFAULT;
     ALTER TABLE public.profiles ALTER COLUMN role TYPE VARCHAR(50) USING role::text;
+    ALTER TABLE public.profiles ALTER COLUMN role SET DEFAULT 'toma_pedidos';
 EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
+    ALTER TABLE public.sales ALTER COLUMN payment_method DROP DEFAULT;
     ALTER TABLE public.sales ALTER COLUMN payment_method TYPE VARCHAR(50) USING payment_method::text;
 EXCEPTION WHEN others THEN null; END $$;
 
@@ -380,7 +387,7 @@ BEGIN
             END IF;
         END LOOP;
 
-        IF v_sale.payment_method = 'efectivo' AND v_sale.cash_session_id IS NOT NULL THEN
+        IF v_sale.payment_method::text = 'efectivo' AND v_sale.cash_session_id IS NOT NULL THEN
             UPDATE public.cash_sessions SET expected_cash = GREATEST(0, expected_cash - v_sale.total) WHERE id = v_sale.cash_session_id;
         END IF;
     END IF;
@@ -586,15 +593,15 @@ CREATE POLICY "Authenticated read audit" ON public.audit_logs FOR SELECT TO auth
 -- Políticas de escritura operativa
 DROP POLICY IF EXISTS "Admin manage products" ON public.products;
 CREATE POLICY "Admin manage products" ON public.products FOR ALL TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('super_admin', 'admin')));
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin')));
 
 DROP POLICY IF EXISTS "Cashier manage sessions" ON public.cash_sessions;
 CREATE POLICY "Cashier manage sessions" ON public.cash_sessions FOR ALL TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('super_admin', 'admin', 'cajero', 'cashier')));
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero', 'cashier')));
 
 DROP POLICY IF EXISTS "Cashier manage expenses" ON public.expenses;
 CREATE POLICY "Cashier manage expenses" ON public.expenses FOR ALL TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('super_admin', 'admin', 'cajero', 'cashier')));
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero', 'cashier')));
 
 -- ==============================================================================
 -- 11. DATOS SEMILLA INICIALES
