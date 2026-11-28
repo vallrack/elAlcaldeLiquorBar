@@ -90,6 +90,41 @@ ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS amount NUMERIC(12, 2) DEFAU
 ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS from_cash_drawer BOOLEAN DEFAULT true;
 ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
 
+-- Tabla categories
+CREATE TABLE IF NOT EXISTS public.categories (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE public.categories ADD COLUMN IF NOT EXISTS name VARCHAR(100);
+ALTER TABLE public.categories ADD COLUMN IF NOT EXISTS slug VARCHAR(100);
+ALTER TABLE public.categories ADD COLUMN IF NOT EXISTS display_order INT DEFAULT 0;
+ALTER TABLE public.categories ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+
+-- Tabla combo_items
+CREATE TABLE IF NOT EXISTS public.combo_items (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE public.combo_items ADD COLUMN IF NOT EXISTS parent_combo_id UUID;
+ALTER TABLE public.combo_items ADD COLUMN IF NOT EXISTS component_product_id UUID;
+ALTER TABLE public.combo_items ADD COLUMN IF NOT EXISTS quantity_deducted NUMERIC(12, 2) DEFAULT 1.00;
+
+-- Tabla stock_movements
+CREATE TABLE IF NOT EXISTS public.stock_movements (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS product_id UUID;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS type VARCHAR(50);
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS quantity NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS stock_before NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS stock_after NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS reference_id UUID;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS user_id UUID;
+ALTER TABLE public.stock_movements ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+
+-- Tabla audit_logs
+CREATE TABLE IF NOT EXISTS public.audit_logs (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS user_id UUID;
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS action VARCHAR(100);
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS target_entity VARCHAR(100);
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS target_id UUID;
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS details JSONB;
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS reason TEXT;
+ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+
 -- Normalización de tipos para evitar errores 22P02 de enums previos
 DO $$ BEGIN
     ALTER TABLE public.sales ALTER COLUMN status DROP DEFAULT;
@@ -119,54 +154,20 @@ UPDATE public.products SET stock = stock_current WHERE (stock IS NULL OR stock =
 UPDATE public.products SET active = is_active WHERE active IS NULL;
 UPDATE public.sales SET completed_at = COALESCE(paid_at, created_at) WHERE completed_at IS NULL;
 UPDATE public.cash_sessions SET cashier_id = user_id WHERE cashier_id IS NULL AND user_id IS NOT NULL;
+UPDATE public.categories SET slug = lower(regexp_replace(COALESCE(name, 'cat'), '[^a-zA-Z0-9]+', '-', 'g')) WHERE slug IS NULL;
 
 -- 3. SECUENCIA PARA FACTURACIÓN
 CREATE SEQUENCE IF NOT EXISTS public.invoice_seq START 101;
 ALTER TABLE public.sales ALTER COLUMN invoice_number SET DEFAULT nextval('public.invoice_seq');
 
--- 4. CATEGORÍAS
-CREATE TABLE IF NOT EXISTS public.categories (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name VARCHAR(100) NOT NULL,
-    slug VARCHAR(100) UNIQUE NOT NULL,
-    display_order INT DEFAULT 0,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
-);
+-- 4. CATEGORÍAS & CONSTRAINTS IDEMPOTENTES
+DO $$ BEGIN
+    ALTER TABLE public.categories ADD CONSTRAINT uq_categories_slug UNIQUE (slug);
+EXCEPTION WHEN others THEN null; END $$;
 
--- 5. COMBOS
-CREATE TABLE IF NOT EXISTS public.combo_items (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    parent_combo_id UUID NOT NULL,
-    component_product_id UUID NOT NULL,
-    quantity_deducted NUMERIC(12, 2) NOT NULL DEFAULT 1.00,
-    CONSTRAINT uq_combo_component UNIQUE (parent_combo_id, component_product_id)
-);
-
--- 6. KARDEX / MOVIMIENTOS DE INVENTARIO
-CREATE TABLE IF NOT EXISTS public.stock_movements (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    product_id UUID NOT NULL,
-    type VARCHAR(50) NOT NULL,
-    quantity NUMERIC(12, 2) NOT NULL,
-    stock_before NUMERIC(12, 2) NOT NULL,
-    stock_after NUMERIC(12, 2) NOT NULL,
-    reason TEXT,
-    reference_id UUID,
-    user_id UUID,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
-);
-
--- 7. AUDITORÍA
-CREATE TABLE IF NOT EXISTS public.audit_logs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID,
-    action VARCHAR(100) NOT NULL,
-    target_entity VARCHAR(100) NOT NULL,
-    target_id UUID,
-    details JSONB,
-    reason TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
-);
+DO $$ BEGIN
+    ALTER TABLE public.combo_items ADD CONSTRAINT uq_combo_component UNIQUE (parent_combo_id, component_product_id);
+EXCEPTION WHEN others THEN null; END $$;
 
 -- 8. TRIGGER DE AUTENTICACIÓN PARA PERFILES
 CREATE OR REPLACE FUNCTION public.handle_new_user()
@@ -614,7 +615,10 @@ INSERT INTO public.categories (id, name, slug, display_order) VALUES
 ('c0000000-0000-0000-0000-000000000005', 'Hielo y Mezcladores', 'mezcladores', 5),
 ('c0000000-0000-0000-0000-000000000006', 'Pasabocas y Snacks', 'pasabocas', 6),
 ('c0000000-0000-0000-0000-000000000007', 'Combos y Promociones', 'combos', 7)
-ON CONFLICT (slug) DO NOTHING;
+ON CONFLICT (id) DO UPDATE SET
+    name = EXCLUDED.name,
+    slug = COALESCE(public.categories.slug, EXCLUDED.slug),
+    display_order = EXCLUDED.display_order;
 
 INSERT INTO public.products (id, barcode, name, category_id, presentation, cost_price, sale_price, stock, min_stock_alert, is_combo) VALUES
 ('p0000000-0000-0000-0000-000000000001', '7702001001', 'Aguardiente Antioqueño Azul', 'c0000000-0000-0000-0000-000000000001', '750ml', 42000, 65000, 48, 10, false),
@@ -625,10 +629,10 @@ INSERT INTO public.products (id, barcode, name, category_id, presentation, cost_
 ('p0000000-0000-0000-0000-000000000006', '7702001006', 'Agua Tónica / Ginger Ale', 'c0000000-0000-0000-0000-000000000005', '300ml', 2500, 5000, 80, 15, false),
 ('p0000000-0000-0000-0000-000000000007', '7702001007', 'Bolsa de Hielo Gourmet', 'c0000000-0000-0000-0000-000000000005', '3kg', 3000, 7000, 35, 8, false),
 ('p0000000-0000-0000-0000-000000000008', '7702001008', 'Combo Ron Rumbero (Ron + 2 Tónicas + Hielo)', 'c0000000-0000-0000-0000-000000000007', 'Combo', 63000, 99000, 0, 0, true)
-ON CONFLICT (barcode) DO NOTHING;
+ON CONFLICT (id) DO NOTHING;
 
-INSERT INTO public.combo_items (parent_combo_id, component_product_id, quantity_deducted) VALUES
-('p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000002', 1),
-('p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000006', 2),
-('p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000007', 1)
-ON CONFLICT (parent_combo_id, component_product_id) DO NOTHING;
+INSERT INTO public.combo_items (id, parent_combo_id, component_product_id, quantity_deducted) VALUES
+('b0000000-0000-0000-0000-000000000001', 'p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000002', 1),
+('b0000000-0000-0000-0000-000000000002', 'p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000006', 2),
+('b0000000-0000-0000-0000-000000000003', 'p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000007', 1)
+ON CONFLICT (id) DO NOTHING;
