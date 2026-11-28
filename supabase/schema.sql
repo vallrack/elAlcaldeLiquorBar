@@ -174,22 +174,24 @@ CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
+SET search_path = public
 AS $$
 BEGIN
     INSERT INTO public.profiles (id, full_name, username, pin_code, pin_email, role, active)
     VALUES (
         NEW.id,
         COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1)),
-        NEW.raw_user_meta_data->>'username',
-        NEW.raw_user_meta_data->>'pin_code',
+        COALESCE(NEW.raw_user_meta_data->>'username', split_part(NEW.email, '@', 1)),
+        COALESCE(NEW.raw_user_meta_data->>'pin_code', '1234'),
         NEW.email,
         COALESCE(NEW.raw_user_meta_data->>'role', 'toma_pedidos'),
         true
     )
     ON CONFLICT (id) DO UPDATE SET
-        full_name = EXCLUDED.full_name,
+        full_name = COALESCE(EXCLUDED.full_name, public.profiles.full_name),
+        pin_code = COALESCE(EXCLUDED.pin_code, public.profiles.pin_code),
         pin_email = EXCLUDED.pin_email,
-        role = COALESCE(public.profiles.role, EXCLUDED.role);
+        role = COALESCE(EXCLUDED.role, public.profiles.role);
     RETURN NEW;
 END;
 $$;
