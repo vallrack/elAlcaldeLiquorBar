@@ -138,9 +138,19 @@ DO $$ BEGIN
     ALTER TABLE public.cash_sessions ALTER COLUMN status SET DEFAULT 'abierta';
 EXCEPTION WHEN others THEN null; END $$;
 
-DO $$ BEGIN
+DO $$ 
+DECLARE
+    pol RECORD;
+BEGIN
+    FOR pol IN 
+        SELECT policyname 
+        FROM pg_policies 
+        WHERE tablename = 'profiles' AND schemaname = 'public'
+    LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON public.profiles;', pol.policyname);
+    END LOOP;
     ALTER TABLE public.profiles ALTER COLUMN role DROP DEFAULT;
-    ALTER TABLE public.profiles ALTER COLUMN role TYPE VARCHAR(50) USING role::text;
+    ALTER TABLE public.profiles ALTER COLUMN role TYPE TEXT USING role::text;
     ALTER TABLE public.profiles ALTER COLUMN role SET DEFAULT 'toma_pedidos';
 EXCEPTION WHEN others THEN null; END $$;
 
