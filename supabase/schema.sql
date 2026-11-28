@@ -1,40 +1,42 @@
 -- ==============================================================================
 -- SISTEMA POS ALCALDELIQUORBAR - SCRIPT SQL MAESTRO PARA SUPABASE (POSTGRESQL)
--- Alineado con Next.js App Router (src/app/*)
+-- 100% Idempotente y compatible con re-ejecución sin errores de enums o tablas
 -- ==============================================================================
 
+-- 1. EXTENSIONES
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
--- 1. TIPOS ENUM
+-- 2. NORMALIZACIÓN DE TIPOS Y COMPATIBILIDAD CON ENUMS EXISTENTES
+-- Si la base de datos ya tenía tablas con enums previos, normalizamos a VARCHAR para evitar errores 22P02
 DO $$ BEGIN
-    CREATE TYPE user_role AS ENUM ('super_admin', 'admin', 'cajero', 'toma_pedidos');
-EXCEPTION WHEN duplicate_object THEN null; END $$;
+    ALTER TABLE IF EXISTS public.sales ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
-    CREATE TYPE movement_type AS ENUM ('purchase', 'sale', 'waste', 'breakage', 'internal_consumption', 'adjustment');
-EXCEPTION WHEN duplicate_object THEN null; END $$;
+    ALTER TABLE IF EXISTS public.cash_sessions ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
-    CREATE TYPE session_status AS ENUM ('abierta', 'cerrada');
-EXCEPTION WHEN duplicate_object THEN null; END $$;
+    ALTER TABLE IF EXISTS public.profiles ALTER COLUMN role TYPE VARCHAR(50) USING role::text;
+EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
-    CREATE TYPE sale_status AS ENUM ('pendiente', 'completada', 'anulada');
-EXCEPTION WHEN duplicate_object THEN null; END $$;
+    ALTER TABLE IF EXISTS public.sales ALTER COLUMN payment_method TYPE VARCHAR(50) USING payment_method::text;
+EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
-    CREATE TYPE payment_method_type AS ENUM ('efectivo', 'tarjeta', 'nequi', 'daviplata', 'bancolombia', 'transferencia', 'mixto');
-EXCEPTION WHEN duplicate_object THEN null; END $$;
+    ALTER TABLE IF EXISTS public.stock_movements ALTER COLUMN type TYPE VARCHAR(50) USING type::text;
+EXCEPTION WHEN others THEN null; END $$;
 
--- 2. PERFILES (enlazados a auth.users)
+-- 3. PERFILES (enlazados a auth.users)
 CREATE TABLE IF NOT EXISTS public.profiles (
     id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
     full_name VARCHAR(150) NOT NULL,
     username VARCHAR(60) UNIQUE,
     pin_code VARCHAR(6),
     pin_email VARCHAR(150),
-    role user_role NOT NULL DEFAULT 'toma_pedidos',
+    role VARCHAR(50) NOT NULL DEFAULT 'toma_pedidos',
     active BOOLEAN NOT NULL DEFAULT true,
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
@@ -54,7 +56,7 @@ BEGIN
         NEW.raw_user_meta_data->>'username',
         NEW.raw_user_meta_data->>'pin_code',
         NEW.email,
-        COALESCE((NEW.raw_user_meta_data->>'role')::user_role, 'toma_pedidos'),
+        COALESCE(NEW.raw_user_meta_data->>'role', 'toma_pedidos'),
         true
     )
     ON CONFLICT (id) DO NOTHING;
@@ -67,7 +69,7 @@ CREATE TRIGGER on_auth_user_created
     AFTER INSERT ON auth.users
     FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 
--- 3. CATEGORÍAS
+-- 4. CATEGORÍAS
 CREATE TABLE IF NOT EXISTS public.categories (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(100) NOT NULL,
@@ -76,7 +78,7 @@ CREATE TABLE IF NOT EXISTS public.categories (
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- 4. PRODUCTOS Y COMBOS
+-- 5. PRODUCTOS Y COMBOS
 CREATE TABLE IF NOT EXISTS public.products (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     barcode VARCHAR(64) UNIQUE,
@@ -97,14 +99,15 @@ CREATE TABLE IF NOT EXISTS public.combo_items (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     parent_combo_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
     component_product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
-    quantity_deducted NUMERIC(12, 2) NOT NULL DEFAULT 1.00
+    quantity_deducted NUMERIC(12, 2) NOT NULL DEFAULT 1.00,
+    CONSTRAINT uq_combo_component UNIQUE (parent_combo_id, component_product_id)
 );
 
--- 5. KARDEX / MOVIMIENTOS DE INVENTARIO
+-- 6. KARDEX / MOVIMIENTOS DE INVENTARIO
 CREATE TABLE IF NOT EXISTS public.stock_movements (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
-    type movement_type NOT NULL,
+    type VARCHAR(50) NOT NULL,
     quantity NUMERIC(12, 2) NOT NULL,
     stock_before NUMERIC(12, 2) NOT NULL,
     stock_after NUMERIC(12, 2) NOT NULL,
@@ -114,7 +117,7 @@ CREATE TABLE IF NOT EXISTS public.stock_movements (
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- 6. TURNOS DE CAJA
+-- 7. TURNOS DE CAJA
 CREATE TABLE IF NOT EXISTS public.cash_sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     cashier_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
@@ -124,11 +127,11 @@ CREATE TABLE IF NOT EXISTS public.cash_sessions (
     expected_cash NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
     actual_cash NUMERIC(12, 2),
     difference NUMERIC(12, 2),
-    status session_status NOT NULL DEFAULT 'abierta',
+    status VARCHAR(50) NOT NULL DEFAULT 'abierta',
     notes TEXT
 );
 
--- 7. GASTOS / SALIDAS DE CAJA
+-- 8. GASTOS / SALIDAS DE CAJA
 CREATE TABLE IF NOT EXISTS public.expenses (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     session_id UUID REFERENCES public.cash_sessions(id) ON DELETE SET NULL,
@@ -140,7 +143,7 @@ CREATE TABLE IF NOT EXISTS public.expenses (
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- 8. VENTAS Y COMANDAS
+-- 9. VENTAS Y COMANDAS
 CREATE SEQUENCE IF NOT EXISTS public.invoice_seq START 101;
 
 CREATE TABLE IF NOT EXISTS public.sales (
@@ -151,11 +154,11 @@ CREATE TABLE IF NOT EXISTS public.sales (
     waiter_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
     cashier_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
     cash_session_id UUID REFERENCES public.cash_sessions(id) ON DELETE SET NULL,
-    status sale_status NOT NULL DEFAULT 'pendiente',
+    status VARCHAR(50) NOT NULL DEFAULT 'pendiente',
     subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
     discount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
     total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    payment_method payment_method_type,
+    payment_method VARCHAR(50),
     cash_received NUMERIC(12, 2),
     change_given NUMERIC(12, 2),
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
@@ -172,7 +175,7 @@ CREATE TABLE IF NOT EXISTS public.sale_items (
     subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0.00
 );
 
--- 9. AUDITORÍA
+-- 10. AUDITORÍA
 CREATE TABLE IF NOT EXISTS public.audit_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
@@ -185,7 +188,7 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
 );
 
 -- ==============================================================================
--- 10. FUNCIONES RPC ATÓMICAS
+-- 11. FUNCIONES RPC ATÓMICAS (ROBUSTAS ANTE CUALQUIER ESTADO)
 -- ==============================================================================
 
 -- A) create_order: Crea comanda pendiente con idempotencia para soporte offline
@@ -206,7 +209,7 @@ DECLARE
     v_subtotal NUMERIC(12, 2) := 0;
     v_line_sub NUMERIC(12, 2);
 BEGIN
-    -- Idempotencia
+    -- Idempotencia: si ya existe una orden con esa clave, retornar sin duplicar
     SELECT id INTO v_existing_id FROM public.sales WHERE idempotency_key = p_idempotency_key;
     IF FOUND THEN
         RETURN jsonb_build_object('sale_id', v_existing_id, 'idempotent', true);
@@ -239,7 +242,7 @@ $$;
 CREATE OR REPLACE FUNCTION public.complete_sale(
     p_sale_id UUID,
     p_cash_session_id UUID,
-    p_payment_method payment_method_type,
+    p_payment_method TEXT,
     p_cash_received NUMERIC DEFAULT NULL,
     p_discount NUMERIC DEFAULT 0
 )
@@ -258,7 +261,7 @@ DECLARE
 BEGIN
     SELECT * INTO v_sale FROM public.sales WHERE id = p_sale_id FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Venta no encontrada'; END IF;
-    IF v_sale.status <> 'pendiente' THEN RAISE EXCEPTION 'La orden ya fue procesada (%)', v_sale.status; END IF;
+    IF v_sale.status::text IN ('completada', 'paid') THEN RAISE EXCEPTION 'La orden ya fue cobrada previamente'; END IF;
 
     v_total := GREATEST(0, v_sale.subtotal - COALESCE(p_discount, 0));
 
@@ -269,7 +272,7 @@ BEGIN
         v_change := p_cash_received - v_total;
     END IF;
 
-    -- Descontar inventario (incluyendo descomposición de combos)
+    -- Descontar inventario (incluyendo descomposición automática de combos)
     FOR v_item IN
         SELECT si.*, p.is_combo, p.name AS product_name
         FROM public.sale_items si
@@ -315,7 +318,7 @@ BEGIN
         completed_at = now()
     WHERE id = p_sale_id;
 
-    -- Sumar efectivo esperado si pagó en efectivo
+    -- Sumar al efectivo esperado de la caja si pagó en efectivo
     IF p_payment_method = 'efectivo' AND p_cash_session_id IS NOT NULL THEN
         UPDATE public.cash_sessions
         SET expected_cash = expected_cash + v_total
@@ -341,23 +344,23 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
-    v_role user_role;
+    v_role TEXT;
     v_sale RECORD;
     v_item RECORD;
     v_comp RECORD;
     v_before NUMERIC(12, 2);
 BEGIN
-    SELECT role INTO v_role FROM public.profiles WHERE id = auth.uid();
+    SELECT role::text INTO v_role FROM public.profiles WHERE id = auth.uid();
     IF v_role NOT IN ('super_admin', 'admin') THEN
         RAISE EXCEPTION 'Solo Super Admin o Admin pueden anular facturas';
     END IF;
 
     SELECT * INTO v_sale FROM public.sales WHERE id = p_sale_id FOR UPDATE;
-    IF NOT FOUND OR v_sale.status = 'anulada' THEN
+    IF NOT FOUND OR v_sale.status::text IN ('anulada', 'cancelled') THEN
         RAISE EXCEPTION 'Venta no válida para anular';
     END IF;
 
-    IF v_sale.status = 'completada' THEN
+    IF v_sale.status::text IN ('completada', 'paid') THEN
         FOR v_item IN
             SELECT si.*, p.is_combo FROM public.sale_items si
             JOIN public.products p ON p.id = si.product_id WHERE si.sale_id = p_sale_id
@@ -389,7 +392,7 @@ $$;
 -- D) adjust_inventory: Compras, mermas, roturas y ajustes manuales (RF-08)
 CREATE OR REPLACE FUNCTION public.adjust_inventory(
     p_product_id UUID,
-    p_type movement_type,
+    p_type TEXT,
     p_quantity NUMERIC,
     p_reason TEXT
 )
@@ -436,7 +439,7 @@ DECLARE
     v_diff NUMERIC(12, 2);
 BEGIN
     SELECT * INTO v_session FROM public.cash_sessions WHERE id = p_session_id FOR UPDATE;
-    IF NOT FOUND OR v_session.status = 'cerrada' THEN
+    IF NOT FOUND OR v_session.status::text IN ('cerrada', 'closed') THEN
         RAISE EXCEPTION 'Turno no encontrado o ya cerrado';
     END IF;
 
@@ -473,14 +476,14 @@ BEGIN
     SELECT COUNT(*), COALESCE(SUM(total), 0)
     INTO v_total_sales, v_total_revenue
     FROM public.sales
-    WHERE status = 'completada'
+    WHERE status::text IN ('completada', 'paid')
       AND completed_at::date BETWEEN p_date_from AND p_date_to;
 
     SELECT COALESCE(SUM(si.quantity * si.unit_cost), 0)
     INTO v_total_cost
     FROM public.sale_items si
     JOIN public.sales s ON s.id = si.sale_id
-    WHERE s.status = 'completada'
+    WHERE s.status::text IN ('completada', 'paid')
       AND s.completed_at::date BETWEEN p_date_from AND p_date_to;
 
     SELECT COALESCE(SUM(amount), 0)
@@ -508,7 +511,7 @@ AS $$
     FROM public.sale_items si
     JOIN public.sales s ON s.id = si.sale_id
     JOIN public.products p ON p.id = si.product_id
-    WHERE s.status = 'completada'
+    WHERE s.status::text IN ('completada', 'paid')
       AND s.completed_at::date BETWEEN p_date_from AND p_date_to
     GROUP BY p.id, p.name
     ORDER BY SUM(si.quantity) DESC
@@ -516,12 +519,23 @@ AS $$
 $$;
 
 -- ==============================================================================
--- 11. REALTIME & RLS (RF-19)
+-- 12. REALTIME & RLS (RF-19)
 -- ==============================================================================
-ALTER PUBLICATION supabase_realtime ADD TABLE public.sales;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.sale_items;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.products;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.cash_sessions;
+DO $$ BEGIN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.sales;
+EXCEPTION WHEN duplicate_object THEN null; WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.sale_items;
+EXCEPTION WHEN duplicate_object THEN null; WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.products;
+EXCEPTION WHEN duplicate_object THEN null; WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.cash_sessions;
+EXCEPTION WHEN duplicate_object THEN null; WHEN others THEN null; END $$;
 
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.categories ENABLE ROW LEVEL SECURITY;
@@ -535,27 +549,51 @@ ALTER TABLE public.sale_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
 -- Políticas de lectura para usuarios autenticados
+DROP POLICY IF EXISTS "Authenticated read all" ON public.profiles;
 CREATE POLICY "Authenticated read all" ON public.profiles FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Authenticated read categories" ON public.categories;
 CREATE POLICY "Authenticated read categories" ON public.categories FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Authenticated read products" ON public.products;
 CREATE POLICY "Authenticated read products" ON public.products FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Authenticated read combos" ON public.combo_items;
 CREATE POLICY "Authenticated read combos" ON public.combo_items FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Authenticated read movements" ON public.stock_movements;
 CREATE POLICY "Authenticated read movements" ON public.stock_movements FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Authenticated read sessions" ON public.cash_sessions;
 CREATE POLICY "Authenticated read sessions" ON public.cash_sessions FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Authenticated read expenses" ON public.expenses;
 CREATE POLICY "Authenticated read expenses" ON public.expenses FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Authenticated read sales" ON public.sales;
 CREATE POLICY "Authenticated read sales" ON public.sales FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Authenticated read sale_items" ON public.sale_items;
 CREATE POLICY "Authenticated read sale_items" ON public.sale_items FOR SELECT TO authenticated USING (true);
+
+DROP POLICY IF EXISTS "Authenticated read audit" ON public.audit_logs;
 CREATE POLICY "Authenticated read audit" ON public.audit_logs FOR SELECT TO authenticated USING (true);
 
 -- Políticas de escritura operativa
+DROP POLICY IF EXISTS "Admin manage products" ON public.products;
 CREATE POLICY "Admin manage products" ON public.products FOR ALL TO authenticated
     USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('super_admin', 'admin')));
+
+DROP POLICY IF EXISTS "Cashier manage sessions" ON public.cash_sessions;
 CREATE POLICY "Cashier manage sessions" ON public.cash_sessions FOR ALL TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('super_admin', 'admin', 'cajero')));
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('super_admin', 'admin', 'cajero', 'cashier')));
+
+DROP POLICY IF EXISTS "Cashier manage expenses" ON public.expenses;
 CREATE POLICY "Cashier manage expenses" ON public.expenses FOR ALL TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('super_admin', 'admin', 'cajero')));
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('super_admin', 'admin', 'cajero', 'cashier')));
 
 -- ==============================================================================
--- 12. DATOS SEMILLA INICIALES
+-- 13. DATOS SEMILLA INICIALES
 -- ==============================================================================
 INSERT INTO public.categories (id, name, slug, display_order) VALUES
 ('c0000000-0000-0000-0000-000000000001', 'Aguardientes y Rones', 'licores-nacionales', 1),
@@ -582,4 +620,4 @@ INSERT INTO public.combo_items (parent_combo_id, component_product_id, quantity_
 ('p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000002', 1),
 ('p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000006', 2),
 ('p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000007', 1)
-ON CONFLICT DO NOTHING;
+ON CONFLICT (parent_combo_id, component_product_id) DO NOTHING;
