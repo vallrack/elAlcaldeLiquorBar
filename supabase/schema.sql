@@ -604,35 +604,4 @@ DROP POLICY IF EXISTS "Cashier manage expenses" ON public.expenses;
 CREATE POLICY "Cashier manage expenses" ON public.expenses FOR ALL TO authenticated
     USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero', 'cashier')));
 
--- ==============================================================================
--- 11. DATOS SEMILLA INICIALES
--- ==============================================================================
-INSERT INTO public.categories (id, name, slug, display_order) VALUES
-('c0000000-0000-0000-0000-000000000001', 'Aguardientes y Rones', 'licores-nacionales', 1),
-('c0000000-0000-0000-0000-000000000002', 'Whiskies y Tequilas', 'licores-importados', 2),
-('c0000000-0000-0000-0000-000000000003', 'Cervezas', 'cervezas', 3),
-('c0000000-0000-0000-0000-000000000004', 'Vinos', 'vinos', 4),
-('c0000000-0000-0000-0000-000000000005', 'Hielo y Mezcladores', 'mezcladores', 5),
-('c0000000-0000-0000-0000-000000000006', 'Pasabocas y Snacks', 'pasabocas', 6),
-('c0000000-0000-0000-0000-000000000007', 'Combos y Promociones', 'combos', 7)
-ON CONFLICT (id) DO UPDATE SET
-    name = EXCLUDED.name,
-    slug = COALESCE(public.categories.slug, EXCLUDED.slug),
-    display_order = EXCLUDED.display_order;
 
-INSERT INTO public.products (id, barcode, name, category_id, presentation, cost_price, sale_price, stock, min_stock_alert, is_combo) VALUES
-('p0000000-0000-0000-0000-000000000001', '7702001001', 'Aguardiente Antioqueño Azul', 'c0000000-0000-0000-0000-000000000001', '750ml', 42000, 65000, 48, 10, false),
-('p0000000-0000-0000-0000-000000000002', '7702001002', 'Ron Medellín 8 Años', 'c0000000-0000-0000-0000-000000000001', '750ml', 55000, 85000, 36, 8, false),
-('p0000000-0000-0000-0000-000000000003', '7702001003', 'Whisky Buchanan 12 Años', 'c0000000-0000-0000-0000-000000000002', '750ml', 110000, 175000, 18, 4, false),
-('p0000000-0000-0000-0000-000000000004', '7702001004', 'Cerveza Corona Extra', 'c0000000-0000-0000-0000-000000000003', '355ml', 4500, 9000, 120, 24, false),
-('p0000000-0000-0000-0000-000000000005', '7702001005', 'Cerveza Club Colombia Dorada', 'c0000000-0000-0000-0000-000000000003', '330ml', 3200, 6500, 144, 30, false),
-('p0000000-0000-0000-0000-000000000006', '7702001006', 'Agua Tónica / Ginger Ale', 'c0000000-0000-0000-0000-000000000005', '300ml', 2500, 5000, 80, 15, false),
-('p0000000-0000-0000-0000-000000000007', '7702001007', 'Bolsa de Hielo Gourmet', 'c0000000-0000-0000-0000-000000000005', '3kg', 3000, 7000, 35, 8, false),
-('p0000000-0000-0000-0000-000000000008', '7702001008', 'Combo Ron Rumbero (Ron + 2 Tónicas + Hielo)', 'c0000000-0000-0000-0000-000000000007', 'Combo', 63000, 99000, 0, 0, true)
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO public.combo_items (id, parent_combo_id, component_product_id, quantity_deducted) VALUES
-('b0000000-0000-0000-0000-000000000001', 'p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000002', 1),
-('b0000000-0000-0000-0000-000000000002', 'p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000006', 2),
-('b0000000-0000-0000-0000-000000000003', 'p0000000-0000-0000-0000-000000000008', 'p0000000-0000-0000-0000-000000000007', 1)
-ON CONFLICT (id) DO NOTHING;
