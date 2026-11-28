@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { supabase } from '@/lib/supabaseClient';
 import {
   saveActiveCart,
@@ -20,6 +21,7 @@ import {
   Trash2,
   Wifi,
   WifiOff,
+  LogOut,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -166,7 +168,27 @@ export default function PedidosPage() {
               {isOnline ? 'En línea' : 'Offline'}
             </span>
           </div>
-          <span className="text-xs text-slate-400">{profile?.full_name}</span>
+          <div className="flex items-center gap-2">
+            {profile && profile.role !== 'toma_pedidos' && (
+              <Link
+                href="/pos"
+                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold text-amber-300"
+              >
+                Ir a Caja POS
+              </Link>
+            )}
+            <span className="text-xs text-slate-400 hidden sm:inline">{profile?.full_name}</span>
+            <button
+              onClick={async () => {
+                await supabase.auth.signOut();
+                router.replace('/login');
+              }}
+              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-400 hover:text-slate-100"
+              title="Cerrar sesión"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* Selector de mesa / ubicación (RF-09) */}

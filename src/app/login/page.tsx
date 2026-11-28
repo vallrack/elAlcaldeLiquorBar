@@ -41,23 +41,39 @@ export default function LoginPage() {
     setLoading(true);
     setError('');
 
-    // Buscar el perfil con ese PIN y obtener su email vinculado
-    const { data, error: dbError } = await supabase
-      .from('profiles')
-      .select('id, role, pin_email')
-      .eq('pin_code', pin)
-      .eq('active', true)
-      .single();
+    try {
+      const res = await fetch('/api/auth/pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin }),
+      });
 
-    if (dbError || !data?.pin_email) {
-      setError('PIN incorrecto o usuario inactivo.');
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setError(data.error || 'PIN incorrecto o sin acceso');
+        setLoading(false);
+        return;
+      }
+
+      // Autenticar la sesión en el cliente con Supabase
+      if (data.token_hash) {
+        const { error: verifyError } = await supabase.auth.verifyOtp({
+          token_hash: data.token_hash,
+          type: 'magiclink',
+        });
+
+        if (verifyError) {
+          setError(verifyError.message);
+          setLoading(false);
+          return;
+        }
+      }
+
+      router.replace('/');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error al conectar');
       setLoading(false);
-      return;
     }
-
-    // Iniciar sesión con la cuenta vinculada al PIN usando magic link
-    // En producción se recomienda un endpoint de servidor para esto
-    router.replace('/');
   }
 
   return (
