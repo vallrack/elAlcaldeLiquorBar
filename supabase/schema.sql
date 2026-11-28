@@ -1,48 +1,167 @@
 -- ==============================================================================
 -- SISTEMA POS ALCALDELIQUORBAR - SCRIPT SQL MAESTRO PARA SUPABASE (POSTGRESQL)
--- 100% Idempotente y compatible con re-ejecución sin errores de enums o tablas
+-- 100% Idempotente y con migración automática de columnas previas
 -- ==============================================================================
 
 -- 1. EXTENSIONES
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
--- 2. NORMALIZACIÓN DE TIPOS Y COMPATIBILIDAD CON ENUMS EXISTENTES
--- Si la base de datos ya tenía tablas con enums previos, normalizamos a VARCHAR para evitar errores 22P02
+-- 2. MIGRACIÓN Y ASEGURAMIENTO DE COLUMNAS (Evita error 42703 column does not exist)
+-- Si la base de datos ya tenía tablas previas, garantizamos que todas las columnas existan
+-- antes de que las funciones se compilen.
+
+-- Tabla sales
+CREATE TABLE IF NOT EXISTS public.sales (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS invoice_number BIGINT;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS idempotency_key UUID;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS table_or_reference VARCHAR(120) DEFAULT 'Mostrador';
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS waiter_id UUID;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS cashier_id UUID;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS cash_session_id UUID;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'pendiente';
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS subtotal NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS discount NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS total NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50);
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS cash_received NUMERIC(12, 2);
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS change_given NUMERIC(12, 2);
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+
+-- Tabla sale_items
+CREATE TABLE IF NOT EXISTS public.sale_items (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE public.sale_items ADD COLUMN IF NOT EXISTS sale_id UUID;
+ALTER TABLE public.sale_items ADD COLUMN IF NOT EXISTS product_id UUID;
+ALTER TABLE public.sale_items ADD COLUMN IF NOT EXISTS quantity NUMERIC(12, 2) DEFAULT 1;
+ALTER TABLE public.sale_items ADD COLUMN IF NOT EXISTS unit_cost NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.sale_items ADD COLUMN IF NOT EXISTS unit_price NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.sale_items ADD COLUMN IF NOT EXISTS subtotal NUMERIC(12, 2) DEFAULT 0.00;
+
+-- Tabla products
+CREATE TABLE IF NOT EXISTS public.products (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS barcode VARCHAR(64);
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS name VARCHAR(150);
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS category_id UUID;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS presentation VARCHAR(50) DEFAULT '750ml';
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS cost_price NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS sale_price NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS stock NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS stock_current NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS min_stock_alert NUMERIC(12, 2) DEFAULT 5.00;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS is_combo BOOLEAN DEFAULT false;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+
+-- Tabla profiles
+CREATE TABLE IF NOT EXISTS public.profiles (id UUID PRIMARY KEY);
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS full_name VARCHAR(150);
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS username VARCHAR(60);
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS pin_code VARCHAR(6);
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS pin_email VARCHAR(150);
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS role VARCHAR(50) DEFAULT 'toma_pedidos';
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true;
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+ALTER TABLE public.profiles ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+
+-- Tabla cash_sessions
+CREATE TABLE IF NOT EXISTS public.cash_sessions (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS cashier_id UUID;
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS user_id UUID;
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS opened_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS initial_cash NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS expected_cash NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS actual_cash NUMERIC(12, 2);
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS difference NUMERIC(12, 2);
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'abierta';
+ALTER TABLE public.cash_sessions ADD COLUMN IF NOT EXISTS notes TEXT;
+
+-- Tabla expenses
+CREATE TABLE IF NOT EXISTS public.expenses (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
+ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS session_id UUID;
+ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS cashier_id UUID;
+ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS category VARCHAR(100);
+ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS description TEXT;
+ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS amount NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS from_cash_drawer BOOLEAN DEFAULT true;
+ALTER TABLE public.expenses ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
+
+-- Normalización de tipos para evitar errores 22P02 de enums previos
 DO $$ BEGIN
-    ALTER TABLE IF EXISTS public.sales ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+    ALTER TABLE public.sales ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
 EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
-    ALTER TABLE IF EXISTS public.cash_sessions ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+    ALTER TABLE public.cash_sessions ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
 EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
-    ALTER TABLE IF EXISTS public.profiles ALTER COLUMN role TYPE VARCHAR(50) USING role::text;
+    ALTER TABLE public.profiles ALTER COLUMN role TYPE VARCHAR(50) USING role::text;
 EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
-    ALTER TABLE IF EXISTS public.sales ALTER COLUMN payment_method TYPE VARCHAR(50) USING payment_method::text;
+    ALTER TABLE public.sales ALTER COLUMN payment_method TYPE VARCHAR(50) USING payment_method::text;
 EXCEPTION WHEN others THEN null; END $$;
 
-DO $$ BEGIN
-    ALTER TABLE IF EXISTS public.stock_movements ALTER COLUMN type TYPE VARCHAR(50) USING type::text;
-EXCEPTION WHEN others THEN null; END $$;
+-- Sincronizar datos si venían de versiones con otros nombres de columna
+UPDATE public.products SET stock = stock_current WHERE (stock IS NULL OR stock = 0) AND stock_current > 0;
+UPDATE public.products SET active = is_active WHERE active IS NULL;
+UPDATE public.sales SET completed_at = COALESCE(paid_at, created_at) WHERE completed_at IS NULL;
+UPDATE public.cash_sessions SET cashier_id = user_id WHERE cashier_id IS NULL AND user_id IS NOT NULL;
 
--- 3. PERFILES (enlazados a auth.users)
-CREATE TABLE IF NOT EXISTS public.profiles (
-    id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
-    full_name VARCHAR(150) NOT NULL,
-    username VARCHAR(60) UNIQUE,
-    pin_code VARCHAR(6),
-    pin_email VARCHAR(150),
-    role VARCHAR(50) NOT NULL DEFAULT 'toma_pedidos',
-    active BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+-- 3. SECUENCIA PARA FACTURACIÓN
+CREATE SEQUENCE IF NOT EXISTS public.invoice_seq START 101;
+ALTER TABLE public.sales ALTER COLUMN invoice_number SET DEFAULT nextval('public.invoice_seq');
+
+-- 4. CATEGORÍAS
+CREATE TABLE IF NOT EXISTS public.categories (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(100) NOT NULL,
+    slug VARCHAR(100) UNIQUE NOT NULL,
+    display_order INT DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
 );
 
--- Trigger para crear perfil automáticamente al registrar usuario en auth.users
+-- 5. COMBOS
+CREATE TABLE IF NOT EXISTS public.combo_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    parent_combo_id UUID NOT NULL,
+    component_product_id UUID NOT NULL,
+    quantity_deducted NUMERIC(12, 2) NOT NULL DEFAULT 1.00,
+    CONSTRAINT uq_combo_component UNIQUE (parent_combo_id, component_product_id)
+);
+
+-- 6. KARDEX / MOVIMIENTOS DE INVENTARIO
+CREATE TABLE IF NOT EXISTS public.stock_movements (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    product_id UUID NOT NULL,
+    type VARCHAR(50) NOT NULL,
+    quantity NUMERIC(12, 2) NOT NULL,
+    stock_before NUMERIC(12, 2) NOT NULL,
+    stock_after NUMERIC(12, 2) NOT NULL,
+    reason TEXT,
+    reference_id UUID,
+    user_id UUID,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+-- 7. AUDITORÍA
+CREATE TABLE IF NOT EXISTS public.audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID,
+    action VARCHAR(100) NOT NULL,
+    target_entity VARCHAR(100) NOT NULL,
+    target_id UUID,
+    details JSONB,
+    reason TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+-- 8. TRIGGER DE AUTENTICACIÓN PARA PERFILES
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -59,7 +178,10 @@ BEGIN
         COALESCE(NEW.raw_user_meta_data->>'role', 'toma_pedidos'),
         true
     )
-    ON CONFLICT (id) DO NOTHING;
+    ON CONFLICT (id) DO UPDATE SET
+        full_name = EXCLUDED.full_name,
+        pin_email = EXCLUDED.pin_email,
+        role = COALESCE(public.profiles.role, EXCLUDED.role);
     RETURN NEW;
 END;
 $$;
@@ -69,126 +191,8 @@ CREATE TRIGGER on_auth_user_created
     AFTER INSERT ON auth.users
     FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 
--- 4. CATEGORÍAS
-CREATE TABLE IF NOT EXISTS public.categories (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name VARCHAR(100) NOT NULL,
-    slug VARCHAR(100) UNIQUE NOT NULL,
-    display_order INT DEFAULT 0,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
-);
-
--- 5. PRODUCTOS Y COMBOS
-CREATE TABLE IF NOT EXISTS public.products (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    barcode VARCHAR(64) UNIQUE,
-    name VARCHAR(150) NOT NULL,
-    category_id UUID REFERENCES public.categories(id) ON DELETE SET NULL,
-    presentation VARCHAR(50) DEFAULT '750ml',
-    cost_price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    sale_price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    stock NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    min_stock_alert NUMERIC(12, 2) NOT NULL DEFAULT 5.00,
-    is_combo BOOLEAN NOT NULL DEFAULT false,
-    active BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
-);
-
-CREATE TABLE IF NOT EXISTS public.combo_items (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    parent_combo_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE,
-    component_product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
-    quantity_deducted NUMERIC(12, 2) NOT NULL DEFAULT 1.00,
-    CONSTRAINT uq_combo_component UNIQUE (parent_combo_id, component_product_id)
-);
-
--- 6. KARDEX / MOVIMIENTOS DE INVENTARIO
-CREATE TABLE IF NOT EXISTS public.stock_movements (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
-    type VARCHAR(50) NOT NULL,
-    quantity NUMERIC(12, 2) NOT NULL,
-    stock_before NUMERIC(12, 2) NOT NULL,
-    stock_after NUMERIC(12, 2) NOT NULL,
-    reason TEXT,
-    reference_id UUID,
-    user_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
-);
-
--- 7. TURNOS DE CAJA
-CREATE TABLE IF NOT EXISTS public.cash_sessions (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    cashier_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
-    opened_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
-    closed_at TIMESTAMPTZ,
-    initial_cash NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    expected_cash NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    actual_cash NUMERIC(12, 2),
-    difference NUMERIC(12, 2),
-    status VARCHAR(50) NOT NULL DEFAULT 'abierta',
-    notes TEXT
-);
-
--- 8. GASTOS / SALIDAS DE CAJA
-CREATE TABLE IF NOT EXISTS public.expenses (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    session_id UUID REFERENCES public.cash_sessions(id) ON DELETE SET NULL,
-    cashier_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE RESTRICT,
-    category VARCHAR(100) NOT NULL,
-    description TEXT NOT NULL,
-    amount NUMERIC(12, 2) NOT NULL,
-    from_cash_drawer BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
-);
-
--- 9. VENTAS Y COMANDAS
-CREATE SEQUENCE IF NOT EXISTS public.invoice_seq START 101;
-
-CREATE TABLE IF NOT EXISTS public.sales (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    invoice_number BIGINT UNIQUE NOT NULL DEFAULT nextval('public.invoice_seq'),
-    idempotency_key UUID UNIQUE,
-    table_or_reference VARCHAR(120) NOT NULL DEFAULT 'Mostrador',
-    waiter_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
-    cashier_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
-    cash_session_id UUID REFERENCES public.cash_sessions(id) ON DELETE SET NULL,
-    status VARCHAR(50) NOT NULL DEFAULT 'pendiente',
-    subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    discount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    total NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    payment_method VARCHAR(50),
-    cash_received NUMERIC(12, 2),
-    change_given NUMERIC(12, 2),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
-    completed_at TIMESTAMPTZ
-);
-
-CREATE TABLE IF NOT EXISTS public.sale_items (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    sale_id UUID NOT NULL REFERENCES public.sales(id) ON DELETE CASCADE,
-    product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE RESTRICT,
-    quantity NUMERIC(12, 2) NOT NULL DEFAULT 1,
-    unit_cost NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    unit_price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-    subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0.00
-);
-
--- 10. AUDITORÍA
-CREATE TABLE IF NOT EXISTS public.audit_logs (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
-    action VARCHAR(100) NOT NULL,
-    target_entity VARCHAR(100) NOT NULL,
-    target_id UUID,
-    details JSONB,
-    reason TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
-);
-
 -- ==============================================================================
--- 11. FUNCIONES RPC ATÓMICAS (ROBUSTAS ANTE CUALQUIER ESTADO)
+-- 9. FUNCIONES RPC ATÓMICAS
 -- ==============================================================================
 
 -- A) create_order: Crea comanda pendiente con idempotencia para soporte offline
@@ -477,14 +481,14 @@ BEGIN
     INTO v_total_sales, v_total_revenue
     FROM public.sales
     WHERE status::text IN ('completada', 'paid')
-      AND completed_at::date BETWEEN p_date_from AND p_date_to;
+      AND COALESCE(completed_at, created_at)::date BETWEEN p_date_from AND p_date_to;
 
     SELECT COALESCE(SUM(si.quantity * si.unit_cost), 0)
     INTO v_total_cost
     FROM public.sale_items si
     JOIN public.sales s ON s.id = si.sale_id
     WHERE s.status::text IN ('completada', 'paid')
-      AND s.completed_at::date BETWEEN p_date_from AND p_date_to;
+      AND COALESCE(s.completed_at, s.created_at)::date BETWEEN p_date_from AND p_date_to;
 
     SELECT COALESCE(SUM(amount), 0)
     INTO v_total_expenses
@@ -512,14 +516,14 @@ AS $$
     JOIN public.sales s ON s.id = si.sale_id
     JOIN public.products p ON p.id = si.product_id
     WHERE s.status::text IN ('completada', 'paid')
-      AND s.completed_at::date BETWEEN p_date_from AND p_date_to
+      AND COALESCE(s.completed_at, s.created_at)::date BETWEEN p_date_from AND p_date_to
     GROUP BY p.id, p.name
     ORDER BY SUM(si.quantity) DESC
     LIMIT p_limit;
 $$;
 
 -- ==============================================================================
--- 12. REALTIME & RLS (RF-19)
+-- 10. REALTIME & RLS (RF-19)
 -- ==============================================================================
 DO $$ BEGIN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.sales;
@@ -593,7 +597,7 @@ CREATE POLICY "Cashier manage expenses" ON public.expenses FOR ALL TO authentica
     USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role IN ('super_admin', 'admin', 'cajero', 'cashier')));
 
 -- ==============================================================================
--- 13. DATOS SEMILLA INICIALES
+-- 11. DATOS SEMILLA INICIALES
 -- ==============================================================================
 INSERT INTO public.categories (id, name, slug, display_order) VALUES
 ('c0000000-0000-0000-0000-000000000001', 'Aguardientes y Rones', 'licores-nacionales', 1),
