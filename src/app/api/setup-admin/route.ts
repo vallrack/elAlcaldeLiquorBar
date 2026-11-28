@@ -11,8 +11,6 @@ export async function GET() {
         {
           ok: false,
           error: 'Faltan variables en Vercel: SUPABASE_URL o SUPABASE_SERVICE_ROLE_KEY',
-          hasUrl: !!supabaseUrl,
-          hasKey: !!serviceRoleKey,
         },
         { status: 500 }
       );
@@ -29,55 +27,55 @@ export async function GET() {
     const password = 'Agnusde9-.';
     const pin = '1234';
 
-    // 1. Buscar si el usuario ya existe en Supabase Auth
-    const { data: userList, error: listError } = await supabaseAdmin.auth.admin.listUsers();
-    if (listError) {
-      return NextResponse.json({ ok: false, error: listError.message }, { status: 500 });
-    }
+    let userId: string | null = null;
 
-    let user = userList.users.find((u) => u.email?.toLowerCase() === email.toLowerCase());
+    // 1. Intentar crear el usuario directamente en Auth
+    const { data: createData, error: createError } = await supabaseAdmin.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: {
+        full_name: 'Super Admin Vallrack',
+        role: 'super_admin',
+        pin_code: pin,
+      },
+    });
 
-    if (!user) {
-      // 2. Crear usuario si no existe
-      const { data: newUser, error: createError } = await supabaseAdmin.auth.admin.createUser({
-        email,
-        password,
-        email_confirm: true,
-        user_metadata: {
-          full_name: 'Super Admin Vallrack',
-          role: 'super_admin',
-          pin_code: pin,
-        },
-      });
+    if (createData?.user) {
+      userId = createData.user.id;
+    } else if (createError) {
+      // 2. Si ya existe, buscar su ID en profiles o auth
+      const { data: prof } = await supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .eq('pin_email', email)
+        .maybeSingle();
 
-      if (createError) {
-        return NextResponse.json({ ok: false, error: createError.message }, { status: 500 });
-      }
-      user = newUser.user;
-    } else {
-      // 3. Si ya existe, actualizar contraseña y confirmar email
-      const { data: updatedUser, error: updateError } = await supabaseAdmin.auth.admin.updateUserById(
-        user.id,
-        {
+      if (prof?.id) {
+        userId = prof.id;
+        await supabaseAdmin.auth.admin.updateUserById(prof.id, {
           password,
           email_confirm: true,
-          user_metadata: {
-            full_name: 'Super Admin Vallrack',
-            role: 'super_admin',
-            pin_code: pin,
-          },
-        }
-      );
-      if (updateError) {
-        return NextResponse.json({ ok: false, error: updateError.message }, { status: 500 });
+        });
+      } else {
+        return NextResponse.json(
+          { ok: false, error: `Error de Supabase Auth: ${createError.message}` },
+          { status: 500 }
+        );
       }
-      user = updatedUser.user;
     }
 
-    // 4. Asegurar el perfil en public.profiles
+    if (!userId) {
+      return NextResponse.json(
+        { ok: false, error: 'No se pudo obtener el ID del usuario en Supabase Auth' },
+        { status: 500 }
+      );
+    }
+
+    // 3. Asegurar el perfil en public.profiles con rol super_admin
     const { error: profileError } = await supabaseAdmin.from('profiles').upsert(
       {
-        id: user.id,
+        id: userId,
         full_name: 'Super Admin Vallrack',
         username: 'vallrack',
         pin_code: pin,
@@ -90,19 +88,19 @@ export async function GET() {
 
     if (profileError) {
       return NextResponse.json(
-        { ok: false, error: `Error en perfil: ${profileError.message}` },
+        { ok: false, error: `Error en tabla profiles: ${profileError.message}` },
         { status: 500 }
       );
     }
 
     return NextResponse.json({
       ok: true,
-      message: 'Super Administrador creado y configurado con éxito en Supabase Auth y Profiles',
+      message: '¡Super Administrador configurado exitosamente!',
       user: {
-        id: user.id,
-        email: user.email,
+        id: userId,
+        email,
         role: 'super_admin',
-        pin: pin,
+        pin,
       },
     });
   } catch (err: unknown) {
