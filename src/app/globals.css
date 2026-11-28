@@ -1,0 +1,29 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --foreground-rgb: 241, 245, 249;
+    --background-start-rgb: 2, 6, 23;
+  }
+}
+
+/* Ocultar scrollbar manteniendo funcionalidad */
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Estilos de impresión — solo muestra la tirilla térmica */
+@media print {
+  body > * {
+    display: none !important;
+  }
+  .print\:block {
+    display: block !important;
+  }
+}
