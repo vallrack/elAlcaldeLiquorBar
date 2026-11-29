@@ -23,23 +23,8 @@ DO $$ BEGIN
   ALTER TABLE public.tables ADD CONSTRAINT uq_tables_name UNIQUE (name);
 EXCEPTION WHEN others THEN null; END $$;
 
--- ── 3. Semilla inicial de mesas (si la tabla está vacía) ──────────────────────
-INSERT INTO public.tables (name, zone, display_order, active)
-SELECT * FROM (VALUES
-  ('Mostrador', 'Principal', 0, true),
-  ('Mesa 1',    'Principal', 1, true),
-  ('Mesa 2',    'Principal', 2, true),
-  ('Mesa 3',    'Principal', 3, true),
-  ('Mesa 4',    'Principal', 4, true),
-  ('Mesa 5',    'Principal', 5, true),
-  ('Mesa 6',    'Principal', 6, true),
-  ('Barra 1',   'Barra',     7, true),
-  ('Barra 2',   'Barra',     8, true),
-  ('Barra 3',   'Barra',     9, true),
-  ('VIP 1',     'VIP',       10, true),
-  ('Terraza 1', 'Terraza',   11, true)
-) AS v(name, zone, display_order, active)
-WHERE NOT EXISTS (SELECT 1 FROM public.tables LIMIT 1);
+-- ── 3. Sin semilla — las mesas se crean desde el módulo /mesas ───────────────
+-- (La tabla arranca vacía; el admin crea las mesas desde la UI)
 
 -- ── 4. Realtime y RLS para Mesas ─────────────────────────────────────────────
 DO $$ BEGIN
