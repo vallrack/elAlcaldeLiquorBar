@@ -629,6 +629,7 @@ export default function ReportesPage() {
       await supabase.from('audit_logs').insert({
         user_id: profile?.id ?? null,
         action: 'DELETE_ORDER',
+        entity: 'sales',
         target_entity: 'sales',
         target_id: sale.id,
         details: {

@@ -349,7 +349,7 @@ export default function PedidosPage() {
 
         if (error) throw error;
         showToast(`✓ Comanda enviada a Caja — ${tableRef}`);
-        await fetchPending();
+        await Promise.all([fetchPending(), fetchProducts()]);
       }
 
       await clearActiveCart();
@@ -396,6 +396,7 @@ export default function PedidosPage() {
         await supabase.from('audit_logs').insert({
           user_id: profile?.id ?? null,
           action: 'CANCEL_PENDING_ORDER',
+          entity: 'sales',
           target_entity: 'sales',
           target_id: ord.id,
           details: {
@@ -410,7 +411,7 @@ export default function PedidosPage() {
         });
       }
       showToast(`✓ Comanda #${ord.invoice_number} anulada.`);
-      await fetchPending();
+      await Promise.all([fetchPending(), fetchProducts()]);
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'No se pudo anular la comanda');
     }
@@ -432,6 +433,7 @@ export default function PedidosPage() {
         await supabase.from('audit_logs').insert({
           user_id: profile?.id ?? null,
           action: 'DELETE_ORDER',
+          entity: 'sales',
           target_entity: 'sales',
           target_id: ord.id,
           details: {
@@ -450,7 +452,7 @@ export default function PedidosPage() {
         if (delErr) throw error;
       }
       showToast(`✓ Comanda #${ord.invoice_number} eliminada permanentemente.`);
-      await fetchPending();
+      await Promise.all([fetchPending(), fetchProducts()]);
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'No se pudo eliminar el pedido');
     }
