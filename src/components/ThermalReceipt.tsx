@@ -52,7 +52,14 @@ export function ThermalReceipt({ data }: Props) {
       <div className="space-y-0.5 text-right mb-2">
         <p>Subtotal: {fmt(data.subtotal)}</p>
         {data.discount > 0 && <p>Descuento: -{fmt(data.discount)}</p>}
-        {(data.tip ?? 0) > 0 && <p>Propina voluntaria: +{fmt(data.tip ?? 0)}</p>}
+        {(data.tip ?? 0) > 0 ? (
+          <p>Propina voluntaria: +{fmt(data.tip ?? 0)}</p>
+        ) : data.is_pre_cuenta ? (
+          <>
+            <p className="text-[11px] text-slate-600">Propina sugerida (5%): +{fmt(Math.round(data.subtotal * 0.05))}</p>
+            <p className="text-[11px] font-bold">Total con propina (5%): {fmt(data.subtotal + Math.round(data.subtotal * 0.05))}</p>
+          </>
+        ) : null}
         <p className="text-sm font-bold border-t border-black pt-1 mt-1">
           TOTAL: {fmt(data.total)}
         </p>

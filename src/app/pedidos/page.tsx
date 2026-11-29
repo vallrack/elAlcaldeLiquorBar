@@ -149,6 +149,7 @@ export default function PedidosPage() {
   const [showCart, setShowCart] = useState(false);
   const [showActiveTables, setShowActiveTables] = useState(false);
   const [expandedTableKey, setExpandedTableKey] = useState<string | null>(null);
+  const [tipMode, setTipMode] = useState<'0' | '5' | '10' | 'custom'>('0');
   const [tipAmount, setTipAmount] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedInfo, setScannedInfo] = useState<{
@@ -172,12 +173,26 @@ export default function PedidosPage() {
   });
   const [commissionPercent, setCommissionPercent] = useState(() => {
     if (typeof window !== 'undefined') {
-      return localStorage.getItem('alcalde_waiter_commission_rate') || '10';
+      const saved = localStorage.getItem('alcalde_waiter_commission_rate');
+      if (saved && saved !== '10') return saved;
+      return '5';
     }
-    return '10';
+    return '5';
   });
 
   const subtotal = cart.reduce((s, it) => s + it.price * it.quantity, 0);
+
+  // Sincronizar propina automáticamente si está en modo 5% o 10%
+  useEffect(() => {
+    if (tipMode === '5') {
+      setTipAmount(subtotal > 0 ? String(Math.round(subtotal * 0.05)) : '');
+    } else if (tipMode === '10') {
+      setTipAmount(subtotal > 0 ? String(Math.round(subtotal * 0.1)) : '');
+    } else if (tipMode === '0') {
+      setTipAmount('');
+    }
+  }, [subtotal, tipMode]);
+
   const total = subtotal + Math.max(0, Number(tipAmount || 0));
   const cartCount = cart.reduce((s, it) => s + it.quantity, 0);
 
@@ -610,6 +625,7 @@ export default function PedidosPage() {
       setCart([]);
       setCustomerName('');
       setTipAmount('');
+      setTipMode('0');
       setShowCart(false);
     } catch (err: unknown) {
       console.error('[pedidos] Error al enviar comanda:', err);
@@ -1015,13 +1031,15 @@ export default function PedidosPage() {
               customerName={customerName}
               subtotal={subtotal}
               tipAmount={tipAmount}
+              tipMode={tipMode}
               total={total}
               sending={sending}
               onChangeQty={changeQty}
               onChangePrice={changePrice}
-              onClearCart={() => { updateCart([]); setTipAmount(''); }}
+              onClearCart={() => { updateCart([]); setTipAmount(''); setTipMode('0'); }}
               onChangeCustomer={setCustomerName}
               onChangeTip={setTipAmount}
+              onChangeTipMode={setTipMode}
               onSend={handleSend}
             />
           </div>
@@ -1046,13 +1064,15 @@ export default function PedidosPage() {
                 customerName={customerName}
                 subtotal={subtotal}
                 tipAmount={tipAmount}
+                tipMode={tipMode}
                 total={total}
                 sending={sending}
                 onChangeQty={changeQty}
                 onChangePrice={changePrice}
-                onClearCart={() => { updateCart([]); setTipAmount(''); }}
+                onClearCart={() => { updateCart([]); setTipAmount(''); setTipMode('0'); }}
                 onChangeCustomer={setCustomerName}
                 onChangeTip={setTipAmount}
+                onChangeTipMode={setTipMode}
                 onSend={handleSend}
               />
             </div>
@@ -1536,7 +1556,7 @@ export default function PedidosPage() {
 
                             <div>
                               <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                                % Comisión Ventas
+                                % Comisión / Propina Ventas
                               </label>
                               <input
                                 type="number"
@@ -1549,7 +1569,7 @@ export default function PedidosPage() {
                                   if (typeof window !== 'undefined') localStorage.setItem('alcalde_waiter_commission_rate', e.target.value);
                                 }}
                                 className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 font-mono text-slate-100 font-bold outline-none focus:border-sky-500"
-                                placeholder="Ej: 10"
+                                placeholder="Ej: 5"
                               />
                             </div>
                           </div>
@@ -1787,6 +1807,7 @@ interface ComandaPanelProps {
   customerName: string;
   subtotal: number;
   tipAmount: string;
+  tipMode: '0' | '5' | '10' | 'custom';
   total: number;
   sending: boolean;
   onChangeQty: (id: string, delta: number) => void;
@@ -1794,12 +1815,26 @@ interface ComandaPanelProps {
   onClearCart: () => void;
   onChangeCustomer: (v: string) => void;
   onChangeTip: (v: string) => void;
+  onChangeTipMode: (mode: '0' | '5' | '10' | 'custom') => void;
   onSend: () => void;
 }
 
 function ComandaPanel({
-  cart, mesa, customerName, subtotal, tipAmount, total, sending,
-  onChangeQty, onChangePrice, onClearCart, onChangeCustomer, onChangeTip, onSend,
+  cart,
+  mesa,
+  customerName,
+  subtotal,
+  tipAmount,
+  tipMode,
+  total,
+  sending,
+  onChangeQty,
+  onChangePrice,
+  onClearCart,
+  onChangeCustomer,
+  onChangeTip,
+  onChangeTipMode,
+  onSend,
 }: ComandaPanelProps) {
   const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
 
@@ -1887,39 +1922,77 @@ function ComandaPanel({
       </div>
 
       <div className="px-4 py-3 border-t border-slate-800 space-y-2.5 shrink-0">
-        {/* Propina voluntaria opcional */}
+        {/* Propina voluntaria (5% de la venta) */}
         {cart.length > 0 && (
           <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5 space-y-1.5">
             <div className="flex items-center justify-between text-[11px] text-slate-400">
               <span className="flex items-center gap-1 font-semibold">
                 <HeartHandshake className="w-3.5 h-3.5 text-emerald-400" />
-                Propina voluntaria
+                Propina (5% de la venta)
               </span>
               <div className="flex gap-1">
                 <button
                   type="button"
-                  onClick={() => onChangeTip('')}
-                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${!tipAmount ? 'bg-slate-700 text-white' : 'bg-slate-900 text-slate-400'}`}
+                  onClick={() => {
+                    onChangeTipMode('0');
+                    onChangeTip('');
+                  }}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
+                    tipMode === '0' || (!tipAmount && tipMode !== '5' && tipMode !== '10')
+                      ? 'bg-slate-700 text-white'
+                      : 'bg-slate-900 text-slate-400'
+                  }`}
+                  title="Sin propina"
                 >
                   0
                 </button>
                 <button
                   type="button"
-                  onClick={() => onChangeTip(String(Math.round(subtotal * 0.1)))}
-                  className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-700/40 text-emerald-300 text-[10px] font-bold"
+                  onClick={() => {
+                    onChangeTipMode('5');
+                    onChangeTip(String(Math.round(subtotal * 0.05)));
+                  }}
+                  className={`px-2 py-0.5 rounded text-[10px] font-black transition-all ${
+                    tipMode === '5' || (Number(tipAmount) === Math.round(subtotal * 0.05) && subtotal > 0 && tipMode !== '0')
+                      ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/30 font-black'
+                      : 'bg-emerald-950/60 border border-emerald-700/50 text-emerald-300 hover:bg-emerald-900/60'
+                  }`}
+                  title="5% voluntario sobre esta venta"
+                >
+                  5%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeTipMode('10');
+                    onChangeTip(String(Math.round(subtotal * 0.1)));
+                  }}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold transition-all ${
+                    tipMode === '10' || (Number(tipAmount) === Math.round(subtotal * 0.1) && subtotal > 0 && tipMode !== '0')
+                      ? 'bg-slate-200 text-slate-900'
+                      : 'bg-slate-900 text-slate-400 hover:text-slate-200'
+                  }`}
+                  title="10% voluntario sobre esta venta"
                 >
                   10%
                 </button>
               </div>
             </div>
-            <input
-              type="number"
-              min="0"
-              value={tipAmount}
-              onChange={(e) => onChangeTip(e.target.value)}
-              placeholder="Valor propina (opcional)"
-              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-mono text-emerald-300 outline-none focus:border-emerald-500"
-            />
+            <div className="relative">
+              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-emerald-500 font-mono text-xs font-bold">$</span>
+              <input
+                type="number"
+                min="0"
+                step="50"
+                value={tipAmount}
+                onChange={(e) => {
+                  onChangeTipMode('custom');
+                  onChangeTip(e.target.value);
+                }}
+                placeholder="0"
+                className="w-full bg-slate-900 border border-slate-700 rounded-lg pl-6 pr-2.5 py-1 text-xs font-mono text-emerald-300 font-bold outline-none focus:border-emerald-500"
+              />
+            </div>
           </div>
         )}
 

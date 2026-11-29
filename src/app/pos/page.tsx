@@ -1450,14 +1450,33 @@ export default function POSPage() {
 
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400">Propina vol.:</span>
+                    <span className="text-[11px] text-slate-400">Propina (5%):</span>
+                    <button
+                      type="button"
+                      onClick={() => setTipAmount(String(Math.round(subtotal * 0.05)))}
+                      className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-mono font-bold"
+                      title="Aplicar 5% sobre esta venta"
+                    >
+                      +5%
+                    </button>
                     <button
                       type="button"
                       onClick={() => setTipAmount(String(Math.round(subtotal * 0.1)))}
-                      className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 font-mono font-bold"
+                      className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700 font-mono font-bold"
+                      title="Aplicar 10%"
                     >
                       +10%
                     </button>
+                    {tipAmount && (
+                      <button
+                        type="button"
+                        onClick={() => setTipAmount('')}
+                        className="text-[9px] px-1 py-0.5 rounded text-rose-400 hover:bg-rose-950/40 font-mono"
+                        title="Quitar propina"
+                      >
+                        0
+                      </button>
+                    )}
                   </div>
                   <input
                     type="number"
@@ -1465,7 +1484,7 @@ export default function POSPage() {
                     value={tipAmount}
                     onChange={(e) => setTipAmount(e.target.value)}
                     placeholder="$0"
-                    className="w-24 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-right text-amber-300 outline-none focus:border-amber-500"
+                    className="w-24 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-right text-amber-300 font-bold outline-none focus:border-amber-500"
                   />
                 </div>
 
@@ -1804,14 +1823,33 @@ export default function POSPage() {
               {/* Propina voluntaria */}
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-1.5">
-                  <label className="text-xs font-bold text-slate-300">Propina Voluntaria</label>
+                  <label className="text-xs font-bold text-slate-300">Propina (5% venta)</label>
+                  <button
+                    type="button"
+                    onClick={() => setModalTip(String(Math.round(checkoutTarget.subtotal * 0.05)))}
+                    className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-mono font-bold"
+                    title="Aplicar 5% sobre el valor de la venta"
+                  >
+                    +5%
+                  </button>
                   <button
                     type="button"
                     onClick={() => setModalTip(String(Math.round(checkoutTarget.subtotal * 0.1)))}
-                    className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 font-mono font-bold"
+                    className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700 font-mono font-bold"
+                    title="Aplicar 10%"
                   >
                     +10%
                   </button>
+                  {modalTip && (
+                    <button
+                      type="button"
+                      onClick={() => setModalTip('')}
+                      className="text-[10px] px-1.5 py-0.5 rounded text-rose-400 hover:bg-rose-950/40 font-mono"
+                      title="Quitar propina"
+                    >
+                      0
+                    </button>
+                  )}
                 </div>
                 <input
                   type="number"
@@ -1819,7 +1857,7 @@ export default function POSPage() {
                   value={modalTip}
                   onChange={(e) => setModalTip(e.target.value)}
                   placeholder="0"
-                  className="w-32 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-right text-amber-300 outline-none focus:border-amber-500"
+                  className="w-32 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-right text-amber-300 font-bold outline-none focus:border-amber-500"
                 />
               </div>
 

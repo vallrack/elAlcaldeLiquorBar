@@ -180,6 +180,17 @@ export function generateThermalReceiptHtml(data: ReceiptData): string {
         <span>+${fmt(data.tip)}</span>
       </div>
     `
+        : isPreCuenta
+        ? `
+      <div class="row" style="font-size: 11px; color: #444;">
+        <span>Propina sugerida (5%):</span>
+        <span>+${fmt(Math.round(data.subtotal * 0.05))}</span>
+      </div>
+      <div class="row text-bold" style="font-size: 11px;">
+        <span>Total con propina (5%):</span>
+        <span>${fmt(data.subtotal + Math.round(data.subtotal * 0.05))}</span>
+      </div>
+    `
         : ''
     }
     <div class="divider"></div>
