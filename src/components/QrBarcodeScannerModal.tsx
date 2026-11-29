@@ -20,12 +20,18 @@ export function QrBarcodeScannerModal({
   onScan,
   title = 'Escanear Código QR o de Barras',
 }: QrBarcodeScannerModalProps) {
-  const reactId = useId().replace(/:/g, '');
-  const regionId = `qr-reader-${reactId}`;
+  // ID estable para el div del scanner — generado una sola vez por instancia
+  const stableId = useId();
+  const regionId = `qr-reader-${stableId.replace(/:/g, '')}`;
+
   const [camError, setCamError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
   const scannedRef = useRef(false);
+  // Ref que siempre apunta a la última versión de onScan sin entrar en deps del effect
+  const onScanRef = useRef(onScan);
+  useEffect(() => { onScanRef.current = onScan; }, [onScan]);
 
+  // Solo se monta/desmonta al cambiar `open`. regionId es estable => nunca recrea
   useEffect(() => {
     if (!open) return;
     scannedRef.current = false;
@@ -42,6 +48,18 @@ export function QrBarcodeScannerModal({
     (async () => {
       try {
         const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
+        if (cancelled) return;
+
+        // Limpiar cualquier instancia huérfana que haya quedado en el DOM
+        try {
+          const orphan = new Html5Qrcode(regionId, { verbose: false });
+          if ((orphan as unknown as { _isScanning?: boolean })._isScanning) {
+            await orphan.stop().catch(() => undefined);
+          }
+          orphan.clear();
+        } catch {
+          // noop — solo limpieza preventiva
+        }
         if (cancelled) return;
 
         const scanner = new Html5Qrcode(regionId, {
@@ -72,7 +90,7 @@ export function QrBarcodeScannerModal({
               .stop()
               .catch(() => undefined)
               .finally(() => {
-                onScan(decodedText);
+                onScanRef.current(decodedText);
               });
           },
           () => {
@@ -102,7 +120,8 @@ export function QrBarcodeScannerModal({
         }
       }
     };
-  }, [open, regionId, onScan]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, regionId]); // onScan intencionalmente excluido — se lee via onScanRef
 
   if (!open) return null;
 
