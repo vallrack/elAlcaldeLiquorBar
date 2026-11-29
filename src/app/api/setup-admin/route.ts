@@ -21,6 +21,22 @@ export async function GET() {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
+    // Guard de seguridad: si ya existe un super_admin activo, bloquear el restablecimiento público
+    const { data: existingAdmin } = await admin
+      .from('profiles')
+      .select('id')
+      .eq('role', 'super_admin')
+      .eq('active', true)
+      .limit(1)
+      .maybeSingle();
+
+    if (existingAdmin) {
+      return NextResponse.json(
+        { ok: false, error: 'El Super Administrador ya fue configurado. Endpoint deshabilitado por seguridad.' },
+        { status: 403 }
+      );
+    }
+
     const log: string[] = [];
 
     // ── 1. Reparar trigger roto antes de crear el usuario ──────────────────

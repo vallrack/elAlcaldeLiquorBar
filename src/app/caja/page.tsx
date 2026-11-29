@@ -1,92 +1,389 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabaseClient';
-import { AppNav } from '@/components/AppNav';
-import { Coins, Plus, X, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { SidebarLayout } from '@/components/SidebarLayout';
+import {
+  Coins,
+  Plus,
+  X,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  Clock,
+  ChevronDown,
+  ChevronRight,
+  History,
+  ArrowDownCircle,
+  Printer,
+} from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
-interface CashSession {
-  id: string; opened_at: string; closed_at?: string;
-  initial_cash: number; expected_cash?: number;
-  actual_cash?: number; difference?: number; status: string;
-  profiles?: { full_name: string };
-}
-interface Expense {
-  id: string; category: string; description: string;
-  amount: number; from_cash_drawer: boolean; created_at: string;
-  profiles?: { full_name: string };
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+interface Profile {
+  id: string;
+  full_name: string;
+  role: string;
 }
 
+interface CashSession {
+  id: string;
+  opened_at: string;
+  closed_at?: string | null;
+  initial_cash: number;
+  expected_cash?: number | null;
+  actual_cash?: number | null;
+  difference?: number | null;
+  status: string;
+  notes?: string | null;
+  cashier_id?: string;
+  profiles?: { full_name: string } | null;
+}
+
+interface Expense {
+  id: string;
+  category: string;
+  description: string;
+  amount: number;
+  from_cash_drawer: boolean;
+  created_at: string;
+  profiles?: { full_name: string } | null;
+}
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+
 const EXPENSE_CATEGORIES = [
-  'Hielo', 'Domicilio', 'Proveedor menor', 'Aseo / Insumos',
-  'Publicidad', 'Gastos Bancarios', 'Otros',
+  'Hielo',
+  'Domicilio',
+  'Proveedor menor',
+  'Aseo / Insumos',
+  'Publicidad',
+  'Gastos Bancarios',
+  'Otros',
 ];
+
+const fmt = (n: number) => `$${(n ?? 0).toLocaleString('es-CO')}`;
+const fmtDate = (s: string) => new Date(s).toLocaleString('es-CO');
+
+function Skeleton({ className = '' }: { className?: string }) {
+  return <div className={`animate-pulse bg-slate-800 rounded-xl ${className}`} />;
+}
+
+// ─── Expandable Session Row ────────────────────────────────────────────────
+
+function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [loadingExp, setLoadingExp] = useState(false);
+  const diff = session.difference ?? 0;
+
+  async function handleExpand() {
+    if (!expanded) {
+      setLoadingExp(true);
+      const { data, error } = await supabase
+        .from('expenses')
+        .select('*, profiles(full_name)')
+        .eq('session_id', session.id)
+        .order('created_at');
+      if (error) {
+        const { data: plain } = await supabase
+          .from('expenses')
+          .select('*')
+          .eq('session_id', session.id)
+          .order('created_at');
+        setExpenses((plain ?? []) as Expense[]);
+      } else {
+        setExpenses((data ?? []) as Expense[]);
+      }
+      setLoadingExp(false);
+    }
+    setExpanded((v) => !v);
+  }
+
+  return (
+    <>
+      <tr
+        className={`cursor-pointer hover:bg-slate-800/50 transition-colors ${
+          diff >= 0 ? 'bg-emerald-950/5' : 'bg-rose-950/5'
+        }`}
+        onClick={handleExpand}
+      >
+        <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+          {session.closed_at ? fmtDate(session.closed_at) : '—'}
+        </td>
+        <td className="py-2.5 px-4 text-slate-200 font-semibold">
+          {session.profiles?.full_name ?? '—'}
+        </td>
+        <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+          {fmt(session.initial_cash)}
+        </td>
+        <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+          {fmt(session.expected_cash ?? 0)}
+        </td>
+        <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+          {fmt(session.actual_cash ?? 0)}
+        </td>
+        <td
+          className={`py-2.5 px-4 text-right font-black font-mono ${
+            diff >= 0 ? 'text-emerald-400' : 'text-rose-400'
+          }`}
+        >
+          {diff >= 0 ? '+' : ''}
+          {fmt(diff)}
+        </td>
+        <td className="py-2.5 px-4 text-slate-500 max-w-[12rem] truncate text-xs">
+          {session.notes ?? '—'}
+        </td>
+        <td className="py-2.5 px-4 text-center">
+          {expanded ? (
+            <ChevronDown className="w-4 h-4 text-slate-400 mx-auto" />
+          ) : (
+            <ChevronRight className="w-4 h-4 text-slate-400 mx-auto" />
+          )}
+        </td>
+      </tr>
+      {expanded && (
+        <tr className="bg-slate-950/60">
+          <td colSpan={8} className="px-6 py-4">
+            {loadingExp ? (
+              <div className="space-y-2">
+                <Skeleton className="h-6" />
+                <Skeleton className="h-6" />
+              </div>
+            ) : expenses.length === 0 ? (
+              <p className="text-xs text-slate-500 py-2">Sin gastos registrados en este turno.</p>
+            ) : (
+              <div className="space-y-1">
+                <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-2 font-bold">
+                  Gastos del turno
+                </p>
+                {expenses.map((exp) => (
+                  <div
+                    key={exp.id}
+                    className="flex items-center gap-3 text-xs bg-slate-900/80 rounded-lg px-3 py-2"
+                  >
+                    <span className="text-slate-500 font-mono text-[10px] w-32 shrink-0">
+                      {new Date(exp.created_at).toLocaleTimeString('es-CO')}
+                    </span>
+                    <span className="text-slate-400 w-28 shrink-0">{exp.category}</span>
+                    <span className="flex-1 text-slate-300">{exp.description}</span>
+                    <span className="font-mono font-bold text-rose-400 shrink-0">
+                      -{fmt(exp.amount)}
+                    </span>
+                    {exp.from_cash_drawer && (
+                      <span className="text-[10px] text-orange-400 bg-orange-500/10 px-1.5 py-0.5 rounded">
+                        Caja
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </td>
+        </tr>
+      )}
+    </>
+  );
+}
+
+// ─── Main Page ────────────────────────────────────────────────────────────────
 
 export default function CajaPage() {
   const router = useRouter();
-  const [profile, setProfile] = useState<{ id: string; full_name: string; role: string } | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  // Active session
   const [session, setSession] = useState<CashSession | null>(null);
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [shiftSales, setShiftSales] = useState<{ method: string; count: number; total: number }[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  // Apertura
+  // After close
+  const [closedResult, setClosedResult] = useState<CashSession | null>(null);
+
+  // Forms
   const [initialCash, setInitialCash] = useState('');
-  // Cierre
   const [actualCash, setActualCash] = useState('');
   const [closeNotes, setCloseNotes] = useState('');
-  const [closedResult, setClosedResult] = useState<CashSession | null>(null);
-  // Gasto
   const [expModal, setExpModal] = useState(false);
-  const [expForm, setExpForm] = useState({ category: 'Hielo', description: '', amount: '', from_cash_drawer: true });
-
+  const [expForm, setExpForm] = useState({
+    category: 'Hielo',
+    description: '',
+    amount: '',
+    from_cash_drawer: true,
+  });
   const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  // Tabs
+  const [tab, setTab] = useState<'turno' | 'historial'>('turno');
+
+  // Historial
+  const [closedSessions, setClosedSessions] = useState<CashSession[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+
+  // ─── Auth ────────────────────────────────────────────────────────────────
 
   useEffect(() => {
     (async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) { router.replace('/login'); return; }
-      const { data } = await supabase.from('profiles').select('id, full_name, role').eq('id', user.id).single();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) {
+        router.replace('/login');
+        return;
+      }
+      const { data } = await supabase
+        .from('profiles')
+        .select('id, full_name, role')
+        .eq('id', user.id)
+        .single();
       if (!data) return;
-      if (!['super_admin', 'admin', 'cajero'].includes(data.role)) { router.replace('/pedidos'); return; }
+      if (!['super_admin', 'admin', 'cajero'].includes(data.role)) {
+        router.replace('/pedidos');
+        return;
+      }
       setProfile(data);
-      await fetchSession();
-      setLoading(false);
+      setAuthLoading(false);
     })();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [router]);
+
+  // ─── Fetch active session ─────────────────────────────────────────────────
+
+  const fetchSession = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      let data: CashSession | null = null;
+      const res = await supabase
+        .from('cash_sessions')
+        .select('*, profiles(full_name)')
+        .eq('status', 'abierta')
+        .order('opened_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (res.error) {
+        const fallback = await supabase
+          .from('cash_sessions')
+          .select('*')
+          .eq('status', 'abierta')
+          .order('opened_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        if (fallback.error) throw fallback.error;
+        data = fallback.data as CashSession | null;
+      } else {
+        data = res.data as CashSession | null;
+      }
+
+      setSession(data ?? null);
+
+      if (data) {
+        const expRes = await supabase
+          .from('expenses')
+          .select('*, profiles(full_name)')
+          .eq('session_id', data.id)
+          .order('created_at', { ascending: false });
+
+        if (expRes.error) {
+          const expFallback = await supabase
+            .from('expenses')
+            .select('*')
+            .eq('session_id', data.id)
+            .order('created_at', { ascending: false });
+          if (expFallback.error) throw expFallback.error;
+          setExpenses((expFallback.data ?? []) as Expense[]);
+        } else {
+          setExpenses((expRes.data ?? []) as Expense[]);
+        }
+
+        // Ventas de este turno agrupadas por método de pago
+        const { data: salesRows } = await supabase
+          .from('sales')
+          .select('payment_method, total')
+          .eq('cash_session_id', data.id)
+          .eq('status', 'completada');
+
+        const map = new Map<string, { count: number; total: number }>();
+        for (const s of salesRows ?? []) {
+          const m = s.payment_method ?? 'efectivo';
+          if (!map.has(m)) map.set(m, { count: 0, total: 0 });
+          const cur = map.get(m)!;
+          cur.count += 1;
+          cur.total += Number(s.total ?? 0);
+        }
+        setShiftSales(
+          Array.from(map.entries()).map(([method, v]) => ({ method, ...v }))
+        );
+      } else {
+        setExpenses([]);
+        setShiftSales([]);
+      }
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Error cargando sesión');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
-  async function fetchSession() {
-    const { data } = await supabase
-      .from('cash_sessions')
-      .select('*, profiles(full_name)')
-      .eq('status', 'abierta')
-      .order('opened_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-    setSession(data ?? null);
-
-    if (data) {
-      const { data: exps } = await supabase
-        .from('expenses')
+  const fetchHistory = useCallback(async () => {
+    setLoadingHistory(true);
+    try {
+      const { data, error: histErr } = await supabase
+        .from('cash_sessions')
         .select('*, profiles(full_name)')
-        .eq('session_id', data.id)
-        .order('created_at', { ascending: false });
-      setExpenses(exps ?? []);
+        .eq('status', 'cerrada')
+        .order('closed_at', { ascending: false })
+        .limit(50);
+      if (histErr) {
+        const { data: plain } = await supabase
+          .from('cash_sessions')
+          .select('*')
+          .eq('status', 'cerrada')
+          .order('closed_at', { ascending: false })
+          .limit(50);
+        setClosedSessions((plain ?? []) as CashSession[]);
+      } else {
+        setClosedSessions((data ?? []) as CashSession[]);
+      }
+    } finally {
+      setLoadingHistory(false);
     }
-  }
+  }, []);
+
+  useEffect(() => {
+    if (!authLoading && profile) {
+      void fetchSession();
+    }
+  }, [authLoading, profile, fetchSession]);
+
+  useEffect(() => {
+    if (tab === 'historial') void fetchHistory();
+  }, [tab, fetchHistory]);
+
+  // ─── Handlers ─────────────────────────────────────────────────────────────
 
   async function handleOpen(e: React.FormEvent) {
     e.preventDefault();
+    if (!profile) return;
     setBusy(true);
-    const { error } = await supabase.from('cash_sessions').insert({
-      cashier_id: profile!.id,
+    setFormError(null);
+    const { error: err } = await supabase.from('cash_sessions').insert({
+      cashier_id: profile.id,
       initial_cash: Number(initialCash),
       expected_cash: Number(initialCash),
       status: 'abierta',
     });
-    if (!error) { setInitialCash(''); await fetchSession(); }
-    else alert(error.message);
+    if (err) {
+      setFormError(err.message);
+    } else {
+      setInitialCash('');
+      await fetchSession();
+    }
     setBusy(false);
   }
 
@@ -94,15 +391,27 @@ export default function CajaPage() {
     e.preventDefault();
     if (!session) return;
     setBusy(true);
+    setFormError(null);
     const actual = Number(actualCash);
-    const difference = actual - (session.expected_cash ?? 0);
-    const { data, error } = await supabase.rpc('close_cash_session', {
+    const { error: err } = await supabase.rpc('close_cash_session', {
       p_session_id: session.id,
       p_actual_cash: actual,
       p_notes: closeNotes,
     });
-    if (error) { alert(error.message); setBusy(false); return; }
-    setClosedResult({ ...session, actual_cash: actual, difference, closed_at: new Date().toISOString(), status: 'cerrada' });
+    if (err) {
+      setFormError(err.message);
+      setBusy(false);
+      return;
+    }
+    const difference = actual - (session.expected_cash ?? 0);
+    setClosedResult({
+      ...session,
+      actual_cash: actual,
+      difference,
+      closed_at: new Date().toISOString(),
+      status: 'cerrada',
+      notes: closeNotes,
+    });
     setSession(null);
     setExpenses([]);
     setActualCash('');
@@ -112,229 +421,583 @@ export default function CajaPage() {
 
   async function handleAddExpense(e: React.FormEvent) {
     e.preventDefault();
-    if (!session) return;
+    if (!session || !profile) return;
     setBusy(true);
+    setFormError(null);
     const amount = Number(expForm.amount);
-    const { error } = await supabase.from('expenses').insert({
+    const { error: err } = await supabase.from('expenses').insert({
       session_id: session.id,
-      cashier_id: profile!.id,
+      cashier_id: profile.id,
       category: expForm.category,
       description: expForm.description,
       amount,
       from_cash_drawer: expForm.from_cash_drawer,
     });
-    if (!error) {
-      if (expForm.from_cash_drawer) {
-        await supabase.from('cash_sessions').update({
-          expected_cash: (session.expected_cash ?? 0) - amount,
-        }).eq('id', session.id);
-      }
-      setExpModal(false);
-      setExpForm({ category: 'Hielo', description: '', amount: '', from_cash_drawer: true });
-      await fetchSession();
-    } else alert(error.message);
+    if (err) {
+      setFormError(err.message);
+      setBusy(false);
+      return;
+    }
+    if (expForm.from_cash_drawer) {
+      await supabase
+        .from('cash_sessions')
+        .update({ expected_cash: (session.expected_cash ?? 0) - amount })
+        .eq('id', session.id);
+    }
+    setExpModal(false);
+    setExpForm({ category: 'Hielo', description: '', amount: '', from_cash_drawer: true });
+    await fetchSession();
     setBusy(false);
   }
 
-  if (loading) return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center">
-      <div className="w-10 h-10 border-4 border-brand-500 border-t-transparent rounded-full animate-spin" />
-    </div>
+  // ─── Render: auth loading ──────────────────────────────────────────────────
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center">
+        <div className="w-10 h-10 border-4 border-amber-500 border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  // ─── Summary totals for history ────────────────────────────────────────────
+
+  const historyTotals = closedSessions.reduce(
+    (acc, s) => ({
+      initial: acc.initial + (s.initial_cash ?? 0),
+      expected: acc.expected + (s.expected_cash ?? 0),
+      actual: acc.actual + (s.actual_cash ?? 0),
+      difference: acc.difference + (s.difference ?? 0),
+    }),
+    { initial: 0, expected: 0, actual: 0, difference: 0 }
   );
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      <AppNav role={profile?.role} fullName={profile?.full_name} />
-      <div className="p-4 max-w-3xl w-full mx-auto space-y-6">
-      <div className="flex items-center gap-3">
-        <Coins className="w-7 h-7 text-brand-400" />
-        <h1 className="text-xl font-extrabold tracking-tight text-amber-400">Control de Caja</h1>
-        <span className="text-xs text-slate-400">— {profile?.full_name}</span>
-      </div>
-
-      {/* ── RESULTADO DE CIERRE ── */}
-      {closedResult && (
-        <div className={`rounded-2xl border p-5 space-y-2 ${closedResult.difference! >= 0 ? 'bg-emerald-950/30 border-emerald-700/40' : 'bg-rose-950/30 border-rose-700/40'}`}>
-          <h2 className="font-bold text-base flex items-center gap-2 text-slate-100">
-            <CheckCircle2 className="w-5 h-5 text-emerald-400" /> Arqueo de Caja Cerrado
-          </h2>
-          <div className="grid grid-cols-2 gap-3 text-sm">
-            <div><span className="text-slate-400">Efectivo esperado:</span><div className="font-bold font-mono text-slate-100">${(closedResult.expected_cash ?? 0).toLocaleString('es-CO')}</div></div>
-            <div><span className="text-slate-400">Efectivo contado:</span><div className="font-bold font-mono text-slate-100">${(closedResult.actual_cash ?? 0).toLocaleString('es-CO')}</div></div>
-            <div className="col-span-2">
-              <span className="text-slate-400">Diferencia:</span>
-              <div className={`font-black font-mono text-xl ${closedResult.difference! >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                {closedResult.difference! >= 0 ? '+' : ''}{closedResult.difference!.toLocaleString('es-CO')} COP
-              </div>
-            </div>
-          </div>
-          <button onClick={() => setClosedResult(null)} className="text-xs text-slate-400 hover:text-slate-200 mt-2">Cerrar resumen</button>
+    <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
+      <div className="p-4 md:p-6 space-y-5 max-w-5xl w-full mx-auto">
+        {/* Header */}
+        <div className="flex items-center gap-3">
+          <Coins className="w-6 h-6 text-orange-400" />
+          <h1 className="text-xl font-extrabold text-amber-400">Control de Caja</h1>
         </div>
-      )}
 
-      {/* ── SIN TURNO: APERTURA ── */}
-      {!session && !closedResult && (
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
-          <h2 className="font-bold text-base text-slate-100">Apertura de Turno / Caja</h2>
-          <p className="text-sm text-slate-400">No hay un turno abierto actualmente. Ingresa el monto base en efectivo para iniciar.</p>
-          <form onSubmit={handleOpen} className="flex gap-3 items-end">
-            <div className="flex-1">
-              <label className="text-xs font-bold text-slate-300 block mb-1">Base Inicial en Efectivo (COP)</label>
-              <input
-                required type="number" min="0"
-                value={initialCash}
-                onChange={e => setInitialCash(e.target.value)}
-                placeholder="Ej: 150000"
-                className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm font-mono text-slate-100 outline-none focus:border-brand-500"
-              />
-            </div>
+        {/* Tabs */}
+        <div className="flex gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1 w-fit">
+          {(
+            [
+              { key: 'turno', label: 'Turno Actual', Icon: Clock },
+              { key: 'historial', label: 'Historial de Cierres', Icon: History },
+            ] as const
+          ).map(({ key, label, Icon }) => (
             <button
-              type="submit" disabled={busy}
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 text-slate-950 font-black text-sm flex items-center gap-2 disabled:opacity-50 shadow-lg shadow-brand-500/20"
+              key={key}
+              onClick={() => setTab(key)}
+              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
+                tab === key
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
             >
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Coins className="w-4 h-4" />}
-              Abrir Turno
+              <Icon className="w-3.5 h-3.5" />
+              {label}
             </button>
-          </form>
+          ))}
         </div>
-      )}
 
-      {/* ── CON TURNO ACTIVO ── */}
-      {session && (
-        <>
-          {/* Info del turno */}
-          <div className="bg-slate-900 border border-emerald-700/30 rounded-2xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="font-bold text-sm flex items-center gap-2 text-emerald-300">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-                Turno Activo desde {new Date(session.opened_at).toLocaleString('es-CO')}
-              </h2>
-              <span className="text-xs text-slate-400">{session.profiles?.full_name}</span>
-            </div>
-            <div className="grid grid-cols-2 gap-3 text-sm">
-              <div><span className="text-slate-400 text-xs">Base apertura:</span><div className="font-bold font-mono text-slate-100">${session.initial_cash.toLocaleString('es-CO')}</div></div>
-              <div><span className="text-slate-400 text-xs">Efectivo esperado:</span><div className="font-bold font-mono text-amber-400">${(session.expected_cash ?? 0).toLocaleString('es-CO')}</div></div>
-            </div>
-          </div>
+        {/* ── TAB 1: Turno Actual ─────────────────────────────────────────── */}
+        {tab === 'turno' && (
+          <>
+            {error && (
+              <div className="bg-rose-950/30 border border-rose-800 text-rose-400 rounded-xl px-4 py-3 text-sm flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {error}
+              </div>
+            )}
 
-          {/* Gastos / Egresos */}
+            {loading ? (
+              <div className="space-y-3">
+                <Skeleton className="h-24" />
+                <Skeleton className="h-48" />
+              </div>
+            ) : (
+              <>
+                {/* Result after close */}
+                {closedResult && !session && (
+                  <div
+                    className={`border rounded-2xl p-5 ${
+                      (closedResult.difference ?? 0) >= 0
+                        ? 'bg-emerald-950/20 border-emerald-700'
+                        : 'bg-rose-950/20 border-rose-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 mb-4">
+                      <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                      <h2 className="font-bold text-slate-100">Turno Cerrado — Resumen de Arqueo</h2>
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
+                      {[
+                        { label: 'Base apertura', value: fmt(closedResult.initial_cash) },
+                        { label: 'Efectivo esperado', value: fmt(closedResult.expected_cash ?? 0) },
+                        { label: 'Efectivo contado', value: fmt(closedResult.actual_cash ?? 0) },
+                        {
+                          label: 'Diferencia',
+                          value:
+                            (closedResult.difference ?? 0) >= 0
+                              ? `+${fmt(closedResult.difference ?? 0)}`
+                              : fmt(closedResult.difference ?? 0),
+                          accent:
+                            (closedResult.difference ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400',
+                        },
+                      ].map((item) => (
+                        <div key={item.label} className="bg-slate-900/60 rounded-xl p-3">
+                          <p className="text-[10px] text-slate-400 uppercase tracking-wider">
+                            {item.label}
+                          </p>
+                          <p className={`text-lg font-black ${item.accent ?? 'text-amber-400'}`}>
+                            {item.value}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                    {closedResult.notes && (
+                      <p className="mt-3 text-xs text-slate-400 bg-slate-900/50 rounded-lg px-3 py-2">
+                        <span className="font-bold text-slate-300">Notas:</span> {closedResult.notes}
+                      </p>
+                    )}
+                    <div className="mt-4 flex items-center gap-3 print:hidden">
+                      <button
+                        onClick={() => window.print()}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold border border-slate-700"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        Imprimir Resumen
+                      </button>
+                      <button
+                        onClick={() => setClosedResult(null)}
+                        className="text-xs text-slate-500 hover:text-slate-300 underline"
+                      >
+                        Ocultar resumen
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* No session: open form */}
+                {!session && (
+                  <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 max-w-md">
+                    <h2 className="font-bold text-slate-200 mb-4 flex items-center gap-2 text-sm">
+                      <Coins className="w-4 h-4 text-orange-400" />
+                      Abrir nuevo turno
+                    </h2>
+                    <form onSubmit={handleOpen} className="space-y-4">
+                      <div>
+                        <label className="text-xs font-bold text-slate-300 block mb-1">
+                          Efectivo inicial en caja (COP)
+                        </label>
+                        <input
+                          required
+                          type="number"
+                          min="0"
+                          step="1000"
+                          value={initialCash}
+                          onChange={(e) => setInitialCash(e.target.value)}
+                          placeholder="Ej: 200000"
+                          className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm font-mono font-bold text-slate-100 outline-none focus:border-amber-500"
+                        />
+                      </div>
+                      {formError && (
+                        <p className="text-xs text-rose-400 flex items-center gap-1">
+                          <AlertCircle className="w-3.5 h-3.5" />
+                          {formError}
+                        </p>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                      >
+                        {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Coins className="w-4 h-4" />}
+                        Abrir Turno
+                      </button>
+                    </form>
+                  </div>
+                )}
+
+                {/* Active session */}
+                {session && (
+                  <div className="space-y-5">
+                    {/* Session banner */}
+                    <div className="bg-emerald-950/20 border border-emerald-800/50 rounded-2xl p-5">
+                      <div className="flex items-center gap-2 mb-3">
+                        <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                        <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
+                          Turno en curso
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
+                        {[
+                          {
+                            label: 'Apertura',
+                            value: fmtDate(session.opened_at),
+                            mono: false,
+                          },
+                          {
+                            label: 'Cajero',
+                            value: session.profiles?.full_name ?? profile?.full_name ?? '—',
+                            mono: false,
+                          },
+                          { label: 'Base inicial', value: fmt(session.initial_cash), mono: true },
+                          {
+                            label: 'Efectivo esperado',
+                            value: fmt(session.expected_cash ?? 0),
+                            mono: true,
+                          },
+                        ].map((item) => (
+                          <div key={item.label} className="bg-slate-900/60 rounded-xl p-3">
+                            <p className="text-[10px] text-slate-400 uppercase tracking-wider">
+                              {item.label}
+                            </p>
+                            <p
+                              className={`text-sm font-black text-amber-400 leading-tight mt-0.5 ${
+                                item.mono ? 'font-mono' : ''
+                              }`}
+                            >
+                              {item.value}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Ventas del turno por método */}
+                    {shiftSales.length > 0 && (
+                      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                        <h3 className="font-bold text-xs text-slate-300 uppercase tracking-wider mb-3">
+                          Ventas del Turno por Método de Pago
+                        </h3>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2.5">
+                          {shiftSales.map((s) => (
+                            <div key={s.method} className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                              <p className="text-[10px] text-slate-400 uppercase font-bold">
+                                {s.method} ({s.count})
+                              </p>
+                              <p className="text-sm font-black font-mono text-amber-400 mt-0.5">
+                                {fmt(s.total)}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Expenses */}
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+                      <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+                        <h2 className="font-bold text-sm text-slate-200 flex items-center gap-2">
+                          <ArrowDownCircle className="w-4 h-4 text-rose-400" />
+                          Gastos / Egresos del turno
+                        </h2>
+                        <button
+                          onClick={() => setExpModal(true)}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Registrar gasto
+                        </button>
+                      </div>
+                      {expenses.length === 0 ? (
+                        <p className="py-8 text-center text-slate-500 text-xs">
+                          Sin gastos registrados en este turno.
+                        </p>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs">
+                            <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider">
+                              <tr>
+                                <th className="py-2 px-4 text-left">Hora</th>
+                                <th className="py-2 px-4 text-left">Categoría</th>
+                                <th className="py-2 px-4 text-left">Descripción</th>
+                                <th className="py-2 px-4 text-right">Monto</th>
+                                <th className="py-2 px-4 text-center">Caja</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800">
+                              {expenses.map((exp) => (
+                                <tr key={exp.id} className="hover:bg-slate-800/40">
+                                  <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                    {new Date(exp.created_at).toLocaleTimeString('es-CO')}
+                                  </td>
+                                  <td className="py-2.5 px-4 text-slate-400">{exp.category}</td>
+                                  <td className="py-2.5 px-4 text-slate-300">{exp.description}</td>
+                                  <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-400">
+                                    -{fmt(exp.amount)}
+                                  </td>
+                                  <td className="py-2.5 px-4 text-center">
+                                    {exp.from_cash_drawer ? (
+                                      <span className="text-[10px] text-orange-400 bg-orange-500/10 px-1.5 py-0.5 rounded">
+                                        Sí
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] text-slate-500">—</span>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Close session form */}
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+                      <h2 className="font-bold text-sm text-slate-200 mb-4 flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 text-rose-400" />
+                        Cerrar turno — Arqueo ciego
+                      </h2>
+                      <form onSubmit={handleClose} className="space-y-4">
+                        <div>
+                          <label className="text-xs font-bold text-slate-300 block mb-1">
+                            Efectivo contado en caja (COP)
+                          </label>
+                          <input
+                            required
+                            type="number"
+                            min="0"
+                            step="1000"
+                            value={actualCash}
+                            onChange={(e) => setActualCash(e.target.value)}
+                            placeholder="Ingresa el dinero contado físicamente"
+                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm font-mono text-slate-100 outline-none focus:border-amber-500"
+                          />
+                          {actualCash && (
+                            <p
+                              className={`text-xs mt-1.5 font-bold flex items-center gap-1 ${
+                                Number(actualCash) >= (session.expected_cash ?? 0)
+                                  ? 'text-emerald-400'
+                                  : 'text-rose-400'
+                              }`}
+                            >
+                              Diferencia estimada:{' '}
+                              {(Number(actualCash) - (session.expected_cash ?? 0)).toLocaleString(
+                                'es-CO'
+                              )}{' '}
+                              COP
+                            </p>
+                          )}
+                        </div>
+                        <div>
+                          <label className="text-xs font-bold text-slate-300 block mb-1">
+                            Notas del arqueo (opcional)
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={closeNotes}
+                            onChange={(e) => setCloseNotes(e.target.value)}
+                            placeholder="Observaciones del turno..."
+                            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-xs text-slate-100 outline-none focus:border-amber-500"
+                          />
+                        </div>
+                        {formError && (
+                          <p className="text-xs text-rose-400 flex items-center gap-1">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            {formError}
+                          </p>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={busy}
+                          className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm flex items-center justify-center gap-2 disabled:opacity-50 shadow-lg shadow-rose-700/20"
+                        >
+                          {busy ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <AlertCircle className="w-4 h-4" />
+                          )}
+                          Cerrar Turno y Arquear Caja
+                        </button>
+                      </form>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {/* ── TAB 2: Historial ───────────────────────────────────────────── */}
+        {tab === 'historial' && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-            <div className="px-5 py-3 border-b border-slate-800 flex items-center justify-between">
-              <h3 className="font-bold text-sm text-slate-100">Gastos y Salidas de Caja</h3>
-              <button
-                onClick={() => setExpModal(true)}
-                className="px-3 py-1.5 rounded-lg bg-brand-500/10 hover:bg-brand-500/20 border border-brand-500/30 text-brand-300 text-xs font-bold flex items-center gap-1.5"
-              >
-                <Plus className="w-3.5 h-3.5" /> Registrar Gasto
-              </button>
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center gap-2">
+              <History className="w-4 h-4 text-amber-400" />
+              <h2 className="font-bold text-sm text-slate-200">Historial de Cierres</h2>
             </div>
-            <div className="max-h-48 overflow-y-auto">
-              {expenses.length === 0 ? (
-                <p className="text-xs text-slate-500 text-center py-6">Sin gastos registrados en este turno.</p>
-              ) : (
+
+            {loadingHistory ? (
+              <div className="p-4 space-y-2">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <div key={i} className="animate-pulse bg-slate-800 h-10 rounded-lg" />
+                ))}
+              </div>
+            ) : closedSessions.length === 0 ? (
+              <p className="py-10 text-center text-slate-500 text-sm">
+                No hay turnos cerrados registrados.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
                 <table className="w-full text-xs">
-                  <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider">
+                  <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
                     <tr>
-                      <th className="py-2 px-4 text-left">Hora</th>
-                      <th className="py-2 px-4 text-left">Categoría</th>
-                      <th className="py-2 px-4 text-left">Descripción</th>
-                      <th className="py-2 px-4 text-right">Monto</th>
-                      <th className="py-2 px-4 text-center">Desde Caja</th>
+                      <th className="py-2 px-4 text-left">Fecha cierre</th>
+                      <th className="py-2 px-4 text-left">Cajero</th>
+                      <th className="py-2 px-4 text-right">Base apertura</th>
+                      <th className="py-2 px-4 text-right">Esperado</th>
+                      <th className="py-2 px-4 text-right">Contado</th>
+                      <th className="py-2 px-4 text-right">Diferencia</th>
+                      <th className="py-2 px-4 text-left">Notas</th>
+                      <th className="py-2 px-4 text-center w-8" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {expenses.map(exp => (
-                      <tr key={exp.id} className="hover:bg-slate-800/50">
-                        <td className="py-2 px-4 font-mono text-slate-500">{new Date(exp.created_at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}</td>
-                        <td className="py-2 px-4 text-slate-300">{exp.category}</td>
-                        <td className="py-2 px-4 text-slate-400 max-w-xs truncate">{exp.description}</td>
-                        <td className="py-2 px-4 text-right font-mono font-bold text-rose-400">${exp.amount.toLocaleString('es-CO')}</td>
-                        <td className="py-2 px-4 text-center">{exp.from_cash_drawer ? '✓' : '—'}</td>
-                      </tr>
+                    {closedSessions.map((s, i) => (
+                      <ClosedSessionRow
+                        key={s.id}
+                        session={s}
+                        isLast={i === closedSessions.length - 1}
+                      />
                     ))}
                   </tbody>
+                  {/* Summary row */}
+                  <tfoot className="bg-slate-950 border-t-2 border-slate-700">
+                    <tr>
+                      <td
+                        colSpan={2}
+                        className="py-3 px-4 text-xs font-black text-slate-300 uppercase tracking-wider"
+                      >
+                        TOTALES ({closedSessions.length} turnos)
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-black text-slate-300">
+                        {fmt(historyTotals.initial)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-black text-slate-300">
+                        {fmt(historyTotals.expected)}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-black text-slate-300">
+                        {fmt(historyTotals.actual)}
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-right font-mono font-black ${
+                          historyTotals.difference >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {historyTotals.difference >= 0 ? '+' : ''}
+                        {fmt(historyTotals.difference)}
+                      </td>
+                      <td colSpan={2} />
+                    </tr>
+                  </tfoot>
                 </table>
-              )}
-            </div>
-          </div>
-
-          {/* Cierre / Arqueo */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
-            <h3 className="font-bold text-sm text-slate-100">Cierre de Turno — Arqueo de Caja</h3>
-            <form onSubmit={handleClose} className="space-y-3">
-              <div>
-                <label className="text-xs font-bold text-slate-300 block mb-1">Efectivo Contado Físicamente (COP)</label>
-                <input
-                  required type="number" min="0"
-                  value={actualCash}
-                  onChange={e => setActualCash(e.target.value)}
-                  placeholder="Ingresa el dinero contado en caja"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm font-mono text-slate-100 outline-none focus:border-brand-500"
-                />
-                {actualCash && (
-                  <p className={`text-xs mt-1 font-bold ${Number(actualCash) >= (session.expected_cash ?? 0) ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    Diferencia: {(Number(actualCash) - (session.expected_cash ?? 0)).toLocaleString('es-CO')} COP
-                  </p>
-                )}
               </div>
-              <div>
-                <label className="text-xs font-bold text-slate-300 block mb-1">Notas del Arqueo</label>
-                <textarea
-                  rows={2}
-                  value={closeNotes}
-                  onChange={e => setCloseNotes(e.target.value)}
-                  placeholder="Observaciones del turno (opcional)"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-xs text-slate-100 outline-none focus:border-brand-500"
-                />
-              </div>
-              <button
-                type="submit" disabled={busy}
-                className="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-sm flex items-center justify-center gap-2 disabled:opacity-50 shadow-lg shadow-rose-700/20"
-              >
-                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <AlertCircle className="w-4 h-4" />}
-                Cerrar Turno y Arquear Caja
-              </button>
-            </form>
+            )}
           </div>
-        </>
-      )}
+        )}
+      </div>
 
-      {/* Modal Gasto */}
+      {/* ── Expense Modal ─────────────────────────────────────────────────── */}
       {expModal && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-slate-900 border border-slate-700 w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden">
             <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center">
               <h3 className="font-bold text-slate-100 text-sm">Registrar Gasto / Egreso</h3>
-              <button onClick={() => setExpModal(false)} className="text-slate-400 hover:text-slate-100"><X className="w-5 h-5" /></button>
+              <button
+                onClick={() => {
+                  setExpModal(false);
+                  setFormError(null);
+                }}
+                className="text-slate-400 hover:text-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
             <form onSubmit={handleAddExpense} className="p-5 space-y-3">
               <div>
                 <label className="text-xs font-bold text-slate-300 block mb-1">Categoría</label>
-                <select value={expForm.category} onChange={e => setExpForm(f => ({ ...f, category: e.target.value }))} className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 outline-none">
-                  {EXPENSE_CATEGORIES.map(c => <option key={c}>{c}</option>)}
+                <select
+                  value={expForm.category}
+                  onChange={(e) => setExpForm((f) => ({ ...f, category: e.target.value }))}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
+                >
+                  {EXPENSE_CATEGORIES.map((c) => (
+                    <option key={c}>{c}</option>
+                  ))}
                 </select>
               </div>
               <div>
                 <label className="text-xs font-bold text-slate-300 block mb-1">Descripción</label>
-                <input required type="text" value={expForm.description} onChange={e => setExpForm(f => ({ ...f, description: e.target.value }))} placeholder="Ej: Hielo para barra" className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 outline-none focus:border-brand-500" />
+                <input
+                  required
+                  type="text"
+                  value={expForm.description}
+                  onChange={(e) => setExpForm((f) => ({ ...f, description: e.target.value }))}
+                  placeholder="Ej: Hielo para barra"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
+                />
               </div>
               <div>
                 <label className="text-xs font-bold text-slate-300 block mb-1">Monto (COP)</label>
-                <input required type="number" min="1" value={expForm.amount} onChange={e => setExpForm(f => ({ ...f, amount: e.target.value }))} placeholder="15000" className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-bold text-slate-100 outline-none focus:border-brand-500" />
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  value={expForm.amount}
+                  onChange={(e) => setExpForm((f) => ({ ...f, amount: e.target.value }))}
+                  placeholder="15000"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-bold text-slate-100 outline-none focus:border-amber-500"
+                />
               </div>
               <div className="flex items-center gap-2">
-                <input type="checkbox" id="from_drawer" checked={expForm.from_cash_drawer} onChange={e => setExpForm(f => ({ ...f, from_cash_drawer: e.target.checked }))} className="w-4 h-4 rounded border-slate-700" />
-                <label htmlFor="from_drawer" className="text-xs text-slate-300 font-semibold">Salió del efectivo de la caja</label>
+                <input
+                  type="checkbox"
+                  id="from_drawer"
+                  checked={expForm.from_cash_drawer}
+                  onChange={(e) =>
+                    setExpForm((f) => ({ ...f, from_cash_drawer: e.target.checked }))
+                  }
+                  className="w-4 h-4 rounded border-slate-700 accent-amber-500"
+                />
+                <label htmlFor="from_drawer" className="text-xs text-slate-300 font-semibold">
+                  Salió del efectivo de la caja
+                </label>
               </div>
+              {formError && (
+                <p className="text-xs text-rose-400 flex items-center gap-1">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  {formError}
+                </p>
+              )}
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
-                <button type="button" onClick={() => setExpModal(false)} className="px-4 py-2 rounded-xl border border-slate-700 text-slate-300 text-xs font-bold">Cancelar</button>
-                <button type="submit" disabled={busy} className="px-5 py-2 rounded-xl bg-brand-500 hover:bg-brand-400 text-slate-950 text-xs font-black disabled:opacity-50">Registrar</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpModal(false);
+                    setFormError(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-slate-700 text-slate-300 text-xs font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black disabled:opacity-50"
+                >
+                  {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Registrar'}
+                </button>
               </div>
             </form>
           </div>
         </div>
       )}
-      </div>
-    </div>
+    </SidebarLayout>
   );
 }

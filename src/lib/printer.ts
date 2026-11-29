@@ -7,6 +7,7 @@ export interface ReceiptData {
   items: { name: string; quantity: number; subtotal: number }[];
   subtotal: number;
   discount: number;
+  tip?: number;
   total: number;
   cash_received?: number | null;
   change_given?: number | null;

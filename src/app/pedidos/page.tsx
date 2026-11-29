@@ -1,27 +1,46 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import Link from 'next/link';
+/**
+ * /pedidos — Interfaz 100% móvil-friendly para meseras / toma de pedidos.
+ * - Envuelta en SidebarLayout (en móvil el menú vertical izquierdo se abre desde el botón hamburguesa).
+ * - Selector visual de mesa con conteo en tiempo real de pedidos pendientes por mesa.
+ * - Grid táctil de productos por categoría.
+ * - Drawer deslizable de comanda en móvil + panel fijo en escritorio.
+ * - Botón "Mesas Activas" para ver el consumo acumulado pendiente de cada mesa.
+ */
+
+import { useEffect, useState, useCallback } from 'react';
 import { supabase } from '@/lib/supabaseClient';
+import { SidebarLayout } from '@/components/SidebarLayout';
+import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
+import { ScannedProductModal } from '@/components/ScannedProductModal';
+import { parseScannedCode, ScannableProduct } from '@/lib/qrPayload';
 import {
   saveActiveCart,
   loadActiveCart,
   clearActiveCart,
   enqueueOfflineOrder,
+  flushOfflineOrders,
   CartItem,
 } from '@/lib/offlineQueue';
 import {
-  Smartphone,
+  UtensilsCrossed,
   Plus,
   Minus,
   Send,
   CheckCircle,
-  Wine,
   Search,
   Trash2,
   Wifi,
   WifiOff,
-  LogOut,
+  ShoppingBag,
+  X,
+  ChevronDown,
+  Clock,
+  Receipt,
+  Camera,
+  Edit3,
+  HeartHandshake,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -33,287 +52,750 @@ interface Product {
   sale_price: number;
   stock: number;
   is_combo: boolean;
+  image_url?: string | null;
+  category_id: string | null;
+  categories?: { name: string } | null;
 }
 
-const LOCATIONS = [
-  'Mostrador', 'Mesa 1', 'Mesa 2', 'Mesa 3', 'Mesa 4', 'Mesa 5',
-  'Barra 1', 'Barra 2', 'Barra 3', 'VIP Terraza', 'Sala Privada', 'Para Llevar',
+interface Category {
+  id: string;
+  name: string;
+}
+
+interface PendingTableOrder {
+  id: string;
+  invoice_number: number;
+  table_or_reference: string;
+  subtotal: number;
+  created_at: string;
+}
+
+const MESAS = [
+  { id: 'mostrador', label: 'Mostrador', icon: '🏪' },
+  { id: 'mesa-1',    label: 'Mesa 1',    icon: '🪑' },
+  { id: 'mesa-2',    label: 'Mesa 2',    icon: '🪑' },
+  { id: 'mesa-3',    label: 'Mesa 3',    icon: '🪑' },
+  { id: 'mesa-4',    label: 'Mesa 4',    icon: '🪑' },
+  { id: 'mesa-5',    label: 'Mesa 5',    icon: '🪑' },
+  { id: 'mesa-6',    label: 'Mesa 6',    icon: '🪑' },
+  { id: 'barra-1',   label: 'Barra 1',   icon: '🍺' },
+  { id: 'barra-2',   label: 'Barra 2',   icon: '🍺' },
+  { id: 'barra-3',   label: 'Barra 3',   icon: '🍺' },
+  { id: 'vip',       label: 'VIP',       icon: '⭐' },
+  { id: 'terraza',   label: 'Terraza',   icon: '🌿' },
+  { id: 'privada',   label: 'Sala Privada', icon: '🔒' },
+  { id: 'llevar',    label: 'Para Llevar', icon: '📦' },
 ];
 
 export default function PedidosPage() {
   const router = useRouter();
-  const [profile, setProfile] = useState<{ id: string; full_name: string; role: string } | null>(null);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [location, setLocation] = useState('Mostrador');
-  const [customerName, setCustomerName] = useState('');
-  const [search, setSearch] = useState('');
-  const [isOnline, setIsOnline] = useState(true);
-  const [sending, setSending] = useState(false);
-  const [toast, setToast] = useState('');
 
-  const total = cart.reduce((sum, it) => sum + it.price * it.quantity, 0);
+  const [profile, setProfile]         = useState<{ id: string; full_name: string; role: string } | null>(null);
+  const [products, setProducts]       = useState<Product[]>([]);
+  const [categories, setCategories]   = useState<Category[]>([]);
+  const [pendingOrders, setPendingOrders] = useState<PendingTableOrder[]>([]);
+  const [cart, setCart]               = useState<CartItem[]>([]);
+  const [mesa, setMesa]               = useState(MESAS[1]); // Mesa 1 por defecto
+  const [customerName, setCustomerName] = useState('');
+  const [search, setSearch]           = useState('');
+  const [activeCat, setActiveCat]     = useState<string | null>(null);
+  const [isOnline, setIsOnline]       = useState(true);
+  const [sending, setSending]         = useState(false);
+  const [toast, setToast]             = useState('');
+  const [showCart, setShowCart]       = useState(false);
+  const [showActiveTables, setShowActiveTables] = useState(false);
+  const [tipAmount, setTipAmount]     = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scannedInfo, setScannedInfo] = useState<{
+    product: ScannableProduct;
+    qrPrice?: number;
+    raw: string;
+  } | null>(null);
+
+  const subtotal = cart.reduce((s, it) => s + it.price * it.quantity, 0);
+  const total = subtotal + Math.max(0, Number(tipAmount || 0));
+  const cartCount = cart.reduce((s, it) => s + it.quantity, 0);
+
+  const fetchPending = useCallback(async () => {
+    const { data } = await supabase
+      .from('sales')
+      .select('id, invoice_number, table_or_reference, subtotal, created_at')
+      .eq('status', 'pendiente')
+      .order('created_at', { ascending: false });
+    if (data) setPendingOrders(data);
+  }, []);
 
   useEffect(() => {
     setIsOnline(navigator.onLine);
-    window.addEventListener('online', () => setIsOnline(true));
-    window.addEventListener('offline', () => setIsOnline(false));
+
+    const handleOnline = async () => {
+      setIsOnline(true);
+      const res = await flushOfflineOrders();
+      if (res.synced > 0) {
+        showToast(`✓ ${res.synced} comanda(s) sincronizada(s).`);
+        await fetchPending();
+      }
+    };
+    const handleOffline = () => setIsOnline(false);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
 
     (async () => {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { router.replace('/login'); return; }
-      const { data } = await supabase.from('profiles').select('id, full_name, role').eq('id', user.id).single();
-      if (data) setProfile(data);
+
+      const { data: prof } = await supabase
+        .from('profiles')
+        .select('id, full_name, role')
+        .eq('id', user.id)
+        .single();
+      if (prof) setProfile(prof);
 
       const saved = await loadActiveCart();
       if (saved.length) setCart(saved);
 
-      const { data: prods } = await supabase
-        .from('products')
-        .select('id, barcode, name, presentation, sale_price, stock, is_combo')
-        .eq('active', true)
-        .order('name');
-      if (prods) setProducts(prods);
+      await Promise.all([fetchProducts(), fetchCategories(), fetchPending()]);
     })();
-  }, [router]);
 
-  async function updateCart(next: CartItem[]) {
-    setCart(next);
-    await saveActiveCart(next);
+    const channel = supabase
+      .channel('pedidos-realtime')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => fetchProducts())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, () => fetchPending())
+      .subscribe();
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      supabase.removeChannel(channel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function fetchProducts() {
+    const { data } = await supabase
+      .from('products')
+      .select('id, barcode, name, presentation, sale_price, stock, is_combo, image_url, category_id, categories(name)')
+      .eq('active', true)
+      .order('name');
+    if (data) {
+      setProducts(data as unknown as Product[]);
+    }
   }
 
-  function addProduct(product: Product) {
+  async function fetchCategories() {
+    const { data } = await supabase.from('categories').select('id, name').order('display_order');
+    if (data) setCategories(data);
+  }
+
+  const updateCart = useCallback(async (next: CartItem[]) => {
+    setCart(next);
+    await saveActiveCart(next);
+  }, []);
+
+  function addProduct(product: Product, customQty = 1, customPrice?: number) {
     if (!product.is_combo && product.stock <= 0) {
-      alert(`Sin existencias: ${product.name}`);
+      showToast(`Sin stock: ${product.name}`);
       return;
     }
-    const existing = cart.find(c => c.product_id === product.id);
+    const unitPrice = customPrice !== undefined ? customPrice : product.sale_price;
+    const existing = cart.find((c) => c.product_id === product.id);
     updateCart(
       existing
-        ? cart.map(c => c.product_id === product.id ? { ...c, quantity: c.quantity + 1 } : c)
-        : [...cart, { product_id: product.id, name: product.name, price: product.sale_price, quantity: 1 }]
+        ? cart.map((c) =>
+            c.product_id === product.id
+              ? { ...c, quantity: c.quantity + customQty, price: customPrice !== undefined ? customPrice : c.price }
+              : c
+          )
+        : [...cart, { product_id: product.id, name: product.name, price: unitPrice, quantity: customQty }]
     );
   }
 
   function changeQty(productId: string, delta: number) {
-    updateCart(cart.map(c => c.product_id === productId ? { ...c, quantity: c.quantity + delta } : c).filter(c => c.quantity > 0));
+    updateCart(
+      cart
+        .map((c) => (c.product_id === productId ? { ...c, quantity: c.quantity + delta } : c))
+        .filter((c) => c.quantity > 0)
+    );
+  }
+
+  function changePrice(productId: string, newPrice: number) {
+    updateCart(
+      cart.map((c) => (c.product_id === productId ? { ...c, price: Math.max(0, newPrice) } : c))
+    );
   }
 
   async function handleSend() {
     if (cart.length === 0 || sending) return;
     setSending(true);
 
+    const tableRef = customerName.trim()
+      ? `${mesa.label} — ${customerName.trim()}`
+      : mesa.label;
+    const tip = Math.max(0, Number(tipAmount || 0));
+
     const payload = {
       idempotency_key: crypto.randomUUID(),
-      table_or_reference: customerName ? `${location} — ${customerName}` : location,
-      items: cart.map(c => ({ product_id: c.product_id, quantity: c.quantity })),
+      table_or_reference: tableRef,
+      items: cart.map((c) => ({ product_id: c.product_id, quantity: c.quantity, unit_price: c.price })),
+      tip_amount: tip,
       created_at: new Date().toISOString(),
     };
 
     try {
       if (!navigator.onLine) {
         await enqueueOfflineOrder(payload);
-        setToast('Sin internet — comanda guardada localmente.');
+        showToast('Sin internet — comanda guardada localmente.');
       } else {
         const { error } = await supabase.rpc('create_order', {
           p_idempotency_key: payload.idempotency_key,
           p_table_or_reference: payload.table_or_reference,
           p_items: payload.items,
+          p_tip: tip,
         });
         if (error) throw error;
-        setToast(`¡Comanda enviada a Caja! — ${payload.table_or_reference}`);
+        showToast(`✓ Comanda enviada a Caja — ${tableRef}`);
+        await fetchPending();
       }
 
       await clearActiveCart();
       setCart([]);
       setCustomerName('');
-      setTimeout(() => setToast(''), 4000);
-    } catch (err: unknown) {
+      setTipAmount('');
+      setShowCart(false);
+    } catch {
       await enqueueOfflineOrder(payload);
       await clearActiveCart();
       setCart([]);
-      setToast(`Error — comanda respaldada localmente: ${(err as Error).message}`);
-      setTimeout(() => setToast(''), 5000);
+      setTipAmount('');
+      showToast('Error de red — comanda respaldada localmente.');
     } finally {
       setSending(false);
     }
   }
 
-  const filtered = products.filter(p =>
-    p.name.toLowerCase().includes(search.toLowerCase()) ||
-    (p.barcode && p.barcode.includes(search))
-  );
+  function showToast(msg: string) {
+    setToast(msg);
+    setTimeout(() => setToast(''), 4000);
+  }
+
+  // Contar comandas activas por mesa
+  function countOrdersForMesa(mesaLabel: string): number {
+    return pendingOrders.filter(
+      (o) =>
+        o.table_or_reference === mesaLabel ||
+        o.table_or_reference.startsWith(`${mesaLabel} —`)
+    ).length;
+  }
+
+  const filtered = products.filter((p) => {
+    const matchSearch =
+      p.name.toLowerCase().includes(search.toLowerCase()) ||
+      (p.barcode && p.barcode.includes(search));
+    const matchCat = activeCat ? p.category_id === activeCat : true;
+    return matchSearch && matchCat;
+  });
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col lg:flex-row h-screen overflow-hidden">
+    <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
+      <div className="flex flex-col h-[calc(100vh-56px)] md:h-screen overflow-hidden">
 
-      {/* Toast de confirmación (RF-09: envío en tiempo real) */}
-      {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-emerald-700 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 animate-bounce-in max-w-sm text-sm font-semibold">
-          <CheckCircle className="w-5 h-5 text-emerald-200 shrink-0" />
-          {toast}
-        </div>
-      )}
+        {/* Toast flotante */}
+        {toast && (
+          <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] bg-emerald-700 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-2.5 max-w-xs text-sm font-semibold">
+            <CheckCircle className="w-5 h-5 shrink-0" />
+            {toast}
+          </div>
+        )}
 
-      {/* Panel Izquierdo: Catálogo */}
-      <div className="flex-1 flex flex-col p-4 overflow-hidden gap-3 border-r border-slate-800">
-
-        {/* Header */}
-        <div className="flex items-center justify-between shrink-0">
+        {/* Sub-barra de estado y mesas activas */}
+        <div className="shrink-0 bg-slate-900/70 border-b border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Smartphone className="w-5 h-5 text-brand-400" />
-            <h1 className="font-bold text-base">Toma de Pedidos</h1>
-            <span className={`text-[11px] px-2 py-0.5 rounded-full border font-semibold flex items-center gap-1 ${isOnline ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/40' : 'bg-rose-950/60 text-rose-300 border-rose-700/40'}`}>
+            <span className={`text-[11px] px-2.5 py-1 rounded-full border font-semibold flex items-center gap-1 ${
+              isOnline
+                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/40'
+                : 'bg-rose-950/60 text-rose-300 border-rose-700/40'
+            }`}>
               {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
               {isOnline ? 'En línea' : 'Offline'}
             </span>
-          </div>
-          <div className="flex items-center gap-2">
-            {profile && profile.role !== 'toma_pedidos' && (
-              <Link
-                href="/pos"
-                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold text-amber-300"
-              >
-                Ir a Caja POS
-              </Link>
-            )}
-            <span className="text-xs text-slate-400 hidden sm:inline">{profile?.full_name}</span>
+
             <button
-              onClick={async () => {
-                await supabase.auth.signOut();
-                router.replace('/login');
-              }}
-              className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-400 hover:text-slate-100"
-              title="Cerrar sesión"
+              onClick={() => setShowActiveTables(true)}
+              className="text-[11px] px-2.5 py-1 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-300 font-bold flex items-center gap-1.5 hover:bg-amber-500/20"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <Clock className="w-3 h-3" />
+              Mesas activas ({pendingOrders.length})
             </button>
           </div>
-        </div>
 
-        {/* Selector de mesa / ubicación (RF-09) */}
-        <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none shrink-0">
-          {LOCATIONS.map(loc => (
-            <button
-              key={loc}
-              onClick={() => setLocation(loc)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-                location === loc
-                  ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/20'
-                  : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {loc}
-            </button>
-          ))}
-        </div>
-
-        {/* Buscador */}
-        <div className="relative shrink-0">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Buscar licor, cerveza, combo…"
-            className="w-full bg-slate-900 border border-slate-700 focus:border-brand-500 rounded-xl pl-9 pr-4 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none"
-          />
-        </div>
-
-        {/* Grid de productos */}
-        <div className="flex-1 overflow-y-auto scrollbar-none grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-          {filtered.map(prod => (
-            <button
-              key={prod.id}
-              onClick={() => addProduct(prod)}
-              className="text-left p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-brand-500/40 flex flex-col justify-between active:scale-[0.97] transition-all"
-            >
-              <div>
-                <p className="text-[10px] text-slate-500 font-mono">{prod.presentation}</p>
-                <p className="font-semibold text-sm text-slate-100 line-clamp-2 leading-tight mt-0.5">{prod.name}</p>
-              </div>
-              <div className="mt-2 pt-1.5 border-t border-slate-800 flex items-center justify-between">
-                <span className="text-amber-400 font-bold text-sm font-mono">
-                  ${prod.sale_price.toLocaleString('es-CO')}
-                </span>
-                <span className="w-5 h-5 rounded bg-brand-500/20 text-brand-300 flex items-center justify-center text-xs font-black">+</span>
-              </div>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Panel Derecho: Resumen de Comanda */}
-      <div className="w-full lg:w-80 bg-slate-900 flex flex-col border-t lg:border-t-0 border-slate-800 overflow-hidden">
-
-        <div className="px-4 py-3 border-b border-slate-800 shrink-0 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-sm text-slate-200 flex items-center gap-1.5">
-              <Wine className="w-4 h-4 text-brand-400" />
-              Comanda: {location}
-            </span>
-            {cart.length > 0 && (
-              <button onClick={() => updateCart([])} className="text-rose-400 hover:text-rose-300">
-                <Trash2 className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-          <input
-            type="text"
-            value={customerName}
-            onChange={e => setCustomerName(e.target.value)}
-            placeholder="Nombre del cliente (opcional)"
-            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-brand-500"
-          />
-        </div>
-
-        {/* Items */}
-        <div className="flex-1 overflow-y-auto scrollbar-none p-3 space-y-2">
-          {cart.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-32 text-slate-500 text-xs text-center">
-              <Wine className="w-9 h-9 mb-1.5 stroke-[1.2] text-slate-800" />
-              Selecciona productos del catálogo
-            </div>
-          ) : (
-            cart.map(item => (
-              <div key={item.product_id} className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2">
-                <div className="flex-1 min-w-0">
-                  <p className="font-bold text-xs text-slate-200 truncate">{item.name}</p>
-                  <p className="text-[11px] text-slate-400 font-mono">${item.price.toLocaleString('es-CO')}</p>
-                </div>
-                <div className="flex items-center gap-1 bg-slate-900 rounded-lg border border-slate-800 p-0.5">
-                  <button onClick={() => changeQty(item.product_id, -1)} className="w-6 h-6 flex items-center justify-center rounded text-slate-400 hover:text-slate-100">
-                    <Minus className="w-3 h-3" />
-                  </button>
-                  <span className="w-6 text-center text-xs font-bold font-mono text-slate-200">{item.quantity}</span>
-                  <button onClick={() => changeQty(item.product_id, 1)} className="w-6 h-6 flex items-center justify-center rounded text-slate-400 hover:text-slate-100">
-                    <Plus className="w-3 h-3" />
-                  </button>
-                </div>
-                <span className="font-bold text-xs font-mono text-amber-400 w-16 text-right">
-                  ${(item.price * item.quantity).toLocaleString('es-CO')}
-                </span>
-              </div>
-            ))
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="px-4 py-4 border-t border-slate-800 space-y-3 shrink-0">
-          <div className="flex justify-between items-baseline">
-            <span className="text-xs font-bold text-slate-400">TOTAL ESTIMADO:</span>
-            <span className="text-xl font-black font-mono text-amber-400">${total.toLocaleString('es-CO')}</span>
-          </div>
           <button
-            disabled={cart.length === 0 || sending}
-            onClick={handleSend}
-            className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 disabled:opacity-40 shadow-lg shadow-emerald-500/20 transition-all"
+            onClick={() => setShowCart(true)}
+            className="relative px-3 py-1.5 rounded-xl bg-brand-500/15 border border-brand-500/30 text-brand-300 text-xs font-bold flex items-center gap-1.5 md:hidden"
           >
-            <Send className="w-4 h-4" />
-            {sending ? 'Enviando…' : 'ENVIAR COMANDA A CAJA'}
+            <ShoppingBag className="w-4 h-4" />
+            <span>{cartCount}</span>
           </button>
         </div>
+
+        {/* Selector de mesa con conteo de pedidos activos */}
+        <div className="shrink-0 bg-slate-900/40 border-b border-slate-800 px-3 py-2">
+          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
+            {MESAS.map((m) => {
+              const activeCount = countOrdersForMesa(m.label);
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => setMesa(m)}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all shrink-0 ${
+                    mesa.id === m.id
+                      ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30'
+                      : activeCount > 0
+                      ? 'bg-amber-950/40 border border-amber-500/40 text-amber-200 hover:bg-amber-950/60'
+                      : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                  }`}
+                >
+                  <span>{m.icon}</span>
+                  <span>{m.label}</span>
+                  {activeCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                        mesa.id === m.id
+                          ? 'bg-slate-950 text-amber-400'
+                          : 'bg-amber-500 text-slate-950'
+                      }`}
+                    >
+                      {activeCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Contenido principal */}
+        <div className="flex-1 flex overflow-hidden">
+
+          {/* Catálogo */}
+          <div className="flex-1 flex flex-col overflow-hidden">
+            <div className="shrink-0 px-3 py-2 space-y-2 bg-slate-950/40">
+              <div className="flex gap-2 items-center">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Buscar licor, cerveza, combo…"
+                    className="w-full bg-slate-900 border border-slate-700 focus:border-brand-500 rounded-xl pl-9 pr-4 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-xs font-bold flex items-center gap-1.5 shrink-0"
+                  title="Escanear código QR o de barras con cámara"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span className="hidden sm:inline">Escanear</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+                <button
+                  onClick={() => setActiveCat(null)}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all ${
+                    !activeCat ? 'bg-brand-500 text-slate-950' : 'bg-slate-900 text-slate-400 border border-slate-800'
+                  }`}
+                >
+                  Todos
+                </button>
+                {categories.map((cat) => (
+                  <button
+                    key={cat.id}
+                    onClick={() => setActiveCat(cat.id)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all ${
+                      activeCat === cat.id ? 'bg-brand-500 text-slate-950' : 'bg-slate-900 text-slate-400 border border-slate-800'
+                    }`}
+                  >
+                    {cat.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto scrollbar-none p-3 pb-24 md:pb-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 content-start">
+              {filtered.map((prod) => {
+                const inCart = cart.find((c) => c.product_id === prod.id);
+                const outOfStock = !prod.is_combo && prod.stock <= 0;
+                return (
+                  <button
+                    key={prod.id}
+                    onClick={() => addProduct(prod)}
+                    disabled={outOfStock}
+                    className={`text-left p-3 rounded-xl flex flex-col justify-between transition-all active:scale-[0.96] relative border ${
+                      outOfStock
+                        ? 'bg-slate-900/40 border-slate-800/50 opacity-50 cursor-not-allowed'
+                        : inCart
+                        ? 'bg-brand-950/40 border-brand-500/50 shadow-md shadow-brand-500/10'
+                        : 'bg-slate-900 border-slate-800 hover:border-slate-700 hover:bg-slate-800'
+                    }`}
+                  >
+                    {inCart && (
+                      <span className="absolute top-2 right-2 z-10 w-5 h-5 rounded-full bg-brand-500 text-slate-950 text-[10px] font-black flex items-center justify-center shadow">
+                        {inCart.quantity}
+                      </span>
+                    )}
+
+                    <div>
+                      {prod.image_url && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={prod.image_url}
+                          alt={prod.name}
+                          className="w-full h-20 object-cover rounded-lg mb-2 bg-slate-950 border border-slate-800/80"
+                        />
+                      )}
+                      <p className="text-[9px] text-slate-500 font-mono leading-tight">{prod.presentation}</p>
+                      <p className="font-semibold text-sm text-slate-100 line-clamp-2 leading-tight mt-0.5 pr-5">
+                        {prod.name}
+                      </p>
+                    </div>
+                    <div className="mt-2 pt-1.5 border-t border-slate-800/60 flex items-center justify-between">
+                      <span className="text-amber-400 font-bold text-sm font-mono">
+                        ${prod.sale_price.toLocaleString('es-CO')}
+                      </span>
+                      <span className="w-6 h-6 rounded-lg bg-brand-500/20 text-brand-300 flex items-center justify-center text-xs font-black shrink-0">
+                        {outOfStock ? '×' : '+'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+
+              {filtered.length === 0 && (
+                <div className="col-span-full flex flex-col items-center justify-center h-40 text-slate-500 text-sm gap-2">
+                  <UtensilsCrossed className="w-10 h-10 stroke-[1] text-slate-800" />
+                  Sin productos para mostrar.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Panel Comanda (escritorio) */}
+          <div className="hidden md:flex w-80 bg-slate-900 border-l border-slate-800 flex-col shrink-0">
+            <ComandaPanel
+              cart={cart}
+              mesa={mesa}
+              customerName={customerName}
+              subtotal={subtotal}
+              tipAmount={tipAmount}
+              total={total}
+              sending={sending}
+              onChangeQty={changeQty}
+              onChangePrice={changePrice}
+              onClearCart={() => { updateCart([]); setTipAmount(''); }}
+              onChangeCustomer={setCustomerName}
+              onChangeTip={setTipAmount}
+              onSend={handleSend}
+            />
+          </div>
+        </div>
+
+        {/* Drawer Comanda móvil */}
+        {showCart && (
+          <div className="fixed inset-0 z-50 flex flex-col justify-end md:hidden">
+            <div className="absolute inset-0 bg-black/75" onClick={() => setShowCart(false)} />
+            <div className="relative bg-slate-900 border-t border-slate-800 rounded-t-2xl flex flex-col max-h-[85vh]">
+              <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 shrink-0">
+                <span className="font-bold text-sm text-slate-100">Comanda — {mesa.label}</span>
+                <button onClick={() => setShowCart(false)} className="text-slate-400 hover:text-slate-100">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <ComandaPanel
+                cart={cart}
+                mesa={mesa}
+                customerName={customerName}
+                subtotal={subtotal}
+                tipAmount={tipAmount}
+                total={total}
+                sending={sending}
+                onChangeQty={changeQty}
+                onChangePrice={changePrice}
+                onClearCart={() => { updateCart([]); setTipAmount(''); }}
+                onChangeCustomer={setCustomerName}
+                onChangeTip={setTipAmount}
+                onSend={handleSend}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Modal Mesas Activas */}
+        {showActiveTables && (
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-slate-700 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden max-h-[85vh] flex flex-col">
+              <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center">
+                <h3 className="font-bold text-sm text-amber-400 flex items-center gap-2">
+                  <Receipt className="w-4 h-4" />
+                  Comandas Pendientes en Caja ({pendingOrders.length})
+                </h3>
+                <button onClick={() => setShowActiveTables(false)} className="text-slate-400 hover:text-slate-100">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-2">
+                {pendingOrders.length === 0 ? (
+                  <p className="text-center text-slate-500 text-xs py-8">
+                    No hay comandas pendientes de cobro.
+                  </p>
+                ) : (
+                  pendingOrders.map((ord) => (
+                    <div
+                      key={ord.id}
+                      className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl px-4 py-3"
+                    >
+                      <div>
+                        <p className="font-bold text-xs text-slate-100">
+                          {ord.table_or_reference}
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          Comanda #{ord.invoice_number} ·{' '}
+                          {new Date(ord.created_at).toLocaleTimeString('es-CO', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </p>
+                      </div>
+                      <span className="font-black font-mono text-sm text-amber-400">
+                        ${ord.subtotal.toLocaleString('es-CO')}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* FAB flotante en móvil cuando hay items */}
+        {!showCart && cartCount > 0 && (
+          <div className="fixed bottom-4 right-4 left-4 md:hidden z-40">
+            <button
+              onClick={() => setShowCart(true)}
+              className="w-full flex items-center justify-between px-5 py-3.5 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 font-black text-sm shadow-2xl shadow-emerald-500/30 active:scale-[0.98] transition-all"
+            >
+              <span className="flex items-center gap-2">
+                <ShoppingBag className="w-5 h-5" />
+                {mesa.label} ({cartCount})
+              </span>
+              <span className="flex items-center gap-1 font-mono">
+                ${total.toLocaleString('es-CO')}
+                <ChevronDown className="w-4 h-4" />
+              </span>
+            </button>
+          </div>
+        )}
       </div>
-    </div>
+      {/* Escáner cámara QR + Barras */}
+      <QrBarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onScan={(decoded) => {
+          setScannerOpen(false);
+          const parsed = parseScannedCode(
+            decoded,
+            products.map((p) => ({
+              ...p,
+              category_name: p.categories?.name,
+            }))
+          );
+          if (parsed.product) {
+            setScannedInfo({
+              product: parsed.product,
+              qrPrice: parsed.qrPrice,
+              raw: decoded,
+            });
+          } else {
+            showToast(`Código no encontrado en catálogo: ${decoded}`);
+          }
+        }}
+      />
+
+      {/* Info del producto escaneado */}
+      <ScannedProductModal
+        product={scannedInfo?.product ?? null}
+        initialPrice={scannedInfo?.qrPrice}
+        scannedRaw={scannedInfo?.raw}
+        onClose={() => setScannedInfo(null)}
+        onConfirmAdd={(prod, quantity, customPrice) => {
+          const fullProd = products.find((p) => p.id === prod.id);
+          if (fullProd) addProduct(fullProd, quantity, customPrice);
+          setScannedInfo(null);
+          showToast(`+ ${quantity}× ${prod.name}`);
+        }}
+      />
+    </SidebarLayout>
+  );
+}
+
+interface ComandaPanelProps {
+  cart: CartItem[];
+  mesa: { id: string; label: string; icon: string };
+  customerName: string;
+  subtotal: number;
+  tipAmount: string;
+  total: number;
+  sending: boolean;
+  onChangeQty: (id: string, delta: number) => void;
+  onChangePrice: (id: string, newPrice: number) => void;
+  onClearCart: () => void;
+  onChangeCustomer: (v: string) => void;
+  onChangeTip: (v: string) => void;
+  onSend: () => void;
+}
+
+function ComandaPanel({
+  cart, mesa, customerName, subtotal, tipAmount, total, sending,
+  onChangeQty, onChangePrice, onClearCart, onChangeCustomer, onChangeTip, onSend,
+}: ComandaPanelProps) {
+  const [editingPriceId, setEditingPriceId] = useState<string | null>(null);
+
+  return (
+    <>
+      <div className="px-4 py-3 border-b border-slate-800 shrink-0 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="font-bold text-sm text-slate-200 flex items-center gap-1.5">
+            <span>{mesa.icon}</span>
+            {mesa.label}
+          </span>
+          {cart.length > 0 && (
+            <button onClick={onClearCart} className="text-rose-400 hover:text-rose-300 p-1">
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+        <input
+          type="text"
+          value={customerName}
+          onChange={(e) => onChangeCustomer(e.target.value)}
+          placeholder="Nombre del cliente (opcional)"
+          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-200 outline-none focus:border-brand-500"
+        />
+      </div>
+
+      <div className="flex-1 overflow-y-auto scrollbar-none p-3 space-y-2">
+        {cart.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-32 text-slate-500 text-xs text-center gap-2">
+            <ShoppingBag className="w-9 h-9 stroke-[1.2] text-slate-800" />
+            Toca o escanea productos del catálogo
+          </div>
+        ) : (
+          cart.map((item) => (
+            <div
+              key={item.product_id}
+              className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2"
+            >
+              <div className="flex-1 min-w-0">
+                <p className="font-bold text-xs text-slate-200 truncate">{item.name}</p>
+                {editingPriceId === item.product_id ? (
+                  <input
+                    type="number"
+                    min="0"
+                    autoFocus
+                    value={item.price}
+                    onChange={(e) => onChangePrice(item.product_id, Number(e.target.value))}
+                    onBlur={() => setEditingPriceId(null)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') setEditingPriceId(null); }}
+                    className="w-24 mt-0.5 bg-slate-900 border border-amber-500 rounded px-1.5 py-0.5 text-[11px] font-mono text-amber-300 outline-none"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setEditingPriceId(item.product_id)}
+                    className="text-[11px] text-slate-400 hover:text-amber-300 font-mono flex items-center gap-1"
+                    title="Tocar para cambiar precio manualmente"
+                  >
+                    ${item.price.toLocaleString('es-CO')}
+                    <Edit3 className="w-2.5 h-2.5 opacity-60" />
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5 shrink-0">
+                <button
+                  onClick={() => onChangeQty(item.product_id, -1)}
+                  className="w-7 h-7 flex items-center justify-center rounded text-slate-400 hover:text-slate-100 active:bg-slate-700"
+                >
+                  <Minus className="w-3 h-3" />
+                </button>
+                <span className="w-6 text-center text-sm font-bold font-mono text-slate-100">{item.quantity}</span>
+                <button
+                  onClick={() => onChangeQty(item.product_id, 1)}
+                  className="w-7 h-7 flex items-center justify-center rounded text-slate-400 hover:text-slate-100 active:bg-slate-700"
+                >
+                  <Plus className="w-3 h-3" />
+                </button>
+              </div>
+              <span className="font-bold text-xs font-mono text-amber-400 w-16 text-right shrink-0">
+                ${(item.price * item.quantity).toLocaleString('es-CO')}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="px-4 py-3 border-t border-slate-800 space-y-2.5 shrink-0">
+        {/* Propina voluntaria opcional */}
+        {cart.length > 0 && (
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span className="flex items-center gap-1 font-semibold">
+                <HeartHandshake className="w-3.5 h-3.5 text-emerald-400" />
+                Propina voluntaria
+              </span>
+              <div className="flex gap-1">
+                <button
+                  type="button"
+                  onClick={() => onChangeTip('')}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${!tipAmount ? 'bg-slate-700 text-white' : 'bg-slate-900 text-slate-400'}`}
+                >
+                  0
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeTip(String(Math.round(subtotal * 0.1)))}
+                  className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-700/40 text-emerald-300 text-[10px] font-bold"
+                >
+                  10%
+                </button>
+              </div>
+            </div>
+            <input
+              type="number"
+              min="0"
+              value={tipAmount}
+              onChange={(e) => onChangeTip(e.target.value)}
+              placeholder="Valor propina (opcional)"
+              className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-mono text-emerald-300 outline-none focus:border-emerald-500"
+            />
+          </div>
+        )}
+
+        <div className="flex justify-between items-baseline">
+          <span className="text-xs font-bold text-slate-400">TOTAL ESTIMADO:</span>
+          <span className="text-2xl font-black font-mono text-amber-400">${total.toLocaleString('es-CO')}</span>
+        </div>
+        <button
+          disabled={cart.length === 0 || sending}
+          onClick={onSend}
+          className="w-full py-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 disabled:opacity-40 shadow-lg shadow-emerald-500/20 transition-all active:scale-[0.98]"
+        >
+          <Send className="w-4 h-4" />
+          {sending ? 'Enviando…' : 'ENVIAR COMANDA A CAJA'}
+        </button>
+      </div>
+    </>
   );
 }

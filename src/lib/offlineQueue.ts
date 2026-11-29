@@ -11,12 +11,13 @@ export interface CartItem {
 export interface PendingOrderPayload {
   idempotency_key: string;
   table_or_reference: string;
-  items: { product_id: string; quantity: number }[];
+  items: { product_id: string; quantity: number; unit_price?: number }[];
+  tip_amount?: number;
   created_at: string;
 }
 
-const CART_KEY   = 'alb_active_cart';
-const QUEUE_KEY  = 'alb_offline_orders_queue';
+const CART_KEY = 'alb_active_cart';
+const QUEUE_KEY = 'alb_offline_orders_queue';
 
 // ── Carrito activo ────────────────────────────────────────────────────────────
 export async function saveActiveCart(items: CartItem[]) {
@@ -55,6 +56,7 @@ export async function flushOfflineOrders(): Promise<{ synced: number; remaining:
       p_idempotency_key: order.idempotency_key,
       p_table_or_reference: order.table_or_reference,
       p_items: order.items,
+      p_tip: order.tip_amount ?? 0,
     });
 
     if (error) {

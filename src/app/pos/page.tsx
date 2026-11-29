@@ -1,7 +1,18 @@
 'use client';
 
-import React, { useEffect, useState, useRef } from 'react';
-import Link from 'next/link';
+/**
+ * /pos — Caja POS para cajero, admin y super_admin.
+ *
+ * ALERTAS VISUALES (NO SONORAS):
+ *   - Supabase Realtime escucha INSERT/UPDATE en `sales`.
+ *   - Cuando llega una comanda nueva, se resalta la mesa con borde ámbar pulsante,
+ *     punto naranja brillante y un banner superior con contador de pedidos nuevos.
+ *   - Las comandas se agrupan POR MESA contabilizando cantidad de pedidos y total acumulado.
+ *   - Al hacer clic en una mesa para revisar su detalle, la alerta visual de esa mesa se marca como vista.
+ *   - Cobro completo por mesa o individual mediante Modal (soporta Efectivo, Nequi, Daviplata, Bancolombia, Datáfono y Fiado).
+ */
+
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import {
   CartItem,
@@ -13,8 +24,8 @@ import {
 } from '@/lib/offlineQueue';
 import { printThermalReceipt, ReceiptData } from '@/lib/printer';
 import { ThermalReceipt } from '@/components/ThermalReceipt';
+import { SidebarLayout } from '@/components/SidebarLayout';
 import {
-  Wine,
   Barcode,
   Search,
   Plus,
@@ -28,11 +39,25 @@ import {
   RefreshCw,
   Clock,
   CheckCircle2,
-  LogOut,
+  Bell,
+  X,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  UtensilsCrossed,
+  CreditCard,
+  Ban,
+  Camera,
+  HeartHandshake,
+  Wine,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
+import { ScannedProductModal } from '@/components/ScannedProductModal';
+import { parseScannedCode, ScannableProduct } from '@/lib/qrPayload';
 
-interface Product {
+/* ── Types ───────────────────────────────────────────────────────────────── */
+interface Product extends ScannableProduct {
   id: string;
   barcode: string | null;
   name: string;
@@ -41,6 +66,7 @@ interface Product {
   stock: number;
   is_combo: boolean;
   category_name?: string;
+  image_url?: string | null;
 }
 
 interface PendingOrder {
@@ -48,36 +74,192 @@ interface PendingOrder {
   invoice_number: number;
   table_or_reference: string;
   subtotal: number;
+  tip_amount?: number;
   created_at: string;
+  items?: PendingItem[];
+  loadingItems?: boolean;
 }
 
-type PaymentMethod = 'efectivo' | 'tarjeta' | 'nequi' | 'daviplata' | 'bancolombia';
+interface PendingItem {
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+  products?: { name: string } | null;
+}
 
+interface TableGroup {
+  tableRef: string;
+  orders: PendingOrder[];
+  totalAmount: number;
+  totalOrders: number;
+  oldestAt: string;
+  isNew: boolean;
+}
+
+interface FiadoCustomer {
+  id: string;
+  customer_name: string;
+  total_debt: number;
+}
+
+type PaymentMethod = 'efectivo' | 'nequi' | 'daviplata' | 'bancolombia' | 'tarjeta' | 'fiado';
+
+interface CheckoutTarget {
+  mode: 'single' | 'table';
+  label: string;
+  saleIds: string[];
+  subtotal: number;
+  orders: PendingOrder[];
+}
+
+/* ── Helpers ─────────────────────────────────────────────────────────────── */
+const PAY_METHODS: { key: PaymentMethod; label: string }[] = [
+  { key: 'efectivo',    label: 'Efectivo' },
+  { key: 'nequi',       label: 'Nequi' },
+  { key: 'daviplata',   label: 'Daviplata' },
+  { key: 'bancolombia', label: 'Bancolombia' },
+  { key: 'tarjeta',     label: 'Datáfono' },
+  { key: 'fiado',       label: 'Fiado' },
+];
+
+function fmt(n: number) {
+  return `$${(n ?? 0).toLocaleString('es-CO')}`;
+}
+
+function getBogotaToday(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+}
+
+function groupByTable(orders: PendingOrder[], newIds: Set<string>): TableGroup[] {
+  const map = new Map<string, PendingOrder[]>();
+  for (const ord of orders) {
+    const key = ord.table_or_reference.trim();
+    if (!map.has(key)) map.set(key, []);
+    map.get(key)!.push(ord);
+  }
+  return Array.from(map.entries())
+    .map(([tableRef, grpOrders]) => ({
+      tableRef,
+      orders: grpOrders.sort(
+        (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      ),
+      totalAmount: grpOrders.reduce((s, o) => s + Number(o.subtotal ?? 0), 0),
+      totalOrders: grpOrders.length,
+      oldestAt: grpOrders[0].created_at,
+      isNew: grpOrders.some((o) => newIds.has(o.id)),
+    }))
+    .sort((a, b) => {
+      // Mesas nuevas primero, luego las más antiguas
+      if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
+      return new Date(a.oldestAt).getTime() - new Date(b.oldestAt).getTime();
+    });
+}
+
+/* ══════════════════════════════════════════════════════════════════════════ */
 export default function POSPage() {
   const router = useRouter();
-  const barcodeInputRef = useRef<HTMLInputElement>(null);
+  const barcodeRef = useRef<HTMLInputElement>(null);
 
-  const [profile, setProfile] = useState<{ id: string; full_name: string; role: string } | null>(null);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [cart, setCart] = useState<CartItem[]>([]);
+  /* ── State ─────────────────────────────────────────────────────────────── */
+  const [profile, setProfile]             = useState<{ id: string; full_name: string; role: string } | null>(null);
+  const [products, setProducts]           = useState<Product[]>([]);
+  const [cart, setCart]                   = useState<CartItem[]>([]);
   const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
-  const [search, setSearch] = useState('');
-  const [reference, setReference] = useState('Mostrador');
+  const [tableGroups, setTableGroups]     = useState<TableGroup[]>([]);
+  const [newOrderIds, setNewOrderIds]     = useState<Set<string>>(new Set());
+  const [fiados, setFiados]               = useState<FiadoCustomer[]>([]);
+
+  const [search, setSearch]               = useState('');
+  const [reference, setReference]         = useState('Mostrador');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('efectivo');
-  const [cashReceived, setCashReceived] = useState('');
+  const [cashReceived, setCashReceived]   = useState('');
+  const [discount, setDiscount]           = useState('');
+  const [selectedFiadoId, setSelectedFiadoId] = useState('');
+  const [newFiadoName, setNewFiadoName]   = useState('');
+
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [isOnline, setIsOnline] = useState(true);
-  const [processing, setProcessing] = useState(false);
-  const [lastReceipt, setLastReceipt] = useState<ReceiptData | null>(null);
-  const [printMethod, setPrintMethod] = useState<string>('');
+  const [isOnline, setIsOnline]           = useState(true);
+  const [processing, setProcessing]       = useState(false);
+  const [lastReceipt, setLastReceipt]     = useState<ReceiptData | null>(null);
+  const [printMethod, setPrintMethod]     = useState('');
+  const [summaryTick, setSummaryTick]     = useState(0);
+
+  // Mobile tab switcher
+  const [mobileTab, setMobileTab] = useState<'catalog' | 'cart' | 'comandas'>('catalog');
+
+  // Comandas: mesa expandida & modal de cobro
+  const [expandedTable, setExpandedTable]   = useState<string | null>(null);
+  const [checkoutTarget, setCheckoutTarget] = useState<CheckoutTarget | null>(null);
+  const [modalMethod, setModalMethod]       = useState<PaymentMethod>('efectivo');
+  const [modalCash, setModalCash]           = useState('');
+  const [modalDiscount, setModalDiscount]   = useState('');
+  const [modalTip, setModalTip]             = useState('');
+  const [modalFiadoId, setModalFiadoId]     = useState('');
+  const [modalNewFiado, setModalNewFiado]   = useState('');
+  const [modalError, setModalError]         = useState<string | null>(null);
+
+  // Scanner & Propinas
+  const [tipAmount, setTipAmount]           = useState('');
+  const [scannerOpen, setScannerOpen]       = useState(false);
+  const [scannedInfo, setScannedInfo]       = useState<{
+    product: Product;
+    qrPrice?: number;
+    raw: string;
+  } | null>(null);
 
   const subtotal = cart.reduce((acc, it) => acc + it.price * it.quantity, 0);
+  const netTotal = Math.max(0, subtotal - Number(discount || 0)) + Number(tipAmount || 0);
   const changePreview =
-    paymentMethod === 'efectivo' && Number(cashReceived) >= subtotal
-      ? Number(cashReceived) - subtotal
+    paymentMethod === 'efectivo' && Number(cashReceived) >= netTotal
+      ? Number(cashReceived) - netTotal
       : 0;
 
-  /* ── Bootstrap ──────────────────────────────────────────────────────────── */
+  /* ── Data Fetchers ──────────────────────────────────────────────────────── */
+  const fetchProducts = useCallback(async () => {
+    const { data } = await supabase
+      .from('products')
+      .select('id, barcode, name, presentation, sale_price, stock, is_combo, image_url, categories(name)')
+      .eq('active', true)
+      .order('name');
+    if (data) {
+      setProducts(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        data.map((p: any) => ({ ...p, category_name: p.categories?.name ?? 'General' }))
+      );
+    }
+  }, []);
+
+  const fetchPending = useCallback(async () => {
+    const { data } = await supabase
+      .from('sales')
+      .select('id, invoice_number, table_or_reference, subtotal, tip_amount, created_at')
+      .eq('status', 'pendiente')
+      .order('created_at', { ascending: true });
+    if (data) {
+      setPendingOrders((prev) => {
+        const itemsMap = new Map(prev.map((p) => [p.id, p.items]));
+        return data.map((d) => ({
+          ...d,
+          items: itemsMap.get(d.id),
+        }));
+      });
+    }
+  }, []);
+
+  const fetchFiados = useCallback(async () => {
+    try {
+      const { data } = await supabase
+        .from('fiados')
+        .select('id, customer_name, total_debt')
+        .eq('active', true)
+        .order('customer_name');
+      if (data) setFiados(data);
+    } catch {
+      // Tabla fiados opcional si no se ha ejecutado migración aún
+    }
+  }, []);
+
+  /* ── Bootstrap ─────────────────────────────────────────────────────────── */
   useEffect(() => {
     setIsOnline(navigator.onLine);
 
@@ -85,8 +267,7 @@ export default function POSPage() {
       setIsOnline(true);
       const res = await flushOfflineOrders();
       if (res.synced > 0) {
-        alert(`Se sincronizaron ${res.synced} pedido(s) guardados sin conexión.`);
-        fetchPending();
+        await fetchPending();
       }
     };
     const handleOffline = () => setIsOnline(false);
@@ -95,11 +276,9 @@ export default function POSPage() {
     window.addEventListener('offline', handleOffline);
 
     (async () => {
-      // Cargar carrito persistido
       const saved = await loadActiveCart();
       if (saved.length > 0) setCart(saved);
 
-      // Sesión Supabase
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) { router.replace('/login'); return; }
 
@@ -110,28 +289,53 @@ export default function POSPage() {
         .single();
       if (prof) setProfile(prof);
 
-      const { data: session } = await supabase
+      if (!['super_admin', 'admin', 'cajero'].includes(prof?.role ?? '')) {
+        router.replace('/pedidos');
+        return;
+      }
+
+      const { data: sess } = await supabase
         .from('cash_sessions')
         .select('id')
         .eq('status', 'abierta')
         .order('opened_at', { ascending: false })
         .limit(1)
         .maybeSingle();
-      if (session) setActiveSessionId(session.id);
+      if (sess) setActiveSessionId(sess.id);
 
-      await fetchProducts();
-      await fetchPending();
+      await Promise.all([fetchProducts(), fetchPending(), fetchFiados()]);
     })();
 
-    // Realtime Supabase CDC (RF-19)
     const channel = supabase
-      .channel('pos-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, fetchProducts)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, fetchPending)
+      .channel('pos-realtime-v3')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => fetchProducts())
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'sales' }, (payload) => {
+        const newId = payload.new?.id as string;
+        if (payload.new?.status === 'pendiente' && newId) {
+          setNewOrderIds((prev) => new Set([...prev, newId]));
+        }
+        fetchPending();
+        setSummaryTick((t) => t + 1);
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'sales' }, () => {
+        fetchPending();
+        setSummaryTick((t) => t + 1);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_sessions' }, async () => {
+        const { data: sess } = await supabase
+          .from('cash_sessions')
+          .select('id')
+          .eq('status', 'abierta')
+          .order('opened_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+        setActiveSessionId(sess?.id ?? null);
+      })
       .subscribe();
 
-    // Respaldo de polling cada 25 s por si el socket WebSocket entra en suspensión
-    const poll = setInterval(() => { if (navigator.onLine) fetchPending(); }, 25_000);
+    const poll = setInterval(() => {
+      if (navigator.onLine) fetchPending();
+    }, 20_000);
 
     return () => {
       window.removeEventListener('online', handleOnline);
@@ -139,33 +343,18 @@ export default function POSPage() {
       supabase.removeChannel(channel);
       clearInterval(poll);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [router, fetchProducts, fetchPending, fetchFiados]);
 
-  /* ── Funciones de datos ─────────────────────────────────────────────────── */
-  async function fetchProducts() {
-    const { data } = await supabase
-      .from('products')
-      .select('id, barcode, name, presentation, sale_price, stock, is_combo, categories(name)')
-      .eq('active', true)
-      .order('name');
-    if (data) {
-      setProducts(
-        data.map((p: any) => ({
-          ...p,
-          category_name: p.categories?.name ?? 'General',
-        }))
-      );
-    }
-  }
+  useEffect(() => {
+    setTableGroups(groupByTable(pendingOrders, newOrderIds));
+  }, [pendingOrders, newOrderIds]);
 
-  async function fetchPending() {
+  async function fetchOrderItems(orderId: string): Promise<PendingItem[]> {
     const { data } = await supabase
-      .from('sales')
-      .select('id, invoice_number, table_or_reference, subtotal, created_at')
-      .eq('status', 'pendiente')
-      .order('created_at', { ascending: true });
-    if (data) setPendingOrders(data);
+      .from('sale_items')
+      .select('quantity, unit_price, subtotal, products(name)')
+      .eq('sale_id', orderId);
+    return (data ?? []) as unknown as PendingItem[];
   }
 
   /* ── Carrito ─────────────────────────────────────────────────────────────── */
@@ -174,57 +363,82 @@ export default function POSPage() {
     await saveActiveCart(next);
   }
 
-  function addToCart(product: Product) {
+  function addToCart(product: Product, quantity = 1, customPrice?: number) {
     if (!product.is_combo && product.stock <= 0) {
       alert(`Sin existencias: ${product.name}`);
       return;
     }
-    const existing = cart.find(c => c.product_id === product.id);
+    const finalPrice = customPrice !== undefined ? customPrice : product.sale_price;
+    const existing = cart.find((c) => c.product_id === product.id && c.price === finalPrice);
     updateCart(
       existing
-        ? cart.map(c =>
-            c.product_id === product.id ? { ...c, quantity: c.quantity + 1 } : c
-          )
-        : [
-            ...cart,
-            {
-              product_id: product.id,
-              name: product.name,
-              price: product.sale_price,
-              quantity: 1,
-            },
-          ]
+        ? cart.map((c) => (c.product_id === product.id && c.price === finalPrice ? { ...c, quantity: c.quantity + quantity } : c))
+        : [...cart, { product_id: product.id, name: product.name, price: finalPrice, quantity }]
     );
+  }
+
+  function handleScannedCode(rawText: string) {
+    const parsed = parseScannedCode(rawText, products);
+    if (!parsed.product) {
+      alert(`Código "${rawText}" no encontrado en el inventario.`);
+      return;
+    }
+    setScannedInfo({
+      product: parsed.product as Product,
+      qrPrice: parsed.qrPrice,
+      raw: rawText,
+    });
   }
 
   function changeQty(productId: string, delta: number) {
     updateCart(
       cart
-        .map(c =>
-          c.product_id === productId ? { ...c, quantity: c.quantity + delta } : c
-        )
-        .filter(c => c.quantity > 0)
+        .map((c) => (c.product_id === productId ? { ...c, quantity: c.quantity + delta } : c))
+        .filter((c) => c.quantity > 0)
     );
   }
 
-  /* ── Lector de código de barras ─────────────────────────────────────────── */
-  function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key === 'Enter' && search.trim()) {
-      const hit = products.find(p => p.barcode === search.trim());
-      if (hit) { addToCart(hit); setSearch(''); }
-      else alert(`Código de barras "${search}" no encontrado.`);
+  async function resolveFiadoCustomerId(existingId: string, newName: string): Promise<string> {
+    if (existingId) return existingId;
+    if (!newName.trim()) {
+      throw new Error('Selecciona o escribe el nombre del cliente para fiar.');
     }
+    const { data, error } = await supabase
+      .from('fiados')
+      .insert({
+        customer_name: newName.trim(),
+        created_by: profile?.id ?? null,
+      })
+      .select('id')
+      .single();
+    if (error) throw error;
+    await fetchFiados();
+    return data.id;
   }
 
-  /* ── Enviar a Cola (Mesero o Pestaña guardada) ──────────────────────────── */
+  async function registerFiadoCargo(fiadoId: string, amount: number, desc: string) {
+    if (amount <= 0) return;
+    const { error } = await supabase.from('fiado_transactions').insert({
+      fiado_id: fiadoId,
+      type: 'cargo',
+      amount,
+      description: desc,
+      created_by: profile?.id ?? null,
+    });
+    if (error) throw error;
+  }
+
+  /* ── Guardar carrito en cola (comanda) ──────────────────────────────────── */
   async function handleSendToQueue() {
     if (cart.length === 0 || processing) return;
     setProcessing(true);
 
+    const tipNum = Number(tipAmount || 0);
     const payload = {
       idempotency_key: crypto.randomUUID(),
-      table_or_reference: reference,
-      items: cart.map(c => ({ product_id: c.product_id, quantity: c.quantity })),
+      table_or_reference: reference.trim() || 'Mostrador',
+      items: cart.map((c) => ({ product_id: c.product_id, quantity: c.quantity, unit_price: c.price })),
+      tip_amount: tipNum,
       created_at: new Date().toISOString(),
     };
 
@@ -233,7 +447,8 @@ export default function POSPage() {
         await enqueueOfflineOrder(payload);
         await clearActiveCart();
         setCart([]);
-        alert('Sin internet — Pedido guardado localmente. Se enviará al recuperar la red.');
+        setTipAmount('');
+        alert('Sin internet — Pedido guardado localmente.');
         return;
       }
 
@@ -241,68 +456,83 @@ export default function POSPage() {
         p_idempotency_key: payload.idempotency_key,
         p_table_or_reference: payload.table_or_reference,
         p_items: payload.items,
+        p_tip: payload.tip_amount,
       });
       if (error) throw error;
 
       await clearActiveCart();
       setCart([]);
+      setTipAmount('');
       setReference('Mostrador');
+      await fetchPending();
     } catch (err: unknown) {
       await enqueueOfflineOrder(payload);
       await clearActiveCart();
       setCart([]);
-      alert(`Error de red — pedido respaldado en cola local: ${(err as Error).message}`);
+      setTipAmount('');
+      alert(`Error de red — pedido respaldado localmente: ${(err as Error).message}`);
     } finally {
       setProcessing(false);
     }
   }
 
-  /* ── Cobro Directo en Caja (crea pedido + cobra atómicamente + imprime) ─── */
+  /* ── Cobro directo (desde carrito) ─────────────────────────────────────── */
   async function handleDirectCheckout() {
     if (cart.length === 0 || processing) return;
     if (!activeSessionId) {
-      alert('Debes abrir un turno de caja antes de cobrar. Ve a /caja');
+      alert('Abre un turno de caja primero. Ve a Control Caja.');
       return;
     }
-    if (paymentMethod === 'efectivo' && Number(cashReceived) < subtotal) {
-      alert('El efectivo recibido es menor al total de la venta.');
+    if (paymentMethod === 'efectivo' && Number(cashReceived) < netTotal) {
+      alert('El efectivo recibido es menor al total.');
       return;
     }
 
     setProcessing(true);
     try {
-      // 1 — Crear pedido (RPC atómica con validación de stock)
+      let fiadoId = '';
+      if (paymentMethod === 'fiado') {
+        fiadoId = await resolveFiadoCustomerId(selectedFiadoId, newFiadoName);
+      }
+
+      const tipNum = Number(tipAmount || 0);
       const { data: orderData, error: orderErr } = await supabase.rpc('create_order', {
         p_idempotency_key: crypto.randomUUID(),
-        p_table_or_reference: reference,
-        p_items: cart.map(c => ({ product_id: c.product_id, quantity: c.quantity })),
+        p_table_or_reference: reference.trim() || 'Mostrador',
+        p_items: cart.map((c) => ({ product_id: c.product_id, quantity: c.quantity, unit_price: c.price })),
+        p_tip: tipNum,
       });
       if (orderErr) throw orderErr;
 
-      // 2 — Completar venta (descuenta stock, registra pago, genera número de factura)
+      const discNum = Number(discount || 0);
       const { data: saleData, error: saleErr } = await supabase.rpc('complete_sale', {
         p_sale_id: orderData.sale_id,
         p_cash_session_id: activeSessionId,
         p_payment_method: paymentMethod,
         p_cash_received: paymentMethod === 'efectivo' ? Number(cashReceived) : null,
-        p_discount: 0,
+        p_discount: discNum,
+        p_tip: tipNum,
       });
       if (saleErr) throw saleErr;
 
-      // 3 — Preparar datos de tirilla
+      if (paymentMethod === 'fiado' && fiadoId) {
+        await registerFiadoCargo(
+          fiadoId,
+          saleData.total,
+          `Factura #${saleData.invoice_number} (${reference || 'Mostrador'})`
+        );
+      }
+
       const receipt: ReceiptData = {
         invoice_number: saleData.invoice_number,
         date: new Date().toLocaleString('es-CO'),
         cashier: profile?.full_name ?? 'Caja',
-        reference,
+        reference: reference || 'Mostrador',
         payment_method: paymentMethod,
-        items: cart.map(c => ({
-          name: c.name,
-          quantity: c.quantity,
-          subtotal: c.price * c.quantity,
-        })),
+        items: cart.map((c) => ({ name: c.name, quantity: c.quantity, subtotal: c.price * c.quantity })),
         subtotal,
-        discount: 0,
+        discount: discNum,
+        tip: tipNum,
         total: saleData.total,
         cash_received: paymentMethod === 'efectivo' ? Number(cashReceived) : null,
         change_given: saleData.change_given,
@@ -313,351 +543,513 @@ export default function POSPage() {
       await clearActiveCart();
       setCart([]);
       setCashReceived('');
+      setDiscount('');
+      setTipAmount('');
+      setSelectedFiadoId('');
+      setNewFiadoName('');
       setReference('Mostrador');
+      setSummaryTick((t) => t + 1);
+      await fetchProducts();
 
-      // 4 — Imprimir (ESC/POS o respaldo navegador)
       setTimeout(async () => {
         const result = await printThermalReceipt(receipt);
-        setPrintMethod(
-          result.method === 'escpos_local' ? '🖨️ Impresora Térmica' : '🌐 Respaldo Navegador'
-        );
+        setPrintMethod(result.method === 'escpos_local' ? '🖨️ Impresora Térmica' : '🌐 Respaldo Navegador');
       }, 150);
     } catch (err: unknown) {
       alert(`Error al cobrar: ${(err as Error).message}`);
     } finally {
       setProcessing(false);
-      barcodeInputRef.current?.focus();
+      barcodeRef.current?.focus();
     }
   }
 
-  /* ── Cobrar comanda pendiente enviada por mesero ────────────────────────── */
-  async function handleCheckoutPendingOrder(order: PendingOrder) {
+  /* ── Abrir Modal de Cobro de Mesa o Comanda Individual ──────────────────── */
+  async function openPendingCheckout(mode: 'single' | 'table', label: string, orders: PendingOrder[]) {
     if (!activeSessionId) {
-      alert('Abre una caja primero para cobrar comandas.');
+      alert('Abre una caja primero en Control Caja.');
       return;
     }
 
-    const efectivo =
-      paymentMethod === 'efectivo'
-        ? Number(
-            prompt(
-              `Total: $${order.subtotal.toLocaleString('es-CO')}\nIngrese efectivo recibido:`,
-              String(order.subtotal)
-            )
-          )
-        : null;
+    // Asegurar que todos los items estén cargados para la tirilla
+    const loadedOrders = await Promise.all(
+      orders.map(async (ord) => ({
+        ...ord,
+        items: ord.items ?? (await fetchOrderItems(ord.id)),
+      }))
+    );
 
-    if (paymentMethod === 'efectivo' && (!efectivo || efectivo < order.subtotal)) return;
+    const totalSub = loadedOrders.reduce((s, o) => s + Number(o.subtotal ?? 0), 0);
+    const totalTip = loadedOrders.reduce((s, o) => s + Number(o.tip_amount ?? 0), 0);
+    setModalMethod('efectivo');
+    setModalCash(String(totalSub + totalTip));
+    setModalDiscount('');
+    setModalTip(totalTip > 0 ? String(totalTip) : '');
+    setModalFiadoId('');
+    setModalNewFiado('');
+    setModalError(null);
+    setCheckoutTarget({
+      mode,
+      label,
+      saleIds: loadedOrders.map((o) => o.id),
+      subtotal: totalSub,
+      orders: loadedOrders,
+    });
+  }
+
+  /* ── Confirmar cobro del modal ──────────────────────────────────────────── */
+  async function handleConfirmPendingCheckout(e: React.FormEvent) {
+    e.preventDefault();
+    if (!checkoutTarget || !activeSessionId || processing) return;
+
+    const discNum = Number(modalDiscount || 0);
+    const tipNum = Number(modalTip || 0);
+    const finalTotal = Math.max(0, checkoutTarget.subtotal - discNum) + tipNum;
+    const cashNum = modalMethod === 'efectivo' ? Number(modalCash || 0) : null;
+
+    if (modalMethod === 'efectivo' && (cashNum === null || cashNum < finalTotal)) {
+      setModalError('El efectivo recibido es menor al total a cobrar.');
+      return;
+    }
 
     setProcessing(true);
+    setModalError(null);
+
     try {
-      const { data: itemsData } = await supabase
-        .from('sale_items')
-        .select('quantity, subtotal, products(name)')
-        .eq('sale_id', order.id);
+      let fiadoId = '';
+      if (modalMethod === 'fiado') {
+        fiadoId = await resolveFiadoCustomerId(modalFiadoId, modalNewFiado);
+      }
 
-      const { data: saleData, error } = await supabase.rpc('complete_sale', {
-        p_sale_id: order.id,
-        p_cash_session_id: activeSessionId,
-        p_payment_method: paymentMethod,
-        p_cash_received: efectivo,
-        p_discount: 0,
-      });
-      if (error) throw error;
+      let saleData: { invoice_number: number; total: number; change_given: number };
 
+      // Intentar consolidar si son varias comandas mediante merge_and_complete_sales
+      if (checkoutTarget.saleIds.length > 1) {
+        const { data: mergedData, error: mergeErr } = await supabase.rpc('merge_and_complete_sales', {
+          p_sale_ids: checkoutTarget.saleIds,
+          p_cash_session_id: activeSessionId,
+          p_payment_method: modalMethod,
+          p_cash_received: cashNum,
+          p_discount: discNum,
+          p_tip: tipNum,
+        });
+
+        if (mergeErr) {
+          // Respaldo: si aún no corrieron el SQL nuevo, cobrar una a una
+          let lastSale: { invoice_number: number; total: number; change_given: number } | null = null;
+          for (let i = 0; i < checkoutTarget.orders.length; i++) {
+            const ord = checkoutTarget.orders[i];
+            const isFirst = i === 0;
+            const { data: sData, error: sErr } = await supabase.rpc('complete_sale', {
+              p_sale_id: ord.id,
+              p_cash_session_id: activeSessionId,
+              p_payment_method: modalMethod,
+              p_cash_received: modalMethod === 'efectivo' ? ord.subtotal : null,
+              p_discount: isFirst ? discNum : 0,
+              p_tip: isFirst ? tipNum : 0,
+            });
+            if (sErr) throw sErr;
+            lastSale = sData;
+          }
+          saleData = lastSale!;
+        } else {
+          saleData = mergedData;
+        }
+      } else {
+        const { data: sData, error: sErr } = await supabase.rpc('complete_sale', {
+          p_sale_id: checkoutTarget.saleIds[0],
+          p_cash_session_id: activeSessionId,
+          p_payment_method: modalMethod,
+          p_cash_received: cashNum,
+          p_discount: discNum,
+          p_tip: tipNum,
+        });
+        if (sErr) throw sErr;
+        saleData = sData;
+      }
+
+      if (modalMethod === 'fiado' && fiadoId) {
+        await registerFiadoCargo(
+          fiadoId,
+          finalTotal,
+          `Factura #${saleData.invoice_number} (${checkoutTarget.label})`
+        );
+      }
+
+      const allItems = checkoutTarget.orders.flatMap((o) => o.items ?? []);
       const receipt: ReceiptData = {
         invoice_number: saleData.invoice_number,
         date: new Date().toLocaleString('es-CO'),
         cashier: profile?.full_name ?? 'Caja',
-        reference: order.table_or_reference,
-        payment_method: paymentMethod,
-        items: (itemsData ?? []).map((i: any) => ({
+        reference: checkoutTarget.label,
+        payment_method: modalMethod,
+        items: allItems.map((i) => ({
           name: i.products?.name ?? 'Producto',
           quantity: i.quantity,
           subtotal: i.subtotal,
         })),
-        subtotal: order.subtotal,
-        discount: 0,
-        total: saleData.total,
-        cash_received: efectivo,
-        change_given: saleData.change_given,
-        open_drawer: paymentMethod === 'efectivo',
+        subtotal: checkoutTarget.subtotal,
+        discount: discNum,
+        tip: tipNum,
+        total: finalTotal,
+        cash_received: cashNum,
+        change_given: cashNum !== null ? Math.max(0, cashNum - finalTotal) : null,
+        open_drawer: modalMethod === 'efectivo',
       };
 
       setLastReceipt(receipt);
+      setNewOrderIds((prev) => {
+        const next = new Set(prev);
+        checkoutTarget.saleIds.forEach((id) => next.delete(id));
+        return next;
+      });
+      setCheckoutTarget(null);
+      setExpandedTable(null);
+      setSummaryTick((t) => t + 1);
+
+      await Promise.all([fetchPending(), fetchProducts()]);
       setTimeout(() => printThermalReceipt(receipt), 150);
     } catch (err: unknown) {
-      alert(`Error cobrando comanda: ${(err as Error).message}`);
+      setModalError(err instanceof Error ? err.message : 'Error cobrando comanda');
     } finally {
       setProcessing(false);
     }
   }
 
-  async function handleLogout() {
-    await supabase.auth.signOut();
-    router.replace('/login');
+  /* ── Cancelar una comanda pendiente ─────────────────────────────────────── */
+  async function handleCancelPending(order: PendingOrder) {
+    if (!confirm(`¿Cancelar la comanda #${order.invoice_number} de ${order.table_or_reference}?`)) return;
+    setProcessing(true);
+    try {
+      const { error } = await supabase.rpc('cancel_pending_order', {
+        p_sale_id: order.id,
+        p_reason: 'Cancelada desde Caja POS',
+      });
+      if (error) {
+        // Fallback directo
+        const { error: updErr } = await supabase
+          .from('sales')
+          .update({ status: 'anulada' })
+          .eq('id', order.id)
+          .eq('status', 'pendiente');
+        if (updErr) throw updErr;
+      }
+      setNewOrderIds((prev) => {
+        const next = new Set(prev);
+        next.delete(order.id);
+        return next;
+      });
+      await fetchPending();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'No se pudo cancelar');
+    } finally {
+      setProcessing(false);
+    }
   }
 
-  /* ── Render ─────────────────────────────────────────────────────────────── */
+  function markTableSeen(tableRef: string) {
+    const group = tableGroups.find((g) => g.tableRef === tableRef);
+    if (!group) return;
+    setNewOrderIds((prev) => {
+      const next = new Set(prev);
+      group.orders.forEach((o) => next.delete(o.id));
+      return next;
+    });
+  }
+
+  async function toggleTable(tableRef: string) {
+    markTableSeen(tableRef);
+    if (expandedTable === tableRef) {
+      setExpandedTable(null);
+      return;
+    }
+    setExpandedTable(tableRef);
+
+    const group = tableGroups.find((g) => g.tableRef === tableRef);
+    if (!group) return;
+
+    setPendingOrders((prev) =>
+      prev.map((o) =>
+        group.orders.some((go) => go.id === o.id) && !o.items ? { ...o, loadingItems: true } : o
+      )
+    );
+
+    for (const ord of group.orders) {
+      if (!ord.items) {
+        const items = await fetchOrderItems(ord.id);
+        setPendingOrders((prev) =>
+          prev.map((o) => (o.id === ord.id ? { ...o, items, loadingItems: false } : o))
+        );
+      }
+    }
+  }
+
   const filteredProducts = products.filter(
-    p =>
+    (p) =>
       p.name.toLowerCase().includes(search.toLowerCase()) ||
       (p.barcode && p.barcode.includes(search))
   );
 
-  const paymentMethods: { key: PaymentMethod; label: string }[] = [
-    { key: 'efectivo',    label: 'Efectivo' },
-    { key: 'nequi',       label: 'Nequi' },
-    { key: 'daviplata',   label: 'Daviplata' },
-    { key: 'bancolombia', label: 'Bancolombia' },
-    { key: 'tarjeta',     label: 'Datáfono' },
-  ];
+  const totalNewAlerts = newOrderIds.size;
+  const totalCartItems = cart.reduce((s, c) => s + c.quantity, 0);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 print:bg-white">
-
-      {/* ── Tirilla oculta para window.print() ── */}
+    <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
       <ThermalReceipt data={lastReceipt} />
 
-      <div className="print:hidden max-w-[1600px] mx-auto flex flex-col h-screen p-3 gap-3">
+      <div className="print:hidden min-h-[calc(100vh-56px)] lg:h-screen flex flex-col lg:overflow-hidden p-3 gap-3">
 
-        {/* ── Cabecera ── */}
-        <header className="flex items-center justify-between bg-slate-900 border border-slate-800 rounded-xl px-4 py-2.5 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-brand-400 to-brand-600 flex items-center justify-center shadow-lg shadow-brand-500/20">
-              <Wine className="w-5 h-5 text-slate-950 stroke-[2.5]" />
-            </div>
-            <div>
-              <span className="font-extrabold text-base tracking-tight text-amber-400">
-                AlcaldeLiquorBar
-              </span>
-              <span className="ml-2 text-[10px] font-bold uppercase tracking-widest bg-slate-800 border border-slate-700 text-amber-300 px-1.5 py-0.5 rounded">
-                POS
-              </span>
-              <p className="text-[11px] text-slate-400 leading-tight">
-                {profile?.full_name} &nbsp;·&nbsp; {profile?.role}
-                {activeSessionId
-                  ? ' · 🟢 Caja abierta'
-                  : ' · 🔴 Sin turno — ve a /caja'}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Navegación rápida */}
-            <nav className="hidden md:flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800 mr-2">
-              <Link href="/pedidos" className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-100 hover:bg-slate-800">
-                Pedidos
-              </Link>
-              <Link href="/caja" className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-100 hover:bg-slate-800">
-                Caja
-              </Link>
-              {profile && ['super_admin', 'admin'].includes(profile.role) && (
-                <>
-                  <Link href="/inventario" className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-100 hover:bg-slate-800">
-                    Inventario
-                  </Link>
-                  <Link href="/reportes" className="px-2.5 py-1 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-100 hover:bg-slate-800">
-                    Reportes
-                  </Link>
-                </>
-              )}
-            </nav>
-
-            {/* Estado de conexión */}
-            <span className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full border ${
-              isOnline
+        {/* ── Barra de estado y alerta visual no sonora ── */}
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <span className={`text-xs font-bold px-3 py-1 rounded-full border flex items-center gap-1.5 ${
+              activeSessionId
                 ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/40'
                 : 'bg-rose-950/60 text-rose-300 border-rose-700/40'
             }`}>
-              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              {isOnline ? 'En línea' : 'Sin internet — Modo local'}
+              <span className={`w-2 h-2 rounded-full ${activeSessionId ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`} />
+              {activeSessionId ? 'Caja Abierta' : 'Sin turno — Abre caja'}
             </span>
 
-            {/* Reimprimir última factura */}
+            <span className={`text-xs font-semibold flex items-center gap-1 ${isOnline ? 'text-emerald-400' : 'text-rose-400'}`}>
+              {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+              {isOnline ? 'En línea' : 'Offline'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {totalNewAlerts > 0 && (
+              <button
+                onClick={() => setMobileTab('comandas')}
+                className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-amber-500 text-slate-950 font-black text-xs shadow-lg shadow-amber-500/30 animate-pulse"
+              >
+                <Bell className="w-4 h-4" />
+                ¡{totalNewAlerts} pedido(s) nuevo(s) en mesa!
+              </button>
+            )}
+
             {lastReceipt && (
               <button
                 onClick={() => printThermalReceipt(lastReceipt)}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold"
-                title={`Último método: ${printMethod}`}
+                title={`Último: ${printMethod}`}
               >
                 <Printer className="w-3.5 h-3.5 text-brand-400" />
                 Reimprimir #{lastReceipt.invoice_number}
               </button>
             )}
-
-            <button
-              onClick={handleLogout}
-              className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-400 hover:text-slate-100"
-              title="Cerrar sesión"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
           </div>
-        </header>
+        </div>
+
+        {/* ── Tabs solo para móvil/tablet (< lg) ── */}
+        <div className="lg:hidden grid grid-cols-3 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 shrink-0">
+          <button
+            onClick={() => setMobileTab('catalog')}
+            className={`py-2 rounded-lg text-xs font-bold ${
+              mobileTab === 'catalog' ? 'bg-brand-500 text-slate-950' : 'text-slate-400'
+            }`}
+          >
+            Catálogo
+          </button>
+          <button
+            onClick={() => setMobileTab('cart')}
+            className={`py-2 rounded-lg text-xs font-bold ${
+              mobileTab === 'cart' ? 'bg-brand-500 text-slate-950' : 'text-slate-400'
+            }`}
+          >
+            Caja ({totalCartItems})
+          </button>
+          <button
+            onClick={() => setMobileTab('comandas')}
+            className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 ${
+              mobileTab === 'comandas'
+                ? 'bg-brand-500 text-slate-950'
+                : totalNewAlerts > 0
+                ? 'text-amber-300 bg-amber-500/15 animate-pulse'
+                : 'text-slate-400'
+            }`}
+          >
+            Mesas ({tableGroups.length})
+          </button>
+        </div>
 
         {/* ── Cuerpo principal ── */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 lg:overflow-hidden">
 
-          {/* Columna Izquierda: Catálogo + Búsqueda ─────────────────────── */}
-          <div className="lg:col-span-7 flex flex-col gap-3 overflow-hidden">
-
-            {/* Búsqueda / Escáner (RF-10) */}
-            <div className="relative">
-              <Barcode className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-brand-400" />
-              <input
-                ref={barcodeInputRef}
-                type="text"
-                value={search}
-                onChange={e => setSearch(e.target.value)}
-                onKeyDown={handleSearchKeyDown}
-                placeholder="Escanear código de barras o buscar producto… (Enter para agregar)"
-                className="w-full bg-slate-900 border border-slate-700 focus:border-brand-500 rounded-xl pl-11 pr-4 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none font-mono transition-all"
-                autoFocus
-              />
-              {search && (
-                <button
-                  onClick={() => setSearch('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100"
-                >
-                  <Search className="w-4 h-4" />
-                </button>
-              )}
+          {/* Columna 1: Catálogo */}
+          <div className={`${mobileTab === 'catalog' ? 'flex' : 'hidden'} lg:flex lg:col-span-5 flex-col gap-3 lg:overflow-hidden`}>
+            <div className="relative shrink-0 flex items-center gap-1.5">
+              <div className="relative flex-1">
+                <Barcode className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-brand-400" />
+                <input
+                  ref={barcodeRef}
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && search.trim()) {
+                      const hit = products.find((p) => p.barcode === search.trim());
+                      if (hit) { addToCart(hit); setSearch(''); }
+                      else alert(`Código "${search}" no encontrado.`);
+                    }
+                  }}
+                  placeholder="Código de barras o buscar… (Enter = agregar)"
+                  className="w-full bg-slate-900 border border-slate-700 focus:border-brand-500 rounded-xl pl-11 pr-9 py-2.5 text-sm text-slate-100 placeholder-slate-500 outline-none font-mono transition-all"
+                />
+                {search && (
+                  <button onClick={() => setSearch('')} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100">
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="p-2.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded-xl transition-all flex items-center justify-center shrink-0 active:scale-95"
+                title="Escanear con cámara (QR o Código de Barras)"
+              >
+                <Camera className="w-5 h-5" />
+              </button>
             </div>
 
-            {/* Grid de Productos */}
-            <div className="flex-1 overflow-y-auto scrollbar-none grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-4 gap-2.5 pr-0.5">
-              {filteredProducts.map(prod => (
+            <div className="flex-1 overflow-y-auto scrollbar-none grid grid-cols-2 xl:grid-cols-3 gap-2 content-start">
+              {filteredProducts.map((prod) => (
                 <button
                   key={prod.id}
                   onClick={() => addToCart(prod)}
-                  className="text-left p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-brand-500/50 flex flex-col justify-between transition-all active:scale-[0.97]"
+                  className="text-left p-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-brand-500/50 flex flex-col justify-between transition-all active:scale-[0.97] group"
                 >
-                  <div>
-                    <p className="text-[10px] text-slate-500 font-mono leading-tight mb-0.5">
-                      {prod.presentation ?? ''}
-                    </p>
-                    <p className="font-semibold text-sm text-slate-100 line-clamp-2 leading-tight">
-                      {prod.name}
-                    </p>
+                  <div className="flex items-start gap-2">
+                    {prod.image_url ? (
+                      <img
+                        src={prod.image_url}
+                        alt={prod.name}
+                        className="w-10 h-10 rounded-lg object-cover bg-slate-950 shrink-0 border border-slate-800"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-800/80 flex items-center justify-center shrink-0 text-slate-600 group-hover:text-amber-400/70 transition-colors">
+                        <Wine className="w-5 h-5" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[9px] text-slate-500 font-mono truncate">{prod.presentation}</p>
+                      <p className="font-semibold text-xs sm:text-sm text-slate-100 line-clamp-2 leading-tight mt-0.5">{prod.name}</p>
+                    </div>
                   </div>
                   <div className="mt-2 pt-1.5 border-t border-slate-800 flex items-center justify-between">
-                    <span className="text-amber-400 font-bold text-sm font-mono">
-                      ${prod.sale_price.toLocaleString('es-CO')}
-                    </span>
-                    <span className="text-[11px] text-slate-500">
+                    <span className="text-amber-400 font-bold text-xs sm:text-sm font-mono">{fmt(prod.sale_price)}</span>
+                    <span className="text-[10px] text-slate-500">
                       {prod.is_combo ? '✦ Combo' : `Stock: ${prod.stock}`}
                     </span>
                   </div>
                 </button>
               ))}
-
               {filteredProducts.length === 0 && (
-                <div className="col-span-full flex items-center justify-center h-48 text-slate-500 text-sm">
-                  No se encontraron productos.
+                <div className="col-span-full flex flex-col items-center justify-center h-40 text-slate-500 text-sm">
+                  <Search className="w-8 h-8 mb-2 text-slate-800" /> Sin resultados.
                 </div>
               )}
             </div>
           </div>
 
-          {/* Columna Derecha: Carrito + Comandas ───────────────────────── */}
-          <div className="lg:col-span-5 flex flex-col gap-3 overflow-hidden">
-
-            {/* Carrito (RF-10, RF-11, RF-12) */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl flex flex-col overflow-hidden">
-
-              {/* Header carrito */}
-              <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2">
+          {/* Columna 2: Caja Directa / Carrito */}
+          <div className={`${mobileTab === 'cart' ? 'flex' : 'hidden'} lg:flex lg:col-span-3 flex-col gap-3 lg:overflow-hidden`}>
+            <div className="bg-slate-900 border border-slate-800 rounded-xl flex flex-col overflow-hidden flex-1">
+              <div className="px-3.5 py-3 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-1.5">
                   <ShoppingCart className="w-4 h-4 text-brand-400" />
-                  <span className="font-bold text-sm text-slate-100">
-                    Pedido Actual ({cart.length} productos)
-                  </span>
+                  <span className="font-bold text-xs sm:text-sm">Venta Rápida</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1.5">
                   <input
                     type="text"
                     value={reference}
-                    onChange={e => setReference(e.target.value)}
-                    placeholder="Mesa / Barra / Cliente"
-                    className="px-2.5 py-1 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-200 w-36 outline-none focus:border-brand-500"
+                    onChange={(e) => setReference(e.target.value)}
+                    placeholder="Mesa / Barra"
+                    className="px-2 py-1 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-200 w-24 outline-none focus:border-brand-500"
                   />
                   {cart.length > 0 && (
-                    <button
-                      onClick={() => updateCart([])}
-                      className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-950/40 hover:text-rose-300 border border-transparent hover:border-rose-800/40"
-                      title="Vaciar carrito"
-                    >
+                    <button onClick={() => updateCart([])} className="p-1 rounded text-rose-400 hover:bg-rose-950/40" title="Vaciar">
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Ítems del carrito */}
-              <div className="flex-1 overflow-y-auto scrollbar-none max-h-52 p-3 space-y-2">
+              <div className="flex-1 overflow-y-auto scrollbar-none p-3 space-y-2 min-h-[120px]">
                 {cart.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center h-24 text-slate-500 text-xs">
-                    <ShoppingCart className="w-8 h-8 mb-1.5 stroke-[1.2] text-slate-800" />
-                    Carrito vacío — escanea o toca un producto
+                  <div className="flex flex-col items-center justify-center h-full min-h-[100px] text-slate-600 text-xs">
+                    <UtensilsCrossed className="w-7 h-7 mb-1 stroke-[1.2]" />
+                    Escanea o toca un producto
                   </div>
-                ) : (
-                  cart.map(item => (
-                    <div
-                      key={item.product_id}
-                      className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-lg px-3 py-2"
-                    >
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-semibold text-slate-200 truncate">{item.name}</p>
-                        <p className="text-[11px] text-slate-400 font-mono">
-                          ${item.price.toLocaleString('es-CO')} c/u
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg p-0.5">
-                        <button
-                          onClick={() => changeQty(item.product_id, -1)}
-                          className="w-6 h-6 flex items-center justify-center rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800"
-                        >
-                          <Minus className="w-3 h-3" />
-                        </button>
-                        <span className="w-6 text-center text-xs font-bold font-mono text-slate-100">
-                          {item.quantity}
-                        </span>
-                        <button
-                          onClick={() => changeQty(item.product_id, 1)}
-                          className="w-6 h-6 flex items-center justify-center rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                      </div>
-                      <span className="text-xs font-bold font-mono text-amber-400 w-20 text-right">
-                        ${(item.price * item.quantity).toLocaleString('es-CO')}
-                      </span>
+                ) : cart.map((item) => (
+                  <div key={item.product_id} className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-2">
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs font-semibold text-slate-200 truncate">{item.name}</p>
+                      <p className="text-[10px] text-slate-400 font-mono">{fmt(item.price)} c/u</p>
                     </div>
-                  ))
-                )}
+                    <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-0.5">
+                      <button onClick={() => changeQty(item.product_id, -1)} className="w-5 h-5 flex items-center justify-center rounded text-slate-400 hover:text-slate-100">
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="w-5 text-center text-xs font-bold font-mono">{item.quantity}</span>
+                      <button onClick={() => changeQty(item.product_id, 1)} className="w-5 h-5 flex items-center justify-center rounded text-slate-400 hover:text-slate-100">
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+                    <span className="text-xs font-bold font-mono text-amber-400 w-16 text-right">{fmt(item.price * item.quantity)}</span>
+                  </div>
+                ))}
               </div>
 
-              {/* Footer — Total + Pago + Botones */}
-              <div className="px-4 py-3 border-t border-slate-800 space-y-3 shrink-0">
-
-                {/* Total */}
-                <div className="flex justify-between items-baseline">
-                  <span className="text-sm font-bold text-slate-300">TOTAL:</span>
-                  <span className="text-2xl font-black font-mono text-amber-400">
-                    ${subtotal.toLocaleString('es-CO')}
-                  </span>
+              <div className="px-3.5 py-3 border-t border-slate-800 space-y-2.5 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-400">Descuento:</span>
+                  <input
+                    type="number"
+                    min="0"
+                    value={discount}
+                    onChange={(e) => setDiscount(e.target.value)}
+                    placeholder="$0"
+                    className="w-24 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-right text-slate-200 outline-none focus:border-brand-500"
+                  />
                 </div>
 
-                {/* Métodos de pago (RF-11) */}
-                <div className="grid grid-cols-5 gap-1">
-                  {paymentMethods.map(m => (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] text-slate-400">Propina vol.:</span>
+                    <button
+                      type="button"
+                      onClick={() => setTipAmount(String(Math.round(subtotal * 0.1)))}
+                      className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 font-mono font-bold"
+                    >
+                      +10%
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    value={tipAmount}
+                    onChange={(e) => setTipAmount(e.target.value)}
+                    placeholder="$0"
+                    className="w-24 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-right text-amber-300 outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                <div className="flex justify-between items-baseline">
+                  <span className="text-xs font-bold text-slate-400">TOTAL:</span>
+                  <span className="text-xl font-black font-mono text-amber-400">{fmt(netTotal)}</span>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1">
+                  {PAY_METHODS.map((m) => (
                     <button
                       key={m.key}
                       onClick={() => setPaymentMethod(m.key)}
-                      className={`py-1.5 rounded-lg text-[11px] font-bold transition-all ${
+                      className={`py-1.5 rounded-lg text-[10px] font-bold transition-all ${
                         paymentMethod === m.key
-                          ? 'bg-brand-500 text-slate-950 shadow-md shadow-brand-500/20'
+                          ? m.key === 'fiado'
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-brand-500 text-slate-950'
                           : 'bg-slate-800 text-slate-400 hover:bg-slate-700 border border-slate-700'
                       }`}
                     >
@@ -666,108 +1058,570 @@ export default function POSPage() {
                   ))}
                 </div>
 
-                {/* Campo Efectivo + Cambio */}
                 {paymentMethod === 'efectivo' && (
-                  <div className="flex gap-2 items-center">
-                    <input
-                      type="number"
-                      value={cashReceived}
-                      onChange={e => setCashReceived(e.target.value)}
-                      placeholder="Efectivo recibido"
-                      className="flex-1 p-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono text-slate-100 outline-none focus:border-brand-500"
-                    />
-                    <span className="text-xs text-emerald-400 font-bold whitespace-nowrap">
-                      Cambio: ${changePreview.toLocaleString('es-CO')}
-                    </span>
+                  <div className="space-y-1.5">
+                    <div className="flex gap-2 items-center">
+                      <input
+                        type="number"
+                        value={cashReceived}
+                        onChange={(e) => setCashReceived(e.target.value)}
+                        placeholder="Efectivo recibido"
+                        className="flex-1 p-2 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-slate-100 outline-none focus:border-brand-500"
+                      />
+                      <span className="text-[11px] text-emerald-400 font-bold whitespace-nowrap">
+                        Cambio: {fmt(changePreview)}
+                      </span>
+                    </div>
+                    {netTotal > 0 && (
+                      <div className="flex gap-1">
+                        {[netTotal, 20000, 50000, 100000].map((v, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onClick={() => setCashReceived(String(v))}
+                            className="flex-1 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-slate-300"
+                          >
+                            {i === 0 ? 'Exacto' : `$${v / 1000}k`}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* Botones de acción */}
-                <div className="grid grid-cols-2 gap-2">
+                {paymentMethod === 'fiado' && (
+                  <div className="space-y-1.5 bg-rose-950/20 border border-rose-500/30 rounded-lg p-2">
+                    <select
+                      value={selectedFiadoId}
+                      onChange={(e) => setSelectedFiadoId(e.target.value)}
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 outline-none"
+                    >
+                      <option value="">-- Nuevo cliente fiado --</option>
+                      {fiados.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.customer_name} (Debe {fmt(f.total_debt)})
+                        </option>
+                      ))}
+                    </select>
+                    {!selectedFiadoId && (
+                      <input
+                        type="text"
+                        value={newFiadoName}
+                        onChange={(e) => setNewFiadoName(e.target.value)}
+                        placeholder="Nombre cliente nuevo…"
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 outline-none"
+                      />
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
                     disabled={processing || cart.length === 0}
                     onClick={handleSendToQueue}
-                    className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold text-xs flex items-center justify-center gap-1.5 disabled:opacity-40 transition-all"
+                    className="py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center gap-1 disabled:opacity-40"
                   >
                     <Clock className="w-3.5 h-3.5 text-brand-400" />
-                    Enviar a Comandas
+                    A Mesa
                   </button>
-
                   <button
                     disabled={processing || cart.length === 0}
                     onClick={handleDirectCheckout}
-                    className="py-2.5 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 hover:from-brand-400 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 disabled:opacity-40 transition-all shadow-lg shadow-brand-500/20"
+                    className="py-2.5 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 hover:from-brand-400 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1 disabled:opacity-40 shadow-lg shadow-brand-500/20"
                   >
-                    {processing ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Coins className="w-3.5 h-3.5" />
-                    )}
-                    {processing ? 'Procesando…' : 'Cobrar e Imprimir'}
+                    {processing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Coins className="w-3.5 h-3.5" />}
+                    Cobrar
                   </button>
                 </div>
               </div>
             </div>
+          </div>
 
-            {/* Cola de Comandas en Tiempo Real (RF-09, RF-19) */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl flex flex-col overflow-hidden flex-1">
+          {/* Columna 3: Comandas por Mesa con Alertas Visuales + Resumen Día */}
+          <div className={`${mobileTab === 'comandas' ? 'flex' : 'hidden'} lg:flex lg:col-span-4 flex-col gap-3 lg:overflow-hidden`}>
+            {/* Monitor de Mesas / Comandas */}
+            <div className="bg-slate-900 border border-slate-800 rounded-xl flex flex-col overflow-hidden flex-1 min-h-[260px]">
               <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
                 <h2 className="font-bold text-sm flex items-center gap-2">
                   <Clock className="w-4 h-4 text-amber-400" />
-                  Comandas Pendientes ({pendingOrders.length})
+                  Comandas por Mesa
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-[10px] font-black border border-amber-500/30">
+                    {pendingOrders.length} ped. / {tableGroups.length} mesas
+                  </span>
                 </h2>
                 <button
                   onClick={fetchPending}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800"
-                  title="Actualizar manualmente"
+                  title="Actualizar comandas"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto scrollbar-none p-3 space-y-2">
-                {pendingOrders.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center h-24 text-slate-500 text-xs">
-                    <CheckCircle2 className="w-7 h-7 mb-1.5 stroke-[1.5] text-slate-800" />
+              <div className="flex-1 overflow-y-auto scrollbar-none p-2.5 space-y-2">
+                {tableGroups.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center h-32 text-slate-600 text-xs">
+                    <CheckCircle2 className="w-8 h-8 mb-1.5 stroke-[1.5]" />
                     Sin comandas pendientes — todo al día
                   </div>
-                ) : (
-                  pendingOrders.map(ord => (
-                    <div
-                      key={ord.id}
-                      className="flex items-center justify-between gap-2 bg-slate-950 border border-amber-500/30 rounded-xl px-3 py-2.5"
+                ) : tableGroups.map((group) => (
+                  <div
+                    key={group.tableRef}
+                    className={`rounded-xl border overflow-hidden transition-all ${
+                      group.isNew
+                        ? 'border-amber-400 bg-amber-500/10 shadow-lg shadow-amber-500/20 ring-1 ring-amber-400/50'
+                        : 'border-slate-800 bg-slate-950/60'
+                    }`}
+                  >
+                    {/* Cabecera Mesa */}
+                    <button
+                      className="w-full flex items-center justify-between gap-2 px-3.5 py-3 text-left"
+                      onClick={() => toggleTable(group.tableRef)}
                     >
-                      <div>
-                        <p className="text-xs font-bold text-slate-200">
-                          #{ord.invoice_number} &mdash; {ord.table_or_reference}
-                        </p>
-                        <p className="text-xs text-amber-400 font-bold font-mono">
-                          ${ord.subtotal.toLocaleString('es-CO')}
-                        </p>
-                        <p className="text-[10px] text-slate-500">
-                          {new Date(ord.created_at).toLocaleTimeString('es-CO', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </p>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {group.isNew ? (
+                          <span className="relative flex h-3 w-3 shrink-0">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+                            <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500" />
+                          </span>
+                        ) : (
+                          <span className="w-2.5 h-2.5 rounded-full bg-slate-600 shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className={`text-sm font-black truncate ${group.isNew ? 'text-amber-300' : 'text-slate-100'}`}>
+                              {group.tableRef}
+                            </p>
+                            {group.isNew && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-black uppercase tracking-wider">
+                                ¡Nuevo!
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-400">
+                            <span className="font-bold text-slate-300">{group.totalOrders}</span> pedido(s) realizado(s) · Desde{' '}
+                            {new Date(group.oldestAt).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}
+                          </p>
+                        </div>
                       </div>
-                      <button
-                        onClick={() => handleCheckoutPendingOrder(ord)}
-                        disabled={processing}
-                        className="px-3 py-1.5 bg-brand-500 hover:bg-brand-400 text-slate-950 rounded-lg font-bold text-xs disabled:opacity-50 flex items-center gap-1 shrink-0"
-                      >
-                        <Coins className="w-3.5 h-3.5" />
-                        Cobrar
-                      </button>
-                    </div>
-                  ))
-                )}
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-sm font-black font-mono text-amber-400">
+                          {fmt(group.totalAmount)}
+                        </span>
+                        {expandedTable === group.tableRef
+                          ? <ChevronDown className="w-4 h-4 text-slate-400" />
+                          : <ChevronRight className="w-4 h-4 text-slate-400" />
+                        }
+                      </div>
+                    </button>
+
+                    {/* Detalle expandido por mesa */}
+                    {expandedTable === group.tableRef && (
+                      <div className="border-t border-slate-800 p-2.5 space-y-2 bg-slate-950/40">
+                        {group.orders.length > 1 && (
+                          <button
+                            onClick={() => openPendingCheckout('table', group.tableRef, group.orders)}
+                            disabled={processing}
+                            className="w-full py-2 rounded-lg bg-gradient-to-r from-brand-500 to-amber-500 hover:from-brand-400 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-md"
+                          >
+                            <Coins className="w-3.5 h-3.5" />
+                            Cobrar Toda la Mesa ({group.totalOrders} pedidos · {fmt(group.totalAmount)})
+                          </button>
+                        )}
+
+                        {group.orders.map((ord) => {
+                          const ordData = pendingOrders.find((o) => o.id === ord.id);
+                          return (
+                            <div key={ord.id} className="bg-slate-900 border border-slate-800 rounded-lg p-2.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <div>
+                                  <p className="text-xs font-bold text-slate-200">
+                                    Comanda #{ord.invoice_number}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500">
+                                    {new Date(ord.created_at).toLocaleTimeString('es-CO', {
+                                      hour: '2-digit', minute: '2-digit', second: '2-digit',
+                                    })}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => handleCancelPending(ord)}
+                                    disabled={processing}
+                                    className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30"
+                                    title="Cancelar comanda"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    onClick={() => openPendingCheckout('single', `${group.tableRef} (#${ord.invoice_number})`, [ord])}
+                                    disabled={processing}
+                                    className="px-2.5 py-1.5 bg-brand-500 hover:bg-brand-400 text-slate-950 rounded-lg font-black text-xs disabled:opacity-50 flex items-center gap-1"
+                                  >
+                                    <Coins className="w-3 h-3" />
+                                    Cobrar {fmt(ord.subtotal)}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {ordData?.loadingItems ? (
+                                <div className="flex items-center gap-2 text-slate-500 text-xs">
+                                  <Loader2 className="w-3 h-3 animate-spin" /> Cargando productos…
+                                </div>
+                              ) : ordData?.items ? (
+                                <div className="space-y-0.5 border-t border-slate-800/80 pt-1.5">
+                                  {ordData.items.map((item, idx) => (
+                                    <div key={idx} className="flex justify-between text-[11px] text-slate-300">
+                                      <span>{item.products?.name ?? 'Producto'} <strong className="text-amber-300">×{item.quantity}</strong></span>
+                                      <span className="font-mono text-slate-400">{fmt(item.subtotal)}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             </div>
 
+            {/* Resumen del día */}
+            <DailySummaryPanel sessionId={activeSessionId} refreshTick={summaryTick} />
           </div>
         </div>
       </div>
+
+      {/* ── Modal de Cobro de Mesa / Comanda ── */}
+      {checkoutTarget && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto">
+            <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center">
+              <div>
+                <h3 className="font-bold text-slate-100 text-sm">Cobrar: {checkoutTarget.label}</h3>
+                <p className="text-[11px] text-slate-400">
+                  {checkoutTarget.orders.length} comanda(s) · Subtotal {fmt(checkoutTarget.subtotal)}
+                </p>
+              </div>
+              <button onClick={() => setCheckoutTarget(null)} className="text-slate-400 hover:text-slate-100">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmPendingCheckout} className="p-5 space-y-4">
+              {/* Lista consolidada de productos */}
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 max-h-36 overflow-y-auto space-y-1">
+                {checkoutTarget.orders.flatMap((o) => o.items ?? []).map((it, idx) => (
+                  <div key={idx} className="flex justify-between text-xs text-slate-300">
+                    <span>{it.products?.name ?? 'Producto'} ×{it.quantity}</span>
+                    <span className="font-mono text-amber-400">{fmt(it.subtotal)}</span>
+                  </div>
+                ))}
+              </div>
+
+              {/* Descuento */}
+              <div className="flex items-center justify-between gap-3">
+                <label className="text-xs font-bold text-slate-300">Descuento (COP)</label>
+                <input
+                  type="number"
+                  min="0"
+                  max={checkoutTarget.subtotal}
+                  value={modalDiscount}
+                  onChange={(e) => setModalDiscount(e.target.value)}
+                  placeholder="0"
+                  className="w-32 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-right text-slate-100 outline-none focus:border-brand-500"
+                />
+              </div>
+
+              {/* Propina voluntaria */}
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  <label className="text-xs font-bold text-slate-300">Propina Voluntaria</label>
+                  <button
+                    type="button"
+                    onClick={() => setModalTip(String(Math.round(checkoutTarget.subtotal * 0.1)))}
+                    className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 border border-amber-500/30 font-mono font-bold"
+                  >
+                    +10%
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  min="0"
+                  value={modalTip}
+                  onChange={(e) => setModalTip(e.target.value)}
+                  placeholder="0"
+                  className="w-32 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-right text-amber-300 outline-none focus:border-amber-500"
+                />
+              </div>
+
+              <div className="flex items-baseline justify-between border-y border-slate-800 py-2.5">
+                <span className="text-sm font-bold text-slate-300">TOTAL A COBRAR:</span>
+                <span className="text-2xl font-black font-mono text-amber-400">
+                  {fmt(Math.max(0, checkoutTarget.subtotal - Number(modalDiscount || 0)) + Number(modalTip || 0))}
+                </span>
+              </div>
+
+              {/* Método de pago */}
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1.5">Método de Pago</label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {PAY_METHODS.map((m) => (
+                    <button
+                      type="button"
+                      key={m.key}
+                      onClick={() => setModalMethod(m.key)}
+                      className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                        modalMethod === m.key
+                          ? m.key === 'fiado'
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-brand-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-400 hover:bg-slate-700 border border-slate-700'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {modalMethod === 'efectivo' && (
+                <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-300 block">Efectivo Recibido (COP)</label>
+                  <input
+                    required
+                    type="number"
+                    min="0"
+                    value={modalCash}
+                    onChange={(e) => setModalCash(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-base font-mono font-bold text-slate-100 outline-none focus:border-brand-500"
+                  />
+                  <div className="flex gap-1.5">
+                    {[
+                      Math.max(0, checkoutTarget.subtotal - Number(modalDiscount || 0)) + Number(modalTip || 0),
+                      20000,
+                      50000,
+                      100000,
+                    ].map((v, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => setModalCash(String(v))}
+                        className="flex-1 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-mono text-slate-200 border border-slate-700"
+                      >
+                        {i === 0 ? 'Exacto' : `$${v / 1000}k`}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs font-bold text-emerald-400">
+                    Devuelta / Cambio:{' '}
+                    {fmt(
+                      Math.max(
+                        0,
+                        Number(modalCash || 0) -
+                          (Math.max(0, checkoutTarget.subtotal - Number(modalDiscount || 0)) + Number(modalTip || 0))
+                      )
+                    )}
+                  </p>
+                </div>
+              )}
+
+              {modalMethod === 'fiado' && (
+                <div className="space-y-2 bg-rose-950/20 border border-rose-500/30 rounded-xl p-3">
+                  <label className="text-xs font-bold text-rose-300 flex items-center gap-1.5">
+                    <CreditCard className="w-3.5 h-3.5" /> Cliente de Fiado
+                  </label>
+                  <select
+                    value={modalFiadoId}
+                    onChange={(e) => setModalFiadoId(e.target.value)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 outline-none"
+                  >
+                    <option value="">-- Crear cliente nuevo --</option>
+                    {fiados.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.customer_name} (Deuda actual: {fmt(f.total_debt)})
+                      </option>
+                    ))}
+                  </select>
+                  {!modalFiadoId && (
+                    <input
+                      type="text"
+                      value={modalNewFiado}
+                      onChange={(e) => setModalNewFiado(e.target.value)}
+                      placeholder="Nombre completo del cliente"
+                      className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 outline-none"
+                    />
+                  )}
+                </div>
+              )}
+
+              {modalError && (
+                <p className="text-xs text-rose-400 bg-rose-950/40 border border-rose-800/40 px-3 py-2 rounded-lg">
+                  {modalError}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setCheckoutTarget(null)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-700 text-slate-300 text-xs font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={processing}
+                  className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 hover:from-brand-400 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-lg shadow-brand-500/20"
+                >
+                  {processing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
+                  Confirmar e Imprimir
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* ── Modal de producto escaneado con cámara ── */}
+      {scannedInfo && (
+        <ScannedProductModal
+          product={scannedInfo.product}
+          initialPrice={scannedInfo.qrPrice ?? scannedInfo.product.sale_price}
+          scannedRaw={scannedInfo.raw}
+          onClose={() => setScannedInfo(null)}
+          onConfirmAdd={(prod, quantity, customPrice) => {
+            addToCart(prod as Product, quantity, customPrice);
+            setScannedInfo(null);
+          }}
+        />
+      )}
+
+      {/* ── Modal de lector de códigos de barra / QR por cámara ── */}
+      {scannerOpen && (
+        <QrBarcodeScannerModal
+          open={scannerOpen}
+          onClose={() => setScannerOpen(false)}
+          onScan={(decoded) => {
+            setScannerOpen(false);
+            handleScannedCode(decoded);
+          }}
+        />
+      )}
+    </SidebarLayout>
+  );
+}
+
+/* ── Panel resumen del día ───────────────────────────────────────────────── */
+function DailySummaryPanel({
+  sessionId,
+  refreshTick,
+}: {
+  sessionId: string | null;
+  refreshTick: number;
+}) {
+  const [data, setData] = useState<{
+    total_sales: number;
+    total_revenue: number;
+    payment_breakdown: { method: string; count: number; total: number }[];
+  } | null>(null);
+
+  useEffect(() => {
+    (async () => {
+      const today = getBogotaToday();
+      const { data: sales } = await supabase
+        .from('sales')
+        .select('total, payment_method')
+        .eq('status', 'completada')
+        .gte('completed_at', `${today}T00:00:00-05:00`);
+
+      if (!sales) return;
+
+      const breakdown = new Map<string, { count: number; total: number }>();
+      let totalRevenue = 0;
+
+      for (const s of sales) {
+        const m = s.payment_method ?? 'efectivo';
+        if (!breakdown.has(m)) breakdown.set(m, { count: 0, total: 0 });
+        const entry = breakdown.get(m)!;
+        entry.count++;
+        entry.total += Number(s.total ?? 0);
+        totalRevenue += Number(s.total ?? 0);
+      }
+
+      setData({
+        total_sales: sales.length,
+        total_revenue: totalRevenue,
+        payment_breakdown: Array.from(breakdown.entries())
+          .map(([method, v]) => ({ method, ...v }))
+          .sort((a, b) => b.total - a.total),
+      });
+    })();
+  }, [sessionId, refreshTick]);
+
+  const PAY_LABELS: Record<string, string> = {
+    efectivo: 'Efectivo',
+    nequi: 'Nequi',
+    daviplata: 'Daviplata',
+    bancolombia: 'Bancolombia',
+    tarjeta: 'Datáfono',
+    fiado: 'Fiado',
+  };
+
+  const PAY_COLORS: Record<string, string> = {
+    efectivo: 'bg-emerald-500',
+    nequi: 'bg-sky-500',
+    daviplata: 'bg-purple-500',
+    bancolombia: 'bg-amber-500',
+    tarjeta: 'bg-rose-500',
+    fiado: 'bg-pink-500',
+  };
+
+  return (
+    <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-3 shrink-0">
+      <h3 className="font-bold text-xs text-slate-200 flex items-center justify-between">
+        <span className="flex items-center gap-2">
+          <span className="w-2 h-2 rounded-full bg-brand-400" />
+          Resumen del Día
+        </span>
+        {data && <span className="text-[11px] font-mono text-amber-400">{data.total_sales} ventas · {fmt(data.total_revenue)}</span>}
+      </h3>
+
+      {!data ? (
+        <div className="h-12 bg-slate-800 rounded-lg animate-pulse" />
+      ) : data.payment_breakdown.length > 0 ? (
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+          {data.payment_breakdown.map((pb) => {
+            const pct = data.total_revenue > 0 ? (pb.total / data.total_revenue) * 100 : 0;
+            return (
+              <div key={pb.method}>
+                <div className="flex justify-between text-[10px] mb-0.5">
+                  <span className="text-slate-300 font-semibold">
+                    {PAY_LABELS[pb.method] ?? pb.method} ({pb.count})
+                  </span>
+                  <span className="text-slate-400 font-mono">{fmt(pb.total)}</span>
+                </div>
+                <div className="h-1 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${PAY_COLORS[pb.method] ?? 'bg-slate-600'}`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <p className="text-[11px] text-slate-500">Sin ventas completadas hoy.</p>
+      )}
+
+      {!sessionId && (
+        <div className="bg-rose-950/30 border border-rose-500/30 rounded-lg px-3 py-2 text-[11px] text-rose-300 font-semibold">
+          ⚠️ Sin turno activo. Ve a Control Caja para abrir caja.
+        </div>
+      )}
     </div>
   );
 }

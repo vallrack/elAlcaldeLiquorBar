@@ -22,6 +22,7 @@ ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS cash_session_id UUID;
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS status VARCHAR(50) DEFAULT 'pendiente';
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS subtotal NUMERIC(12, 2) DEFAULT 0.00;
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS discount NUMERIC(12, 2) DEFAULT 0.00;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS tip_amount NUMERIC(12, 2) DEFAULT 0.00;
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS total NUMERIC(12, 2) DEFAULT 0.00;
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50);
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS cash_received NUMERIC(12, 2);
@@ -53,6 +54,7 @@ ALTER TABLE public.products ADD COLUMN IF NOT EXISTS min_stock_alert NUMERIC(12,
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS is_combo BOOLEAN DEFAULT false;
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT true;
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT true;
+ALTER TABLE public.products ADD COLUMN IF NOT EXISTS image_url TEXT;
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
 
@@ -156,13 +158,62 @@ UPDATE public.categories SET slug = lower(regexp_replace(COALESCE(name, 'cat'), 
 CREATE SEQUENCE IF NOT EXISTS public.invoice_seq START 101;
 ALTER TABLE public.sales ALTER COLUMN invoice_number SET DEFAULT nextval('public.invoice_seq');
 
--- 4. CATEGORÍAS & CONSTRAINTS IDEMPOTENTES
+-- 4. CATEGORÍAS, LLAVES FORÁNEAS & CONSTRAINTS IDEMPOTENTES
 DO $$ BEGIN
     ALTER TABLE public.categories ADD CONSTRAINT uq_categories_slug UNIQUE (slug);
 EXCEPTION WHEN others THEN null; END $$;
 
 DO $$ BEGIN
+    ALTER TABLE public.categories ADD CONSTRAINT uq_categories_name UNIQUE (name);
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
     ALTER TABLE public.combo_items ADD CONSTRAINT uq_combo_component UNIQUE (parent_combo_id, component_product_id);
+EXCEPTION WHEN others THEN null; END $$;
+
+-- Llaves foráneas para que PostgREST (Supabase) resuelva los joins automáticamente
+DO $$ BEGIN
+    ALTER TABLE public.products ADD CONSTRAINT fk_products_category FOREIGN KEY (category_id) REFERENCES public.categories(id) ON DELETE SET NULL;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.combo_items ADD CONSTRAINT fk_combo_parent FOREIGN KEY (parent_combo_id) REFERENCES public.products(id) ON DELETE CASCADE;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.combo_items ADD CONSTRAINT fk_combo_component FOREIGN KEY (component_product_id) REFERENCES public.products(id) ON DELETE CASCADE;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.sale_items ADD CONSTRAINT fk_sale_items_sale FOREIGN KEY (sale_id) REFERENCES public.sales(id) ON DELETE CASCADE;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.sale_items ADD CONSTRAINT fk_sale_items_product FOREIGN KEY (product_id) REFERENCES public.products(id) ON DELETE RESTRICT;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.cash_sessions ADD CONSTRAINT fk_cash_sessions_cashier FOREIGN KEY (cashier_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.expenses ADD CONSTRAINT fk_expenses_session FOREIGN KEY (session_id) REFERENCES public.cash_sessions(id) ON DELETE CASCADE;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.expenses ADD CONSTRAINT fk_expenses_cashier FOREIGN KEY (cashier_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.stock_movements ADD CONSTRAINT fk_stock_movements_product FOREIGN KEY (product_id) REFERENCES public.products(id) ON DELETE CASCADE;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.stock_movements ADD CONSTRAINT fk_stock_movements_user FOREIGN KEY (user_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.audit_logs ADD CONSTRAINT fk_audit_logs_user FOREIGN KEY (user_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
 EXCEPTION WHEN others THEN null; END $$;
 
 -- 8. TRIGGER DE AUTENTICACIÓN PARA PERFILES
@@ -177,21 +228,34 @@ DECLARE
 BEGIN
     v_role_text := COALESCE(NEW.raw_user_meta_data->>'role', 'toma_pedidos');
 
-    INSERT INTO public.profiles (id, full_name, username, pin_code, pin_email, role, active)
-    VALUES (
-        NEW.id,
-        COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1)),
-        COALESCE(NEW.raw_user_meta_data->>'username', split_part(NEW.email, '@', 1)),
-        COALESCE(NEW.raw_user_meta_data->>'pin_code', '1234'),
-        NEW.email,
-        v_role_text::user_role,
-        true
-    )
-    ON CONFLICT (id) DO UPDATE SET
-        full_name = COALESCE(EXCLUDED.full_name, public.profiles.full_name),
-        pin_code = COALESCE(EXCLUDED.pin_code, public.profiles.pin_code),
-        pin_email = EXCLUDED.pin_email,
-        role = EXCLUDED.role;
+    BEGIN
+        INSERT INTO public.profiles (id, full_name, username, pin_code, pin_email, role, active)
+        VALUES (
+            NEW.id,
+            COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1)),
+            COALESCE(NEW.raw_user_meta_data->>'username', split_part(NEW.email, '@', 1)),
+            COALESCE(NEW.raw_user_meta_data->>'pin_code', '1234'),
+            NEW.email,
+            v_role_text::public.user_role,
+            true
+        )
+        ON CONFLICT (id) DO UPDATE SET
+            full_name = COALESCE(EXCLUDED.full_name, public.profiles.full_name),
+            pin_code = COALESCE(EXCLUDED.pin_code, public.profiles.pin_code),
+            pin_email = EXCLUDED.pin_email,
+            role = EXCLUDED.role;
+    EXCEPTION WHEN others THEN
+        INSERT INTO public.profiles (id, full_name, username, pin_code, pin_email, active)
+        VALUES (
+            NEW.id,
+            COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1)),
+            COALESCE(NEW.raw_user_meta_data->>'username', split_part(NEW.email, '@', 1)),
+            COALESCE(NEW.raw_user_meta_data->>'pin_code', '1234'),
+            NEW.email,
+            true
+        )
+        ON CONFLICT (id) DO NOTHING;
+    END;
     RETURN NEW;
 END;
 $$;
@@ -205,11 +269,13 @@ CREATE TRIGGER on_auth_user_created
 -- 9. FUNCIONES RPC ATÓMICAS
 -- ==============================================================================
 
--- A) create_order: Crea comanda pendiente con idempotencia para soporte offline
+-- A) create_order: Crea comanda pendiente con precio manual opcional, propina voluntaria e idempotencia
+DROP FUNCTION IF EXISTS public.create_order(UUID, TEXT, JSONB);
 CREATE OR REPLACE FUNCTION public.create_order(
     p_idempotency_key UUID,
     p_table_or_reference TEXT,
-    p_items JSONB
+    p_items JSONB,
+    p_tip NUMERIC DEFAULT 0
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -221,44 +287,48 @@ DECLARE
     v_item RECORD;
     v_prod RECORD;
     v_subtotal NUMERIC(12, 2) := 0;
+    v_unit_price NUMERIC(12, 2);
     v_line_sub NUMERIC(12, 2);
+    v_tip NUMERIC(12, 2) := GREATEST(0, COALESCE(p_tip, 0));
 BEGIN
-    -- Idempotencia: si ya existe una orden con esa clave, retornar sin duplicar
     SELECT id INTO v_existing_id FROM public.sales WHERE idempotency_key = p_idempotency_key;
     IF FOUND THEN
         RETURN jsonb_build_object('sale_id', v_existing_id, 'idempotent', true);
     END IF;
 
-    INSERT INTO public.sales (idempotency_key, table_or_reference, waiter_id, status)
-    VALUES (p_idempotency_key, COALESCE(p_table_or_reference, 'Mostrador'), auth.uid(), 'pendiente')
+    INSERT INTO public.sales (idempotency_key, table_or_reference, waiter_id, status, tip_amount)
+    VALUES (p_idempotency_key, COALESCE(p_table_or_reference, 'Mostrador'), auth.uid(), 'pendiente', v_tip)
     RETURNING id INTO v_sale_id;
 
-    FOR v_item IN SELECT * FROM jsonb_to_recordset(p_items) AS (product_id UUID, quantity NUMERIC) LOOP
+    FOR v_item IN SELECT * FROM jsonb_to_recordset(p_items) AS (product_id UUID, quantity NUMERIC, unit_price NUMERIC) LOOP
         SELECT * INTO v_prod FROM public.products WHERE id = v_item.product_id AND active = true;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Producto no encontrado o inactivo: %', v_item.product_id;
         END IF;
 
-        v_line_sub := v_prod.sale_price * v_item.quantity;
+        v_unit_price := CASE WHEN v_item.unit_price IS NOT NULL AND v_item.unit_price >= 0 THEN v_item.unit_price ELSE v_prod.sale_price END;
+        v_line_sub := v_unit_price * v_item.quantity;
         v_subtotal := v_subtotal + v_line_sub;
 
         INSERT INTO public.sale_items (sale_id, product_id, quantity, unit_cost, unit_price, subtotal)
-        VALUES (v_sale_id, v_prod.id, v_item.quantity, v_prod.cost_price, v_prod.sale_price, v_line_sub);
+        VALUES (v_sale_id, v_prod.id, v_item.quantity, v_prod.cost_price, v_unit_price, v_line_sub);
     END LOOP;
 
-    UPDATE public.sales SET subtotal = v_subtotal, total = v_subtotal WHERE id = v_sale_id;
+    UPDATE public.sales SET subtotal = v_subtotal, tip_amount = v_tip, total = v_subtotal + v_tip WHERE id = v_sale_id;
 
-    RETURN jsonb_build_object('sale_id', v_sale_id, 'subtotal', v_subtotal);
+    RETURN jsonb_build_object('sale_id', v_sale_id, 'subtotal', v_subtotal, 'tip_amount', v_tip);
 END;
 $$;
 
--- B) complete_sale: Cobra la orden, descuenta stock/combos, actualiza caja y audita
+-- B) complete_sale: Cobra la orden, descuenta stock/combos, incluye propina voluntaria, actualiza caja y audita
+DROP FUNCTION IF EXISTS public.complete_sale(UUID, UUID, TEXT, NUMERIC, NUMERIC);
 CREATE OR REPLACE FUNCTION public.complete_sale(
     p_sale_id UUID,
     p_cash_session_id UUID,
     p_payment_method TEXT,
     p_cash_received NUMERIC DEFAULT NULL,
-    p_discount NUMERIC DEFAULT 0
+    p_discount NUMERIC DEFAULT 0,
+    p_tip NUMERIC DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -268,6 +338,7 @@ DECLARE
     v_sale RECORD;
     v_item RECORD;
     v_comp RECORD;
+    v_tip NUMERIC(12, 2);
     v_total NUMERIC(12, 2);
     v_change NUMERIC(12, 2) := 0;
     v_before NUMERIC(12, 2);
@@ -277,7 +348,8 @@ BEGIN
     IF NOT FOUND THEN RAISE EXCEPTION 'Venta no encontrada'; END IF;
     IF v_sale.status::text IN ('completada', 'paid') THEN RAISE EXCEPTION 'La orden ya fue cobrada previamente'; END IF;
 
-    v_total := GREATEST(0, v_sale.subtotal - COALESCE(p_discount, 0));
+    v_tip := GREATEST(0, COALESCE(p_tip, v_sale.tip_amount, 0));
+    v_total := GREATEST(0, v_sale.subtotal - COALESCE(p_discount, 0)) + v_tip;
 
     IF p_payment_method = 'efectivo' AND p_cash_received IS NOT NULL THEN
         IF p_cash_received < v_total THEN
@@ -325,6 +397,7 @@ BEGIN
         cashier_id = auth.uid(),
         cash_session_id = p_cash_session_id,
         discount = COALESCE(p_discount, 0),
+        tip_amount = v_tip,
         total = v_total,
         payment_method = p_payment_method,
         cash_received = p_cash_received,
@@ -341,11 +414,12 @@ BEGIN
 
     INSERT INTO public.audit_logs (user_id, action, target_entity, target_id, details)
     VALUES (auth.uid(), 'COMPLETE_SALE', 'sales', p_sale_id,
-            jsonb_build_object('invoice', v_sale.invoice_number, 'total', v_total, 'method', p_payment_method));
+            jsonb_build_object('invoice', v_sale.invoice_number, 'total', v_total, 'tip', v_tip, 'method', p_payment_method));
 
     RETURN jsonb_build_object(
         'invoice_number', v_sale.invoice_number,
         'total', v_total,
+        'tip_amount', v_tip,
         'change_given', v_change
     );
 END;
@@ -475,7 +549,7 @@ BEGIN
 END;
 $$;
 
--- F) Reportes en tiempo real (RF-18)
+-- F) Reportes en tiempo real (RF-18) con zona horaria Colombia
 CREATE OR REPLACE FUNCTION public.get_sales_summary(p_date_from DATE, p_date_to DATE)
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -491,19 +565,19 @@ BEGIN
     INTO v_total_sales, v_total_revenue
     FROM public.sales
     WHERE status::text IN ('completada', 'paid')
-      AND COALESCE(completed_at, created_at)::date BETWEEN p_date_from AND p_date_to;
+      AND (COALESCE(completed_at, created_at) AT TIME ZONE 'America/Bogota')::date BETWEEN p_date_from AND p_date_to;
 
     SELECT COALESCE(SUM(si.quantity * si.unit_cost), 0)
     INTO v_total_cost
     FROM public.sale_items si
     JOIN public.sales s ON s.id = si.sale_id
     WHERE s.status::text IN ('completada', 'paid')
-      AND COALESCE(s.completed_at, s.created_at)::date BETWEEN p_date_from AND p_date_to;
+      AND (COALESCE(s.completed_at, s.created_at) AT TIME ZONE 'America/Bogota')::date BETWEEN p_date_from AND p_date_to;
 
     SELECT COALESCE(SUM(amount), 0)
     INTO v_total_expenses
     FROM public.expenses
-    WHERE created_at::date BETWEEN p_date_from AND p_date_to;
+    WHERE (created_at AT TIME ZONE 'America/Bogota')::date BETWEEN p_date_from AND p_date_to;
 
     RETURN jsonb_build_object(
         'total_sales', v_total_sales,
@@ -526,14 +600,136 @@ AS $$
     JOIN public.sales s ON s.id = si.sale_id
     JOIN public.products p ON p.id = si.product_id
     WHERE s.status::text IN ('completada', 'paid')
-      AND COALESCE(s.completed_at, s.created_at)::date BETWEEN p_date_from AND p_date_to
+      AND (COALESCE(s.completed_at, s.created_at) AT TIME ZONE 'America/Bogota')::date BETWEEN p_date_from AND p_date_to
     GROUP BY p.id, p.name
     ORDER BY SUM(si.quantity) DESC
     LIMIT p_limit;
 $$;
 
+-- G) cancel_pending_order: Permite cancelar una comanda pendiente que aún no ha sido cobrada
+CREATE OR REPLACE FUNCTION public.cancel_pending_order(p_sale_id UUID, p_reason TEXT DEFAULT 'Cancelada por caja')
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+    v_sale RECORD;
+    v_role TEXT;
+BEGIN
+    SELECT role::text INTO v_role FROM public.profiles WHERE id = auth.uid() AND active = true;
+    IF v_role NOT IN ('super_admin', 'admin', 'cajero') THEN
+        RAISE EXCEPTION 'Sin permiso para cancelar comandas';
+    END IF;
+
+    SELECT * INTO v_sale FROM public.sales WHERE id = p_sale_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Comanda no encontrada'; END IF;
+    IF v_sale.status::text <> 'pendiente' THEN
+        RAISE EXCEPTION 'Solo se pueden cancelar comandas pendientes';
+    END IF;
+
+    UPDATE public.sales SET status = 'anulada' WHERE id = p_sale_id;
+    INSERT INTO public.audit_logs (user_id, action, target_entity, target_id, reason)
+    VALUES (auth.uid(), 'CANCEL_PENDING_ORDER', 'sales', p_sale_id, p_reason);
+
+    RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
+-- H) merge_and_complete_sales: Consolida y cobra todas las comandas de una mesa en una sola factura
+DROP FUNCTION IF EXISTS public.merge_and_complete_sales(UUID[], UUID, TEXT, NUMERIC, NUMERIC);
+CREATE OR REPLACE FUNCTION public.merge_and_complete_sales(
+    p_sale_ids UUID[],
+    p_cash_session_id UUID,
+    p_payment_method TEXT,
+    p_cash_received NUMERIC DEFAULT NULL,
+    p_discount NUMERIC DEFAULT 0,
+    p_tip NUMERIC DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+    v_primary_id UUID;
+    v_other_id UUID;
+    v_new_subtotal NUMERIC(12, 2);
+    v_sum_tips NUMERIC(12, 2) := 0;
+BEGIN
+    IF array_length(p_sale_ids, 1) IS NULL OR array_length(p_sale_ids, 1) = 0 THEN
+        RAISE EXCEPTION 'No hay comandas para cobrar';
+    END IF;
+
+    v_primary_id := p_sale_ids[1];
+    SELECT COALESCE(tip_amount, 0) INTO v_sum_tips FROM public.sales WHERE id = v_primary_id;
+
+    IF array_length(p_sale_ids, 1) > 1 THEN
+        FOREACH v_other_id IN ARRAY p_sale_ids[2:] LOOP
+            IF NOT EXISTS (SELECT 1 FROM public.sales WHERE id = v_other_id AND status::text = 'pendiente') THEN
+                RAISE EXCEPTION 'Una de las comandas ya fue cobrada o anulada';
+            END IF;
+            SELECT v_sum_tips + COALESCE(tip_amount, 0) INTO v_sum_tips FROM public.sales WHERE id = v_other_id;
+            UPDATE public.sale_items SET sale_id = v_primary_id WHERE sale_id = v_other_id;
+            UPDATE public.sales SET status = 'anulada', total = 0, subtotal = 0, tip_amount = 0 WHERE id = v_other_id;
+        END LOOP;
+
+        SELECT COALESCE(SUM(subtotal), 0) INTO v_new_subtotal FROM public.sale_items WHERE sale_id = v_primary_id;
+        UPDATE public.sales SET subtotal = v_new_subtotal, tip_amount = v_sum_tips, total = v_new_subtotal + v_sum_tips WHERE id = v_primary_id;
+    END IF;
+
+    RETURN public.complete_sale(v_primary_id, p_cash_session_id, p_payment_method, p_cash_received, p_discount, COALESCE(p_tip, v_sum_tips));
+END;
+$$;
+
 -- ==============================================================================
--- 10. REALTIME & RLS (RF-19)
+-- 10. FIADOS (CUENTAS CORRIENTES)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.fiados (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  customer_name TEXT NOT NULL,
+  phone TEXT,
+  notes TEXT,
+  total_debt NUMERIC(12,2) DEFAULT 0,
+  active BOOLEAN DEFAULT true,
+  created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ DEFAULT now(),
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.fiado_transactions (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  fiado_id UUID NOT NULL REFERENCES public.fiados(id) ON DELETE CASCADE,
+  type TEXT NOT NULL CHECK (type IN ('cargo', 'abono')),
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+  description TEXT,
+  created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION public.update_fiado_debt()
+RETURNS TRIGGER LANGUAGE plpgsql SECURITY DEFINER AS $$
+DECLARE
+  v_fiado_id UUID;
+BEGIN
+  v_fiado_id := COALESCE(NEW.fiado_id, OLD.fiado_id);
+  UPDATE public.fiados SET
+    total_debt = (
+      SELECT COALESCE(SUM(CASE WHEN type = 'cargo' THEN amount ELSE -amount END), 0)
+      FROM public.fiado_transactions
+      WHERE fiado_id = v_fiado_id
+    ),
+    updated_at = now()
+  WHERE id = v_fiado_id;
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_fiado_debt ON public.fiado_transactions;
+CREATE TRIGGER trg_fiado_debt
+  AFTER INSERT OR UPDATE OR DELETE ON public.fiado_transactions
+  FOR EACH ROW EXECUTE FUNCTION public.update_fiado_debt();
+
+-- ==============================================================================
+-- 11. REALTIME & RLS (RF-19)
 -- ==============================================================================
 DO $$ BEGIN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.sales;
@@ -551,6 +747,10 @@ DO $$ BEGIN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.cash_sessions;
 EXCEPTION WHEN duplicate_object THEN null; WHEN others THEN null; END $$;
 
+DO $$ BEGIN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.fiados;
+EXCEPTION WHEN duplicate_object THEN null; WHEN others THEN null; END $$;
+
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.categories ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
@@ -561,6 +761,8 @@ ALTER TABLE public.expenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sales ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sale_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.fiados ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.fiado_transactions ENABLE ROW LEVEL SECURITY;
 
 -- Políticas de lectura para usuarios autenticados
 DROP POLICY IF EXISTS "Authenticated read all" ON public.profiles;
@@ -594,16 +796,44 @@ DROP POLICY IF EXISTS "Authenticated read audit" ON public.audit_logs;
 CREATE POLICY "Authenticated read audit" ON public.audit_logs FOR SELECT TO authenticated USING (true);
 
 -- Políticas de escritura operativa
+DROP POLICY IF EXISTS "Admin manage profiles" ON public.profiles;
+CREATE POLICY "Admin manage profiles" ON public.profiles FOR ALL TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role::text IN ('super_admin', 'admin') AND p.active = true))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles p WHERE p.id = auth.uid() AND p.role::text IN ('super_admin', 'admin') AND p.active = true));
+
+DROP POLICY IF EXISTS "Admin manage categories" ON public.categories;
+CREATE POLICY "Admin manage categories" ON public.categories FOR ALL TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin') AND active = true))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin') AND active = true));
+
 DROP POLICY IF EXISTS "Admin manage products" ON public.products;
 CREATE POLICY "Admin manage products" ON public.products FOR ALL TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin')));
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin') AND active = true))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin') AND active = true));
+
+DROP POLICY IF EXISTS "Admin manage combos" ON public.combo_items;
+CREATE POLICY "Admin manage combos" ON public.combo_items FOR ALL TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin') AND active = true))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin') AND active = true));
 
 DROP POLICY IF EXISTS "Cashier manage sessions" ON public.cash_sessions;
 CREATE POLICY "Cashier manage sessions" ON public.cash_sessions FOR ALL TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero', 'cashier')));
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero', 'cashier') AND active = true))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero', 'cashier') AND active = true));
 
 DROP POLICY IF EXISTS "Cashier manage expenses" ON public.expenses;
 CREATE POLICY "Cashier manage expenses" ON public.expenses FOR ALL TO authenticated
-    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero', 'cashier')));
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero', 'cashier') AND active = true))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero', 'cashier') AND active = true));
+
+DROP POLICY IF EXISTS "Manage fiados" ON public.fiados;
+CREATE POLICY "Manage fiados" ON public.fiados FOR ALL TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero') AND active = true))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero') AND active = true));
+
+DROP POLICY IF EXISTS "Manage fiado_transactions" ON public.fiado_transactions;
+CREATE POLICY "Manage fiado_transactions" ON public.fiado_transactions FOR ALL TO authenticated
+    USING (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero') AND active = true))
+    WITH CHECK (EXISTS (SELECT 1 FROM public.profiles WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin', 'cajero') AND active = true));
 
 

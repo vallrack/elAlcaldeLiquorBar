@@ -94,6 +94,8 @@ def print_receipt():
         p.text(f"Subtotal:  {fmt_money(data.get('subtotal', 0))}\n")
         if float(data.get("discount", 0) or 0) > 0:
             p.text(f"Descuento: -{fmt_money(data.get('discount', 0))}\n")
+        if float(data.get("tip", 0) or 0) > 0:
+            p.text(f"Propina vol.: +{fmt_money(data.get('tip', 0))}\n")
 
         p.set(align="right", bold=True, width=1, height=2)
         p.text(f"TOTAL: {fmt_money(data.get('total', 0))}\n")
