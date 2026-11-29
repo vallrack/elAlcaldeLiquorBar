@@ -30,6 +30,13 @@ ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS change_given NUMERIC(12, 2);
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS created_by UUID DEFAULT auth.uid();
+DO $$ BEGIN
+  ALTER TABLE public.sales ALTER COLUMN created_by DROP NOT NULL;
+  ALTER TABLE public.sales ALTER COLUMN waiter_id DROP NOT NULL;
+  ALTER TABLE public.sales ALTER COLUMN cashier_id DROP NOT NULL;
+  ALTER TABLE public.sales ALTER COLUMN cash_session_id DROP NOT NULL;
+EXCEPTION WHEN others THEN null; END $$;
 
 -- Tabla sale_items
 CREATE TABLE IF NOT EXISTS public.sale_items (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
@@ -296,8 +303,22 @@ BEGIN
         RETURN jsonb_build_object('sale_id', v_existing_id, 'idempotent', true);
     END IF;
 
-    INSERT INTO public.sales (idempotency_key, table_or_reference, waiter_id, status, tip_amount)
-    VALUES (p_idempotency_key, COALESCE(p_table_or_reference, 'Mostrador'), auth.uid(), 'pendiente', v_tip)
+    INSERT INTO public.sales (
+        idempotency_key,
+        table_or_reference,
+        waiter_id,
+        created_by,
+        status,
+        tip_amount
+    )
+    VALUES (
+        p_idempotency_key,
+        COALESCE(p_table_or_reference, 'Mostrador'),
+        COALESCE(auth.uid(), (SELECT id FROM public.profiles WHERE role::text IN ('mesero', 'super_admin', 'admin', 'cajero') LIMIT 1)),
+        COALESCE(auth.uid(), (SELECT id FROM public.profiles WHERE role::text IN ('mesero', 'super_admin', 'admin', 'cajero') LIMIT 1)),
+        'pendiente',
+        v_tip
+    )
     RETURNING id INTO v_sale_id;
 
     FOR v_item IN SELECT * FROM jsonb_to_recordset(p_items) AS (product_id UUID, quantity NUMERIC, unit_price NUMERIC) LOOP

@@ -3,9 +3,46 @@
 -- 100% Idempotente. Ejecutar en Supabase Dashboard → SQL Editor → Run
 -- ==============================================================================
 
--- ── 1. Columnas de fotos y propinas ──────────────────────────────────────────
+-- ── 1. Columnas de fotos, propinas y corrección de constraints en sales ──────
 ALTER TABLE public.products ADD COLUMN IF NOT EXISTS image_url TEXT;
 ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS tip_amount NUMERIC(12, 2) DEFAULT 0.00;
+
+-- Quitar cualquier restricción NOT NULL que bloquee la creación de comandas
+DO $$ BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'sales' AND column_name = 'created_by'
+  ) THEN
+    ALTER TABLE public.sales ALTER COLUMN created_by DROP NOT NULL;
+    ALTER TABLE public.sales ALTER COLUMN created_by SET DEFAULT auth.uid();
+  ELSE
+    ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS created_by UUID DEFAULT auth.uid();
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'sales' AND column_name = 'waiter_id'
+  ) THEN
+    ALTER TABLE public.sales ALTER COLUMN waiter_id DROP NOT NULL;
+    ALTER TABLE public.sales ALTER COLUMN waiter_id SET DEFAULT auth.uid();
+  ELSE
+    ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS waiter_id UUID DEFAULT auth.uid();
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'sales' AND column_name = 'cashier_id'
+  ) THEN
+    ALTER TABLE public.sales ALTER COLUMN cashier_id DROP NOT NULL;
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'sales' AND column_name = 'cash_session_id'
+  ) THEN
+    ALTER TABLE public.sales ALTER COLUMN cash_session_id DROP NOT NULL;
+  END IF;
+END $$;
 
 -- ── 2. Tabla de Mesas / Zonas ────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.tables (
@@ -89,8 +126,22 @@ BEGIN
         RETURN jsonb_build_object('sale_id', v_existing_id, 'idempotent', true);
     END IF;
 
-    INSERT INTO public.sales (idempotency_key, table_or_reference, waiter_id, status, tip_amount)
-    VALUES (p_idempotency_key, COALESCE(p_table_or_reference, 'Mostrador'), auth.uid(), 'pendiente', v_tip)
+    INSERT INTO public.sales (
+        idempotency_key,
+        table_or_reference,
+        waiter_id,
+        created_by,
+        status,
+        tip_amount
+    )
+    VALUES (
+        p_idempotency_key,
+        COALESCE(p_table_or_reference, 'Mostrador'),
+        COALESCE(auth.uid(), (SELECT id FROM public.profiles WHERE role::text IN ('mesero', 'super_admin', 'admin', 'cajero') LIMIT 1)),
+        COALESCE(auth.uid(), (SELECT id FROM public.profiles WHERE role::text IN ('mesero', 'super_admin', 'admin', 'cajero') LIMIT 1)),
+        'pendiente',
+        v_tip
+    )
     RETURNING id INTO v_sale_id;
 
     FOR v_item IN SELECT * FROM jsonb_to_recordset(p_items) AS (product_id UUID, quantity NUMERIC, unit_price NUMERIC) LOOP
