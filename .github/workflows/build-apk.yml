@@ -50,8 +50,10 @@ jobs:
 
       - name: Renombrar APK
         run: |
-          find android/app/build/outputs/apk -name "*.apk" -exec cp {} AlcaldeLiquorBar.apk \;
-          ls -la AlcaldeLiquorBar.apk
+          APK_FILE=$(find . -name "*.apk" | head -n 1)
+          echo "APK encontrado en: $APK_FILE"
+          cp "$APK_FILE" AlcaldeLiquorBar.apk
+          ls -lh AlcaldeLiquorBar.apk
 
       - name: Subir APK como Artefacto en Actions
         uses: actions/upload-artifact@v4
