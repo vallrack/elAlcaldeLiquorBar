@@ -29,10 +29,10 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Aceptar licencias de Android SDK
+      - name: Aceptar licencias e instalar Android SDK 36
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" "build-tools;34.0.0" || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" || true
 
       - name: Instalar Dependencias de Node
         run: |
