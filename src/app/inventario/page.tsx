@@ -228,9 +228,11 @@ export default function InventarioPage() {
           cost_price: Number(editProduct.cost_price ?? 0),
           sale_price: Number(editProduct.sale_price ?? 0),
           stock: Number(editProduct.stock ?? 0),
+          stock_current: Number(editProduct.stock ?? 0),
           min_stock_alert: Number(editProduct.min_stock_alert ?? 5),
           is_combo: Boolean(editProduct.is_combo),
           active: editProduct.active ?? true,
+          is_active: editProduct.active ?? true,
           image_url: editProduct.image_url?.trim() || null,
           category_id: editProduct.category_id || null,
           updated_at: new Date().toISOString(),
@@ -244,9 +246,11 @@ export default function InventarioPage() {
           cost_price: Number(editProduct.cost_price ?? 0),
           sale_price: Number(editProduct.sale_price ?? 0),
           stock: Number(editProduct.stock ?? 0),
+          stock_current: Number(editProduct.stock ?? 0),
           min_stock_alert: Number(editProduct.min_stock_alert ?? 5),
           is_combo: Boolean(editProduct.is_combo),
           active: editProduct.active ?? true,
+          is_active: editProduct.active ?? true,
           image_url: editProduct.image_url?.trim() || null,
           category_id: editProduct.category_id || null,
         }).select('id').single();
@@ -276,7 +280,11 @@ export default function InventarioPage() {
       setEditProduct(null);
       await fetchProducts();
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Error guardando producto');
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const e = err as any;
+      const msg = e?.message || e?.error_description || (err instanceof Error ? err.message : 'Error guardando producto');
+      const details = e?.details ? ` (${e.details})` : e?.hint ? ` (${e.hint})` : '';
+      setErrorMsg(`${msg}${details}`);
     } finally {
       setBusy(false);
     }
