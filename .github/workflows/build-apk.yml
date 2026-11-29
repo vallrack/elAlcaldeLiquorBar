@@ -48,10 +48,18 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../gradle_build.log || { echo "=== GRADLE FAILURE ==="; tail -n 80 ../gradle_build.log; exit 1; }
 
-      - name: Renombrar APK
+      - name: Localizar y copiar APK
         run: |
-          APK_FILE=$(find . -name "*.apk" | head -n 1)
-          echo "APK encontrado en: $APK_FILE"
+          echo "=== Buscando APKs en outputs ==="
+          find android/app/build/outputs -name "*.apk" 2>/dev/null || echo "No encontrado en outputs"
+          echo "=== Buscando APKs en todo el workspace (excl cache) ==="
+          find . -name "*.apk" -not -path "*/.gradle/*" -not -path "*/intermediates/*" -not -path "*/incremental/*" 2>/dev/null
+          echo "=== Copiando APK ==="
+          APK_FILE=$(find android/app/build/outputs -name "*.apk" 2>/dev/null | head -n 1)
+          if [ -z "$APK_FILE" ]; then
+            APK_FILE=$(find . -name "*.apk" -not -path "*/.gradle/*" -not -path "*/intermediates/*" -not -path "*/incremental/*" 2>/dev/null | head -n 1)
+          fi
+          echo "Usando APK: $APK_FILE"
           cp "$APK_FILE" AlcaldeLiquorBar.apk
           ls -lh AlcaldeLiquorBar.apk
 
