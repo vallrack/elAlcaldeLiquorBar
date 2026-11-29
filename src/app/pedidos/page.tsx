@@ -9,7 +9,7 @@
  * - Botón "Mesas Activas" para ver el consumo acumulado pendiente de cada mesa.
  */
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { SidebarLayout } from '@/components/SidebarLayout';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
@@ -37,6 +37,8 @@ import {
   ShoppingBag,
   X,
   ChevronDown,
+  ChevronUp,
+  ChevronRight,
   Clock,
   Receipt,
   Camera,
@@ -63,12 +65,31 @@ interface Category {
   name: string;
 }
 
-interface PendingTableOrder {
+export interface PendingOrderItem {
+  id: string;
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+  products?: { name: string } | null;
+}
+
+export interface PendingTableOrder {
   id: string;
   invoice_number: number;
   table_or_reference: string;
   subtotal: number;
+  tip_amount?: number;
+  total?: number;
   created_at: string;
+  sale_items?: PendingOrderItem[];
+}
+
+export interface TableOrdersGroup {
+  tableName: string;
+  cleanTableName: string;
+  orders: PendingTableOrder[];
+  totalAmount: number;
+  totalOrders: number;
 }
 
 export interface MesaItem {
@@ -96,6 +117,7 @@ export default function PedidosPage() {
   const [toast, setToast] = useState('');
   const [showCart, setShowCart] = useState(false);
   const [showActiveTables, setShowActiveTables] = useState(false);
+  const [expandedTableKey, setExpandedTableKey] = useState<string | null>(null);
   const [tipAmount, setTipAmount] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedInfo, setScannedInfo] = useState<{
@@ -145,12 +167,43 @@ export default function PedidosPage() {
   }, []);
 
   const fetchPending = useCallback(async () => {
-    const { data } = await supabase
-      .from('sales')
-      .select('id, invoice_number, table_or_reference, subtotal, created_at')
-      .eq('status', 'pendiente')
-      .order('created_at', { ascending: false });
-    if (data) setPendingOrders(data);
+    try {
+      const { data, error } = await supabase
+        .from('sales')
+        .select(`
+          id,
+          invoice_number,
+          table_or_reference,
+          subtotal,
+          tip_amount,
+          total,
+          created_at,
+          sale_items (
+            id,
+            quantity,
+            unit_price,
+            subtotal,
+            products (
+              name
+            )
+          )
+        `)
+        .eq('status', 'pendiente')
+        .order('created_at', { ascending: false });
+
+      if (!error && data) {
+        setPendingOrders(data as unknown as PendingTableOrder[]);
+      } else {
+        const { data: simple } = await supabase
+          .from('sales')
+          .select('id, invoice_number, table_or_reference, subtotal, created_at')
+          .eq('status', 'pendiente')
+          .order('created_at', { ascending: false });
+        if (simple) setPendingOrders(simple as unknown as PendingTableOrder[]);
+      }
+    } catch {
+      // ignore
+    }
   }, []);
 
   useEffect(() => {
@@ -190,6 +243,7 @@ export default function PedidosPage() {
       .channel('pedidos-realtime')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => fetchProducts())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, () => fetchPending())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'sale_items' }, () => fetchPending())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tables' }, () => fetchMesas())
       .subscribe();
 
@@ -332,7 +386,14 @@ export default function PedidosPage() {
         p_sale_id: ord.id,
         p_reason: 'Anulada desde Pedidos por ' + (profile?.full_name || 'mesero'),
       });
-      if (error) throw error;
+      if (error) {
+        // Fallback directo a UPDATE si la RPC no existe aún
+        const { error: updErr } = await supabase
+          .from('sales')
+          .update({ status: 'anulada' })
+          .eq('id', ord.id);
+        if (updErr) throw error;
+      }
       showToast(`✓ Comanda #${ord.invoice_number} anulada.`);
       await fetchPending();
     } catch (err: unknown) {
@@ -351,13 +412,58 @@ export default function PedidosPage() {
         p_sale_id: ord.id,
         p_reason: 'Eliminada permanentemente por ' + (profile?.full_name || 'administrador'),
       });
-      if (error) throw error;
+      if (error) {
+        // Fallback directo a DELETE si la RPC no existe aún
+        await supabase.from('sale_items').delete().eq('sale_id', ord.id);
+        const { error: delErr } = await supabase.from('sales').delete().eq('id', ord.id);
+        if (delErr) throw error;
+      }
       showToast(`✓ Comanda #${ord.invoice_number} eliminada permanentemente.`);
       await fetchPending();
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'No se pudo eliminar el pedido');
     }
   }
+
+  function getBaseTableName(tableRef: string): string {
+    if (!tableRef) return 'General';
+    const parts = tableRef.split('—');
+    return parts[0].trim();
+  }
+
+  const tableGroups = useMemo(() => {
+    const map = new Map<string, PendingTableOrder[]>();
+    for (const ord of pendingOrders) {
+      const key = getBaseTableName(ord.table_or_reference);
+      if (!map.has(key)) map.set(key, []);
+      map.get(key)!.push(ord);
+    }
+    const groups: TableOrdersGroup[] = [];
+    for (const [key, ords] of map.entries()) {
+      const totalAmount = ords.reduce((sum, o) => sum + (o.total ?? o.subtotal), 0);
+      groups.push({
+        tableName: key,
+        cleanTableName: key,
+        orders: ords,
+        totalAmount,
+        totalOrders: ords.length,
+      });
+    }
+    return groups.sort((a, b) => b.totalAmount - a.totalAmount);
+  }, [pendingOrders]);
+
+  const currentMesaOrders = useMemo(() => {
+    if (!mesa) return [];
+    return pendingOrders.filter(
+      (o) =>
+        o.table_or_reference === mesa.label ||
+        o.table_or_reference.startsWith(`${mesa.label} —`)
+    );
+  }, [pendingOrders, mesa]);
+
+  const currentMesaTotal = useMemo(() => {
+    return currentMesaOrders.reduce((sum, o) => sum + (o.total ?? o.subtotal), 0);
+  }, [currentMesaOrders]);
 
   // Contar comandas activas por mesa
   function countOrdersForMesa(mesaLabel: string): number {
@@ -404,7 +510,7 @@ export default function PedidosPage() {
               className="text-[11px] px-2.5 py-1 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-300 font-bold flex items-center gap-1.5 hover:bg-amber-500/20"
             >
               <Clock className="w-3 h-3" />
-              Mesas activas ({pendingOrders.length})
+              Mesas activas ({tableGroups.length} mesas · {pendingOrders.length} ped.)
             </button>
           </div>
 
@@ -466,7 +572,31 @@ export default function PedidosPage() {
           )}
         </div>
 
-        {/* Contenido principal */}
+        {/* Banner informativo de pedidos de la mesa actualmente seleccionada */}
+        {mesa && currentMesaOrders.length > 0 && (
+          <div className="shrink-0 bg-amber-500/10 border-b border-amber-500/30 px-3 py-1.5 flex items-center justify-between text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+              <span className="font-bold text-amber-200 truncate">
+                {mesa.label}: {currentMesaOrders.length} {currentMesaOrders.length === 1 ? 'comanda activa' : 'comandas activas'}
+              </span>
+              <span className="bg-amber-500/20 text-amber-300 font-mono font-bold px-2 py-0.5 rounded-md text-[11px] border border-amber-500/30 shrink-0">
+                Consumo: ${currentMesaTotal.toLocaleString('es-CO')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setExpandedTableKey(mesa.label);
+                setShowActiveTables(true);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] transition-all shrink-0 ml-2 shadow-sm flex items-center gap-1"
+            >
+              <span>Ver pedidos</span>
+              <ChevronRight className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        )}
         <div className="flex-1 flex overflow-hidden">
 
           {/* Catálogo */}
@@ -624,71 +754,187 @@ export default function PedidosPage() {
           </div>
         )}
 
-        {/* Modal Mesas Activas */}
+        {/* Modal Mesas Activas / Comandas agrupadas por Mesa */}
         {showActiveTables && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-slate-900 border border-slate-700 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden max-h-[85vh] flex flex-col">
-              <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center">
-                <h3 className="font-bold text-sm text-amber-400 flex items-center gap-2">
-                  <Receipt className="w-4 h-4" />
-                  Comandas Pendientes en Caja ({pendingOrders.length})
-                </h3>
-                <button onClick={() => setShowActiveTables(false)} className="text-slate-400 hover:text-slate-100">
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+              <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex justify-between items-center shrink-0">
+                <div className="flex items-center gap-2">
+                  <Receipt className="w-5 h-5 text-amber-400" />
+                  <div>
+                    <h3 className="font-bold text-sm text-slate-100">
+                      Mesas Activas ({tableGroups.length})
+                    </h3>
+                    <p className="text-[10px] text-slate-400">
+                      {pendingOrders.length} comanda(s) pendientes de cobro en caja
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowActiveTables(false)}
+                  className="text-slate-400 hover:text-slate-100 p-1 rounded-lg"
+                >
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              <div className="flex-1 overflow-y-auto p-4 space-y-2">
-                {pendingOrders.length === 0 ? (
-                  <p className="text-center text-slate-500 text-xs py-8">
-                    No hay comandas pendientes de cobro.
-                  </p>
+
+              <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3">
+                {tableGroups.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-12 text-slate-500 text-xs gap-2">
+                    <CheckCircle className="w-8 h-8 text-emerald-500/50" />
+                    <p>No hay comandas pendientes. Todas las mesas están al día.</p>
+                  </div>
                 ) : (
-                  pendingOrders.map((ord) => (
-                    <div
-                      key={ord.id}
-                      className="flex items-center justify-between bg-slate-950 border border-slate-800 rounded-xl px-4 py-3"
-                    >
-                      <div>
-                        <p className="font-bold text-xs text-slate-100">
-                          {ord.table_or_reference}
-                        </p>
-                        <p className="text-[10px] text-slate-500">
-                          Comanda #{ord.invoice_number} ·{' '}
-                          {new Date(ord.created_at).toLocaleTimeString('es-CO', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-black font-mono text-sm text-amber-400">
-                          ${ord.subtotal.toLocaleString('es-CO')}
-                        </span>
-                        {/* Anular comanda (mesero, cajero, admin, super_admin) */}
-                        <button
-                          type="button"
-                          onClick={() => handleCancelOrder(ord)}
-                          className="px-2 py-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 text-rose-400 border border-rose-500/30 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-all"
-                          title="Anular comanda"
-                        >
-                          <Ban className="w-3.5 h-3.5" />
-                          <span>Anular</span>
-                        </button>
-                        {/* Eliminar comanda (SOLO super_admin y admin) */}
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteOrder(ord)}
-                            className="px-2 py-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-all"
-                            title="Eliminar pedido permanentemente (Solo Admin)"
+                  tableGroups.map((group) => {
+                    const isExpanded = expandedTableKey === group.cleanTableName || tableGroups.length === 1;
+                    const matchingMesaObj = mesas.find(
+                      (m) => m.label.toLowerCase() === group.cleanTableName.toLowerCase()
+                    );
+                    const icon = matchingMesaObj?.icon || '🪑';
+
+                    return (
+                      <div
+                        key={group.cleanTableName}
+                        className="bg-slate-950 border border-slate-800 rounded-xl overflow-hidden transition-all shadow-md"
+                      >
+                        {/* Cabecera de la mesa */}
+                        <div className="p-3.5 flex items-center justify-between gap-2 bg-slate-900/60 border-b border-slate-800/80">
+                          <div
+                            className="flex items-center gap-2.5 cursor-pointer flex-1 min-w-0"
+                            onClick={() => setExpandedTableKey(isExpanded ? null : group.cleanTableName)}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Eliminar</span>
-                          </button>
+                            <span className="text-xl shrink-0">{icon}</span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <h4 className="font-extrabold text-sm text-slate-100 truncate">
+                                  {group.cleanTableName}
+                                </h4>
+                                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold text-[10px] border border-amber-500/30 shrink-0">
+                                  {group.totalOrders} {group.totalOrders === 1 ? 'comanda' : 'comandas'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] font-mono text-amber-400 font-black">
+                                Total mesa: ${group.totalAmount.toLocaleString('es-CO')}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const targetMesa = mesas.find(
+                                  (m) => m.label.toLowerCase() === group.cleanTableName.toLowerCase()
+                                );
+                                if (targetMesa) {
+                                  setMesa(targetMesa);
+                                } else {
+                                  setCustomerName(group.cleanTableName);
+                                }
+                                setShowActiveTables(false);
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition-all shadow flex items-center gap-1"
+                              title="Agregar más pedidos a esta mesa"
+                            >
+                              <Plus className="w-3.5 h-3.5 stroke-[3]" />
+                              <span>Pedir</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedTableKey(isExpanded ? null : group.cleanTableName)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-200"
+                            >
+                              {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Comandas y productos de la mesa */}
+                        {isExpanded && (
+                          <div className="p-3 space-y-2.5 bg-slate-950/80">
+                            {group.orders.map((ord) => (
+                              <div
+                                key={ord.id}
+                                className="bg-slate-900 border border-slate-800/90 rounded-lg p-2.5 space-y-2 text-xs"
+                              >
+                                {/* Cabecera de la comanda */}
+                                <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
+                                  <div>
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-bold text-slate-200">
+                                        Comanda #{ord.invoice_number}
+                                      </span>
+                                      {ord.table_or_reference.includes('—') && (
+                                        <span className="text-[10px] text-slate-400">
+                                          ({ord.table_or_reference.split('—')[1]?.trim()})
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="text-[10px] text-slate-500">
+                                      {new Date(ord.created_at).toLocaleTimeString('es-CO', {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })}
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-mono font-black text-amber-300 text-xs">
+                                      ${(ord.total ?? ord.subtotal).toLocaleString('es-CO')}
+                                    </span>
+                                    {/* Botón Anular */}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCancelOrder(ord)}
+                                      className="p-1 rounded-md bg-rose-950/40 hover:bg-rose-900/60 text-rose-400 border border-rose-500/30"
+                                      title="Anular comanda"
+                                    >
+                                      <Ban className="w-3.5 h-3.5" />
+                                    </button>
+                                    {/* Botón Eliminar (Solo Admin) */}
+                                    {isAdmin && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteOrder(ord)}
+                                        className="p-1 rounded-md bg-red-950/70 hover:bg-red-900 text-red-300 border border-red-500/40"
+                                        title="Eliminar pedido permanentemente (Solo Admin)"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* Ítems y productos de la comanda */}
+                                {ord.sale_items && ord.sale_items.length > 0 ? (
+                                  <div className="space-y-1 pt-0.5">
+                                    {ord.sale_items.map((item, idx) => (
+                                      <div
+                                        key={item.id || idx}
+                                        className="flex items-center justify-between text-[11px] text-slate-300"
+                                      >
+                                        <span className="truncate pr-2">
+                                          <strong className="text-amber-400 font-bold">{item.quantity}×</strong>{' '}
+                                          {item.products?.name || 'Producto'}
+                                        </span>
+                                        <span className="font-mono text-slate-400 shrink-0">
+                                          ${item.subtotal.toLocaleString('es-CO')}
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                ) : (
+                                  <p className="text-[10px] text-slate-500 italic">
+                                    Productos en preparación
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
                         )}
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

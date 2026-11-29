@@ -777,7 +777,11 @@ export default function POSPage() {
         p_sale_id: order.id,
         p_reason: 'Eliminada desde Caja POS por ' + (profile?.full_name || 'admin'),
       });
-      if (error) throw error;
+      if (error) {
+        await supabase.from('sale_items').delete().eq('sale_id', order.id);
+        const { error: delErr } = await supabase.from('sales').delete().eq('id', order.id);
+        if (delErr) throw error;
+      }
       setNewOrderIds((prev) => {
         const next = new Set(prev);
         next.delete(order.id);

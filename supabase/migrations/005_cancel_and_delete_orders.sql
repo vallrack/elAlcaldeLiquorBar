@@ -143,4 +143,40 @@ BEGIN
 END;
 $$;
 
+-- ── 3. Políticas RLS para actualización y eliminación en sales y sale_items ──
+ALTER TABLE public.sales ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sale_items ENABLE ROW LEVEL SECURITY;
+
+-- Permitir actualizar ventas (ej. anular comanda) a cualquier usuario autenticado
+DROP POLICY IF EXISTS "Operatives update sales" ON public.sales;
+CREATE POLICY "Operatives update sales" ON public.sales
+  FOR UPDATE TO authenticated
+  USING (true)
+  WITH CHECK (true);
+
+-- Permitir eliminar ventas físicamente SOLO a super_admin y admin
+DROP POLICY IF EXISTS "Admin delete sales" ON public.sales;
+CREATE POLICY "Admin delete sales" ON public.sales
+  FOR DELETE TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.profiles
+      WHERE id = auth.uid()
+        AND role::text IN ('super_admin', 'admin')
+        AND active = true
+    )
+  );
+
+-- Políticas en sale_items
+DROP POLICY IF EXISTS "Operatives update sale_items" ON public.sale_items;
+CREATE POLICY "Operatives update sale_items" ON public.sale_items
+  FOR UPDATE TO authenticated
+  USING (true)
+  WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Operatives delete sale_items" ON public.sale_items;
+CREATE POLICY "Operatives delete sale_items" ON public.sale_items
+  FOR DELETE TO authenticated
+  USING (true);
+
 NOTIFY pgrst, 'reload schema';

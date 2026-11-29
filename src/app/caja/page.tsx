@@ -374,6 +374,7 @@ export default function CajaPage() {
     setFormError(null);
     const { error: err } = await supabase.from('cash_sessions').insert({
       cashier_id: profile.id,
+      user_id: profile.id,
       initial_cash: Number(initialCash),
       expected_cash: Number(initialCash),
       status: 'abierta',
@@ -428,6 +429,7 @@ export default function CajaPage() {
     const { error: err } = await supabase.from('expenses').insert({
       session_id: session.id,
       cashier_id: profile.id,
+      user_id: profile.id,
       category: expForm.category,
       description: expForm.description,
       amount,
