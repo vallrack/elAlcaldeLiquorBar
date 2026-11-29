@@ -46,7 +46,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../gradle_build.log || { echo "=== GRADLE FAILURE ==="; tail -n 80 ../gradle_build.log; exit 1; }
 
       - name: Renombrar APK
         run: |
