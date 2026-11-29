@@ -42,7 +42,7 @@ jobs:
 
       - name: Sincronizar Assets de Capacitor
         run: |
-          npx cap copy android || true
+          npx cap sync android || npx cap copy android || true
 
       - name: Compilar APK Debug con Gradle
         run: |
