@@ -32,7 +32,7 @@ jobs:
       - name: Aceptar licencias e instalar Android SDK 36
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
 
       - name: Instalar Dependencias de Node
         run: |
@@ -46,20 +46,22 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../gradle_build.log || { echo "=== GRADLE FAILURE ==="; tail -n 80 ../gradle_build.log; exit 1; }
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Localizar y copiar APK
         run: |
-          echo "=== Buscando APKs en outputs ==="
-          find android/app/build/outputs -name "*.apk" 2>/dev/null || echo "No encontrado en outputs"
-          echo "=== Buscando APKs en todo el workspace (excl cache) ==="
-          find . -name "*.apk" -not -path "*/.gradle/*" -not -path "*/intermediates/*" -not -path "*/incremental/*" 2>/dev/null
-          echo "=== Copiando APK ==="
-          APK_FILE=$(find android/app/build/outputs -name "*.apk" 2>/dev/null | head -n 1)
+          echo "=== Listando outputs de build ==="
+          ls -laR android/app/build/outputs/ || true
+          APK_FILE=$(find android/app/build/outputs -name "*.apk" | head -n 1)
           if [ -z "$APK_FILE" ]; then
-            APK_FILE=$(find . -name "*.apk" -not -path "*/.gradle/*" -not -path "*/intermediates/*" -not -path "*/incremental/*" 2>/dev/null | head -n 1)
+            echo "Buscando en todo el repo..."
+            APK_FILE=$(find . -name "*.apk" -not -path "*/.gradle/*" -not -path "*/intermediates/*" | head -n 1)
           fi
-          echo "Usando APK: $APK_FILE"
+          if [ -z "$APK_FILE" ]; then
+            echo "❌ ERROR: No se encontró ningún archivo .apk"
+            exit 1
+          fi
+          echo "✅ APK encontrado en: $APK_FILE"
           cp "$APK_FILE" AlcaldeLiquorBar.apk
           ls -lh AlcaldeLiquorBar.apk
 

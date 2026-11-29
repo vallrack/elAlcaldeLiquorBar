@@ -656,3 +656,190 @@ export async function printFullCashSessionClose(
     total_sales: totalSales,
   });
 }
+
+// ─── TICKET TÉRMICO DE TURNO / VENTAS DE MESERO (TOMA PEDIDOS) ───────────────
+
+export interface WaiterShiftReportData {
+  waiter_name: string;
+  date: string;
+  completed_count: number;
+  total_completed: number;
+  pending_count: number;
+  total_pending: number;
+  total_tips: number;
+  base_salary: number;
+  commission_percent: number;
+  commission_earned: number;
+  estimated_earnings: number;
+  orders: {
+    invoice_number: number | string;
+    table_or_reference: string;
+    total: number;
+    tip_amount?: number;
+    status: string;
+    time: string;
+  }[];
+}
+
+export function generateWaiterShiftThermalHtml(data: WaiterShiftReportData): string {
+  const ordersHtml = data.orders.length > 0
+    ? data.orders
+        .map(
+          (o) => `
+        <div class="row" style="font-size: 10px;">
+          <span>#${o.invoice_number} ${o.table_or_reference} (${o.status})</span>
+          <span class="text-bold">${fmt(o.total)}</span>
+        </div>`
+        )
+        .join('')
+    : '<div class="text-center" style="font-size: 10px; color: #555;">Sin comandas registradas</div>';
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Resumen Turno - ${data.waiter_name}</title>
+  <style>
+    @page { size: 80mm auto; margin: 0mm !important; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 74mm;
+      max-width: 76mm;
+      margin: 0 auto;
+      padding: 4mm 2mm 10mm 2mm;
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 11px;
+      line-height: 1.25;
+      color: #000;
+      background: #fff;
+    }
+    .text-center { text-align: center; }
+    .text-right { text-align: right; }
+    .text-bold { font-weight: bold; }
+    .divider { border-top: 1px dashed #000; margin: 6px 0; }
+    .divider-double { border-top: 2px dashed #000; margin: 8px 0; }
+    .header-title { font-size: 14px; font-weight: bold; text-transform: uppercase; }
+    .section-title { font-size: 11px; font-weight: bold; text-transform: uppercase; margin: 4px 0 2px 0; }
+    .row { display: flex; justify-content: space-between; margin: 2px 0; }
+    .total-row { font-size: 13px; font-weight: bold; margin: 4px 0; }
+    .print-actions { margin-top: 15px; text-align: center; }
+    .btn-print {
+      background: #000; color: #fff; border: none; padding: 8px 16px;
+      font-size: 12px; font-weight: bold; border-radius: 4px; cursor: pointer;
+    }
+    @media print {
+      .print-actions { display: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="text-center">
+    <div class="header-title">ALCALDE LIQUOR BAR</div>
+    <div style="font-size: 10px; margin-top: 2px;">REPORTE DE TURNO — TOMA PEDIDOS</div>
+  </div>
+
+  <div class="divider"></div>
+
+  <div class="row">
+    <span class="text-bold">MESERO:</span>
+    <span>${data.waiter_name}</span>
+  </div>
+  <div class="row">
+    <span class="text-bold">FECHA:</span>
+    <span>${data.date}</span>
+  </div>
+
+  <div class="divider"></div>
+  <div class="section-title text-center">RESUMEN DE VENTAS</div>
+
+  <div class="row">
+    <span>Comandas Cobradas (${data.completed_count}):</span>
+    <span class="text-bold">${fmt(data.total_completed)}</span>
+  </div>
+  <div class="row">
+    <span>Por Cobrar en Mesa (${data.pending_count}):</span>
+    <span>${fmt(data.total_pending)}</span>
+  </div>
+  <div class="row">
+    <span>Propinas Generadas:</span>
+    <span class="text-bold">${fmt(data.total_tips)}</span>
+  </div>
+
+  <div class="divider"></div>
+  <div class="section-title text-center">CÁLCULO DE SUELDO / TURNO</div>
+
+  <div class="row">
+    <span>Pago Base Turno:</span>
+    <span>${fmt(data.base_salary)}</span>
+  </div>
+  <div class="row">
+    <span>Comisión (${data.commission_percent}%):</span>
+    <span>+${fmt(data.commission_earned)}</span>
+  </div>
+  <div class="row">
+    <span>Propinas:</span>
+    <span>+${fmt(data.total_tips)}</span>
+  </div>
+
+  <div class="divider-double"></div>
+  <div class="row total-row">
+    <span>TOTAL ESTIMADO:</span>
+    <span>${fmt(data.estimated_earnings)}</span>
+  </div>
+  <div class="divider-double"></div>
+
+  <div class="section-title">DETALLE DE COMANDAS (${data.orders.length})</div>
+  ${ordersHtml}
+
+  <div class="divider" style="margin-top: 10px;"></div>
+  <div class="text-center" style="font-size: 9.5px; margin-top: 8px; color: #444;">
+    Comprobante de entrega de turno.<br>
+    AlcaldeLiquorBar POS Cloud
+  </div>
+
+  <div class="print-actions">
+    <button class="btn-print" onclick="window.print()">🖨️ Imprimir Ticket</button>
+  </div>
+
+  <script>
+    window.addEventListener('load', function() {
+      setTimeout(function() {
+        window.print();
+      }, 350);
+    });
+  </script>
+</body>
+</html>`;
+}
+
+export function openWaiterShiftInDedicatedWindow(data: WaiterShiftReportData): void {
+  if (typeof window === 'undefined') return;
+
+  const width = 420;
+  const height = 700;
+  const left = Math.max(0, Math.round((window.screen.width - width) / 2));
+  const top = Math.max(0, Math.round((window.screen.height - height) / 2));
+
+  const html = generateWaiterShiftThermalHtml(data);
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+
+  const printWindow = window.open(
+    blobUrl,
+    '_blank',
+    `width=${width},height=${height},top=${top},left=${left},scrollbars=yes,resizable=yes`
+  );
+
+  if (printWindow) {
+    printWindow.addEventListener('load', () => {
+      URL.revokeObjectURL(blobUrl);
+    });
+  } else {
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
+  }
+}

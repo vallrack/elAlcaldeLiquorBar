@@ -248,6 +248,8 @@ export default function ReportesPage() {
   const [loadingCierres, setLoadingCierres] = useState(false);
   const [printingCierreId, setPrintingCierreId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [cashierFilter, setCashierFilter] = useState<string>('all');
+  const [cashiersList, setCashiersList] = useState<{ id: string; full_name: string }[]>([]);
 
   // Loading states
   const [loadingSummary, setLoadingSummary] = useState(true);
@@ -280,7 +282,18 @@ export default function ReportesPage() {
         return;
       }
       setProfile(data);
+      if (data.role === 'cajero') {
+        setActiveTab('cierres');
+      }
       setAuthLoading(false);
+
+      if (['super_admin', 'admin'].includes(data.role)) {
+        const { data: profs } = await supabase
+          .from('profiles')
+          .select('id, full_name')
+          .order('full_name');
+        if (profs) setCashiersList(profs);
+      }
     })();
   }, [router]);
 
@@ -300,7 +313,7 @@ export default function ReportesPage() {
 
       const { data: rawSales, error: salesErr } = await supabase
         .from('sales')
-        .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, completed_at, paid_at, created_at')
+        .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, completed_at, paid_at, created_at, cashier_id')
         .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
         .order('created_at', { ascending: false })
         .limit(1000);
@@ -309,11 +322,18 @@ export default function ReportesPage() {
         setLoadError(`Error consultando ventas: ${salesErr.message}`);
       }
 
-      const allSales = ((rawSales ?? []) as SaleRow[]).filter((row) => {
+      const isPrivileged = profile?.role === 'super_admin' || profile?.role === 'admin';
+
+      const allSales = ((rawSales ?? []) as (SaleRow & { cashier_id?: string })[]).filter((row) => {
         const ts = row.completed_at ?? row.paid_at ?? row.created_at;
         if (!ts) return false;
         const dStr = toBogotaDateStr(new Date(ts));
-        return dStr >= from && dStr <= to;
+        const inDate = dStr >= from && dStr <= to;
+        if (!inDate) return false;
+        if (!isPrivileged && profile?.id && row.cashier_id && row.cashier_id !== profile.id) {
+          return false;
+        }
+        return true;
       });
 
       const completedRows = allSales
@@ -561,26 +581,40 @@ export default function ReportesPage() {
   const loadCashSessions = useCallback(async (from: string, to: string) => {
     setLoadingCierres(true);
     try {
+      const isPrivileged = profile?.role === 'super_admin' || profile?.role === 'admin';
+
       // 1. Turnos actuales (abiertos en vivo)
-      const { data: openData, error: openErr } = await supabase
+      let openQuery = supabase
         .from('cash_sessions')
         .select('*, profiles(full_name)')
         .eq('status', 'abierta')
         .order('opened_at', { ascending: false });
 
+      if (!isPrivileged && profile?.id) {
+        openQuery = openQuery.eq('cashier_id', profile.id);
+      }
+
+      const { data: openData, error: openErr } = await openQuery;
+
       if (openErr) {
-        const { data: openPlain } = await supabase
+        let openPlainQuery = supabase
           .from('cash_sessions')
           .select('*')
           .eq('status', 'abierta')
           .order('opened_at', { ascending: false });
+
+        if (!isPrivileged && profile?.id) {
+          openPlainQuery = openPlainQuery.eq('cashier_id', profile.id);
+        }
+
+        const { data: openPlain } = await openPlainQuery;
         setOpenCashSessions((openPlain ?? []) as CashSessionReport[]);
       } else {
         setOpenCashSessions((openData ?? []) as CashSessionReport[]);
       }
 
       // 2. Historial de cierres de caja en el período
-      const { data: closedData, error: closedErr } = await supabase
+      let closedQuery = supabase
         .from('cash_sessions')
         .select('*, profiles(full_name)')
         .eq('status', 'cerrada')
@@ -588,14 +622,26 @@ export default function ReportesPage() {
         .lte('closed_at', to + 'T23:59:59Z')
         .order('closed_at', { ascending: false });
 
+      if (!isPrivileged && profile?.id) {
+        closedQuery = closedQuery.eq('cashier_id', profile.id);
+      }
+
+      const { data: closedData, error: closedErr } = await closedQuery;
+
       if (closedErr) {
-        const { data: closedPlain } = await supabase
+        let closedPlainQuery = supabase
           .from('cash_sessions')
           .select('*')
           .eq('status', 'cerrada')
           .gte('closed_at', from + 'T00:00:00Z')
           .lte('closed_at', to + 'T23:59:59Z')
           .order('closed_at', { ascending: false });
+
+        if (!isPrivileged && profile?.id) {
+          closedPlainQuery = closedPlainQuery.eq('cashier_id', profile.id);
+        }
+
+        const { data: closedPlain } = await closedPlainQuery;
         setClosedCashSessions((closedPlain ?? []) as CashSessionReport[]);
       } else {
         setClosedCashSessions((closedData ?? []) as CashSessionReport[]);
@@ -605,7 +651,7 @@ export default function ReportesPage() {
     } finally {
       setLoadingCierres(false);
     }
-  }, []);
+  }, [profile?.id, profile?.role]);
 
   async function handlePrintCashSession(sess: CashSessionReport) {
     setPrintingCierreId(sess.id);
