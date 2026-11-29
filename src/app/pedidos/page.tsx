@@ -77,40 +77,25 @@ export interface MesaItem {
   icon: string;
 }
 
-const DEFAULT_MESAS: MesaItem[] = [
-  { id: 'mostrador', label: 'Mostrador', zone: 'Principal', icon: '🏪' },
-  { id: 'mesa-1',    label: 'Mesa 1',    zone: 'Principal', icon: '🪑' },
-  { id: 'mesa-2',    label: 'Mesa 2',    zone: 'Principal', icon: '🪑' },
-  { id: 'mesa-3',    label: 'Mesa 3',    zone: 'Principal', icon: '🪑' },
-  { id: 'mesa-4',    label: 'Mesa 4',    zone: 'Principal', icon: '🪑' },
-  { id: 'mesa-5',    label: 'Mesa 5',    zone: 'Principal', icon: '🪑' },
-  { id: 'mesa-6',    label: 'Mesa 6',    zone: 'Principal', icon: '🪑' },
-  { id: 'barra-1',   label: 'Barra 1',   zone: 'Barra',     icon: '🍺' },
-  { id: 'barra-2',   label: 'Barra 2',   zone: 'Barra',     icon: '🍺' },
-  { id: 'barra-3',   label: 'Barra 3',   zone: 'Barra',     icon: '🍺' },
-  { id: 'vip',       label: 'VIP',       zone: 'VIP',       icon: '⭐' },
-  { id: 'terraza',   label: 'Terraza',   zone: 'Terraza',   icon: '🌿' },
-];
-
 export default function PedidosPage() {
   const router = useRouter();
 
-  const [profile, setProfile]         = useState<{ id: string; full_name: string; role: string } | null>(null);
-  const [products, setProducts]       = useState<Product[]>([]);
-  const [categories, setCategories]   = useState<Category[]>([]);
+  const [profile, setProfile] = useState<{ id: string; full_name: string; role: string } | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [pendingOrders, setPendingOrders] = useState<PendingTableOrder[]>([]);
-  const [cart, setCart]               = useState<CartItem[]>([]);
-  const [mesas, setMesas]             = useState<MesaItem[]>(DEFAULT_MESAS);
-  const [mesa, setMesa]               = useState<MesaItem>(DEFAULT_MESAS[0]); // Mostrador por defecto
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [mesas, setMesas] = useState<MesaItem[]>([]);
+  const [mesa, setMesa] = useState<MesaItem | null>(null);
   const [customerName, setCustomerName] = useState('');
-  const [search, setSearch]           = useState('');
-  const [activeCat, setActiveCat]     = useState<string | null>(null);
-  const [isOnline, setIsOnline]       = useState(true);
-  const [sending, setSending]         = useState(false);
-  const [toast, setToast]             = useState('');
-  const [showCart, setShowCart]       = useState(false);
+  const [search, setSearch] = useState('');
+  const [activeCat, setActiveCat] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState(true);
+  const [sending, setSending] = useState(false);
+  const [toast, setToast] = useState('');
+  const [showCart, setShowCart] = useState(false);
   const [showActiveTables, setShowActiveTables] = useState(false);
-  const [tipAmount, setTipAmount]     = useState('');
+  const [tipAmount, setTipAmount] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
   const [scannedInfo, setScannedInfo] = useState<{
     product: ScannableProduct;
@@ -147,10 +132,14 @@ export default function PedidosPage() {
           };
         });
         setMesas(mapped);
-        setMesa((prev) => mapped.find((m) => m.label === prev?.label) ?? mapped[0]);
+        setMesa((prev) => (prev ? mapped.find((m) => m.id === prev.id) || mapped[0] : mapped[0]));
+      } else {
+        setMesas([]);
+        setMesa(null);
       }
     } catch {
-      // Si la tabla aún no existe, usa DEFAULT_MESAS
+      setMesas([]);
+      setMesa(null);
     }
   }, []);
 
@@ -242,10 +231,10 @@ export default function PedidosPage() {
     updateCart(
       existing
         ? cart.map((c) =>
-            c.product_id === product.id
-              ? { ...c, quantity: c.quantity + customQty, price: customPrice !== undefined ? customPrice : c.price }
-              : c
-          )
+          c.product_id === product.id
+            ? { ...c, quantity: c.quantity + customQty, price: customPrice !== undefined ? customPrice : c.price }
+            : c
+        )
         : [...cart, { product_id: product.id, name: product.name, price: unitPrice, quantity: customQty }]
     );
   }
@@ -268,9 +257,10 @@ export default function PedidosPage() {
     if (cart.length === 0 || sending) return;
     setSending(true);
 
+    const tableName = mesa?.label || 'General';
     const tableRef = customerName.trim()
-      ? `${mesa.label} — ${customerName.trim()}`
-      : mesa.label;
+      ? `${tableName} — ${customerName.trim()}`
+      : tableName;
     const tip = Math.max(0, Number(tipAmount || 0));
 
     const payload = {
@@ -364,11 +354,10 @@ export default function PedidosPage() {
         {/* Sub-barra de estado y mesas activas */}
         <div className="shrink-0 bg-slate-900/70 border-b border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className={`text-[11px] px-2.5 py-1 rounded-full border font-semibold flex items-center gap-1 ${
-              isOnline
+            <span className={`text-[11px] px-2.5 py-1 rounded-full border font-semibold flex items-center gap-1 ${isOnline
                 ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/40'
                 : 'bg-rose-950/60 text-rose-300 border-rose-700/40'
-            }`}>
+              }`}>
               {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
               {isOnline ? 'En línea' : 'Offline'}
             </span>
@@ -393,38 +382,51 @@ export default function PedidosPage() {
 
         {/* Selector de mesa con conteo de pedidos activos */}
         <div className="shrink-0 bg-slate-900/40 border-b border-slate-800 px-3 py-2">
-          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
-            {mesas.map((m) => {
-              const activeCount = countOrdersForMesa(m.label);
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => setMesa(m)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all shrink-0 ${
-                    mesa.id === m.id
-                      ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30'
-                      : activeCount > 0
-                      ? 'bg-amber-950/40 border border-amber-500/40 text-amber-200 hover:bg-amber-950/60'
-                      : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                  }`}
-                >
-                  <span>{m.icon}</span>
-                  <span>{m.label}</span>
-                  {activeCount > 0 && (
-                    <span
-                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                        mesa.id === m.id
-                          ? 'bg-slate-950 text-amber-400'
-                          : 'bg-amber-500 text-slate-950'
-                      }`}
-                    >
-                      {activeCount}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          {mesas.length > 0 ? (
+            <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
+              {mesas.map((m) => {
+                const activeCount = countOrdersForMesa(m.label);
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => setMesa(m)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all shrink-0 ${
+                      mesa?.id === m.id
+                        ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30'
+                        : activeCount > 0
+                          ? 'bg-amber-950/40 border border-amber-500/40 text-amber-200 hover:bg-amber-950/60'
+                          : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                    }`}
+                  >
+                    <span>{m.icon}</span>
+                    <span>{m.label}</span>
+                    {activeCount > 0 && (
+                      <span
+                        className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
+                          mesa?.id === m.id
+                            ? 'bg-slate-950 text-amber-400'
+                            : 'bg-amber-500 text-slate-950'
+                        }`}
+                      >
+                        {activeCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center justify-between text-xs text-slate-400 py-1">
+              <span>No hay mesas configuradas aún en la base de datos.</span>
+              <button
+                type="button"
+                onClick={() => router.push('/mesas')}
+                className="text-amber-400 hover:underline font-bold"
+              >
+                + Administrar Mesas
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Contenido principal */}
@@ -458,9 +460,8 @@ export default function PedidosPage() {
               <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
                 <button
                   onClick={() => setActiveCat(null)}
-                  className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all ${
-                    !activeCat ? 'bg-brand-500 text-slate-950' : 'bg-slate-900 text-slate-400 border border-slate-800'
-                  }`}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all ${!activeCat ? 'bg-brand-500 text-slate-950' : 'bg-slate-900 text-slate-400 border border-slate-800'
+                    }`}
                 >
                   Todos
                 </button>
@@ -468,9 +469,8 @@ export default function PedidosPage() {
                   <button
                     key={cat.id}
                     onClick={() => setActiveCat(cat.id)}
-                    className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all ${
-                      activeCat === cat.id ? 'bg-brand-500 text-slate-950' : 'bg-slate-900 text-slate-400 border border-slate-800'
-                    }`}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all ${activeCat === cat.id ? 'bg-brand-500 text-slate-950' : 'bg-slate-900 text-slate-400 border border-slate-800'
+                      }`}
                   >
                     {cat.name}
                   </button>
@@ -487,13 +487,12 @@ export default function PedidosPage() {
                     key={prod.id}
                     onClick={() => addProduct(prod)}
                     disabled={outOfStock}
-                    className={`text-left p-3 rounded-xl flex flex-col justify-between transition-all active:scale-[0.96] relative border ${
-                      outOfStock
+                    className={`text-left p-3 rounded-xl flex flex-col justify-between transition-all active:scale-[0.96] relative border ${outOfStock
                         ? 'bg-slate-900/40 border-slate-800/50 opacity-50 cursor-not-allowed'
                         : inCart
-                        ? 'bg-brand-950/40 border-brand-500/50 shadow-md shadow-brand-500/10'
-                        : 'bg-slate-900 border-slate-800 hover:border-slate-700 hover:bg-slate-800'
-                    }`}
+                          ? 'bg-brand-950/40 border-brand-500/50 shadow-md shadow-brand-500/10'
+                          : 'bg-slate-900 border-slate-800 hover:border-slate-700 hover:bg-slate-800'
+                      }`}
                   >
                     {inCart && (
                       <span className="absolute top-2 right-2 z-10 w-5 h-5 rounded-full bg-brand-500 text-slate-950 text-[10px] font-black flex items-center justify-center shadow">
@@ -562,7 +561,9 @@ export default function PedidosPage() {
             <div className="absolute inset-0 bg-black/75" onClick={() => setShowCart(false)} />
             <div className="relative bg-slate-900 border-t border-slate-800 rounded-t-2xl flex flex-col max-h-[85vh]">
               <div className="flex items-center justify-between px-5 py-3 border-b border-slate-800 shrink-0">
-                <span className="font-bold text-sm text-slate-100">Comanda — {mesa.label}</span>
+                <span className="font-bold text-sm text-slate-100">
+                  Comanda — {mesa ? mesa.label : 'General'}
+                </span>
                 <button onClick={() => setShowCart(false)} className="text-slate-400 hover:text-slate-100">
                   <X className="w-5 h-5" />
                 </button>
@@ -642,7 +643,7 @@ export default function PedidosPage() {
             >
               <span className="flex items-center gap-2">
                 <ShoppingBag className="w-5 h-5" />
-                {mesa.label} ({cartCount})
+                {mesa?.label ? `${mesa.label} (${cartCount})` : `Pedido (${cartCount})`}
               </span>
               <span className="flex items-center gap-1 font-mono">
                 ${total.toLocaleString('es-CO')}
@@ -696,7 +697,7 @@ export default function PedidosPage() {
 
 interface ComandaPanelProps {
   cart: CartItem[];
-  mesa: { id: string; label: string; icon: string };
+  mesa: { id: string; label: string; icon: string } | null;
   customerName: string;
   subtotal: number;
   tipAmount: string;
@@ -721,8 +722,8 @@ function ComandaPanel({
       <div className="px-4 py-3 border-b border-slate-800 shrink-0 space-y-2">
         <div className="flex items-center justify-between">
           <span className="font-bold text-sm text-slate-200 flex items-center gap-1.5">
-            <span>{mesa.icon}</span>
-            {mesa.label}
+            <span>{mesa?.icon || '🏷️'}</span>
+            {mesa?.label || 'General / Barra'}
           </span>
           {cart.length > 0 && (
             <button onClick={onClearCart} className="text-rose-400 hover:text-rose-300 p-1">

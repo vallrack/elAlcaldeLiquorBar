@@ -3,64 +3,88 @@
 -- Borra todos los datos de prueba EXCEPTO:
 --   • public.profiles  (usuarios del sistema)
 --   • auth.users       (cuentas de autenticación)
+-- 100% seguro e idempotente: no falla si alguna tabla aún no ha sido creada.
 -- Ejecutar en Supabase Dashboard → SQL Editor → Run
 -- ==============================================================================
 
--- Desactivar temporalmente triggers para evitar errores de auditoría en cascada
-SET session_replication_role = replica;
+CREATE TEMP TABLE IF NOT EXISTS temp_clean_counts (
+  tabla TEXT,
+  registros BIGINT
+);
+TRUNCATE TABLE temp_clean_counts;
 
--- ── 1. Logs de auditoría ──────────────────────────────────────────────────────
-TRUNCATE TABLE public.audit_logs RESTART IDENTITY CASCADE;
+DO $$
+DECLARE
+  t TEXT;
+  cnt BIGINT;
+  tables_to_clean TEXT[] := ARRAY[
+    'public.audit_logs',
+    'public.stock_movements',
+    'public.sale_items',
+    'public.sales',
+    'public.expenses',
+    'public.cash_sessions',
+    'public.fiado_transactions',
+    'public.fiados',
+    'public.combo_items',
+    'public.products',
+    'public.categories',
+    'public.tables'
+  ];
+  tables_to_check TEXT[] := ARRAY[
+    'public.profiles',
+    'public.categories',
+    'public.products',
+    'public.tables',
+    'public.sales',
+    'public.sale_items',
+    'public.cash_sessions',
+    'public.fiados',
+    'public.expenses',
+    'public.audit_logs'
+  ];
+BEGIN
+  -- Desactivar triggers temporalmente para evitar ejecuciones en cascada
+  SET session_replication_role = replica;
 
--- ── 2. Movimientos de stock ───────────────────────────────────────────────────
-TRUNCATE TABLE public.stock_movements RESTART IDENTITY CASCADE;
+  FOREACH t IN ARRAY tables_to_clean LOOP
+    IF EXISTS (
+      SELECT 1 FROM information_schema.tables
+      WHERE table_schema = split_part(t, '.', 1)
+        AND table_name   = split_part(t, '.', 2)
+    ) THEN
+      EXECUTE format('TRUNCATE TABLE %s RESTART IDENTITY CASCADE', t);
+      RAISE NOTICE 'Limpiada: %', t;
+    ELSE
+      RAISE NOTICE 'Omitida (no existe aun): %', t;
+    END IF;
+  END LOOP;
 
--- ── 3. Ítems de venta ─────────────────────────────────────────────────────────
-TRUNCATE TABLE public.sale_items RESTART IDENTITY CASCADE;
+  -- Restaurar secuencia de facturas si existe
+  IF EXISTS (SELECT 1 FROM pg_sequences WHERE schemaname = 'public' AND sequencename = 'invoice_seq') THEN
+    ALTER SEQUENCE public.invoice_seq RESTART WITH 1;
+    RAISE NOTICE 'Secuencia invoice_seq reiniciada a 1';
+  END IF;
 
--- ── 4. Ventas / Comandas ──────────────────────────────────────────────────────
-TRUNCATE TABLE public.sales RESTART IDENTITY CASCADE;
+  -- Reactivar triggers
+  SET session_replication_role = DEFAULT;
 
--- ── 5. Gastos ─────────────────────────────────────────────────────────────────
-TRUNCATE TABLE public.expenses RESTART IDENTITY CASCADE;
+  -- Contar registros de las tablas para el reporte seguro
+  FOREACH t IN ARRAY tables_to_check LOOP
+    IF EXISTS (
+      SELECT 1 FROM information_schema.tables
+      WHERE table_schema = split_part(t, '.', 1)
+        AND table_name   = split_part(t, '.', 2)
+    ) THEN
+      EXECUTE format('SELECT COUNT(*) FROM %s', t) INTO cnt;
+      INSERT INTO temp_clean_counts VALUES (split_part(t, '.', 2), cnt);
+    ELSE
+      INSERT INTO temp_clean_counts VALUES (split_part(t, '.', 2) || ' (no creada)', 0);
+    END IF;
+  END LOOP;
 
--- ── 6. Turnos de caja (cash sessions) ────────────────────────────────────────
-TRUNCATE TABLE public.cash_sessions RESTART IDENTITY CASCADE;
-
--- ── 7. Transacciones de fiado ─────────────────────────────────────────────────
-TRUNCATE TABLE public.fiado_transactions RESTART IDENTITY CASCADE;
-
--- ── 8. Fiados ─────────────────────────────────────────────────────────────────
-TRUNCATE TABLE public.fiados RESTART IDENTITY CASCADE;
-
--- ── 9. Componentes de combos ──────────────────────────────────────────────────
-TRUNCATE TABLE public.combo_items RESTART IDENTITY CASCADE;
-
--- ── 10. Productos ─────────────────────────────────────────────────────────────
-TRUNCATE TABLE public.products RESTART IDENTITY CASCADE;
-
--- ── 11. Categorías ────────────────────────────────────────────────────────────
-TRUNCATE TABLE public.categories RESTART IDENTITY CASCADE;
-
--- ── 12. Mesas ─────────────────────────────────────────────────────────────────
-TRUNCATE TABLE public.tables RESTART IDENTITY CASCADE;
-
--- ── 13. Restaurar secuencia de facturas ───────────────────────────────────────
-ALTER SEQUENCE IF EXISTS public.invoice_seq RESTART WITH 1;
-
--- Reactivar triggers
-SET session_replication_role = DEFAULT;
+  RAISE NOTICE '✅ Limpieza completada';
+END $$;
 
 -- ── Verificación final ────────────────────────────────────────────────────────
-SELECT
-  'profiles'          AS tabla, COUNT(*) AS registros FROM public.profiles
-UNION ALL SELECT 'categories',    COUNT(*) FROM public.categories
-UNION ALL SELECT 'products',      COUNT(*) FROM public.products
-UNION ALL SELECT 'tables',        COUNT(*) FROM public.tables
-UNION ALL SELECT 'sales',         COUNT(*) FROM public.sales
-UNION ALL SELECT 'sale_items',    COUNT(*) FROM public.sale_items
-UNION ALL SELECT 'cash_sessions', COUNT(*) FROM public.cash_sessions
-UNION ALL SELECT 'fiados',        COUNT(*) FROM public.fiados
-UNION ALL SELECT 'expenses',      COUNT(*) FROM public.expenses
-UNION ALL SELECT 'audit_logs',    COUNT(*) FROM public.audit_logs
-ORDER BY tabla;
+SELECT tabla, registros FROM temp_clean_counts ORDER BY tabla;
