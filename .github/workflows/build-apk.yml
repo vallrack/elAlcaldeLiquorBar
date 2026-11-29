@@ -1,10 +1,13 @@
-name: Build Android APK (Alcalde Liquor Bar)
+name: Compilar APK Android (Alcalde Liquor Bar)
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -14,10 +17,11 @@ jobs:
       - name: Checkout Código
         uses: actions/checkout@v4
 
-      - name: Configurar Node.js
+      - name: Configurar Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: 20
+          cache: 'npm'
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
@@ -25,28 +29,46 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Instalar Dependencias de Capacitor
+      - name: Instalar Dependencias de Node
         run: |
-          npm install -g @capacitor/cli
-          npm install @capacitor/core @capacitor/android
+          npm install
 
-      - name: Inicializar y Sincronizar Capacitor Android
+      - name: Sincronizar Capacitor Android
         run: |
-          mkdir -p public
-          npx cap add android || true
           npx cap sync android
 
-      - name: Compilar APK Debug
+      - name: Compilar APK Debug con Gradle
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Subir APK como Artefacto Descargable
+      - name: Renombrar APK
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk AlcaldeLiquorBar.apk
+
+      - name: Subir APK como Artefacto en Actions
         uses: actions/upload-artifact@v4
         with:
           name: AlcaldeLiquorBar-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: AlcaldeLiquorBar.apk
+          retention-days: 30
+
+      - name: Publicar APK en Release para descarga directa
+        uses: softprops/action-gh-release@v2
+        if: github.ref == 'refs/heads/main'
+        with:
+          tag_name: latest-apk
+          name: "Alcalde Liquor Bar — App Móvil (Android)"
+          body: |
+            ### 📱 APK Móvil de Alcalde Liquor Bar
+            Conectada en tiempo real a la nube (Vercel + Supabase).
+            
+            **Para instalar en el celular:**
+            1. Descarga el archivo `AlcaldeLiquorBar.apk` abajo.
+            2. Abre el archivo descargado en tu celular.
+            3. Si Android te pide confirmación, selecciona "Permitir desde esta fuente" o "Instalar de todas formas".
+            4. Inicia sesión con cualquier usuario (Mesero / Toma Pedidos, Cajero o Super Admin).
+          files: AlcaldeLiquorBar.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

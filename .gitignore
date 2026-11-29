@@ -6,3 +6,14 @@ out/
 *.log
 *.tsbuildinfo
 .DS_Store
+
+# Android
+android/.gradle/
+android/app/build/
+android/build/
+android/.idea/
+android/*.iml
+android/app/*.iml
+android/local.properties
+android/captures/
+android/.externalNativeBuild/
