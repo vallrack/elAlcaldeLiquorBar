@@ -252,48 +252,36 @@ export function generateThermalReceiptHtml(data: ReceiptData): string {
 export function openReceiptInDedicatedWindow(payload: ReceiptData): void {
   if (typeof window === 'undefined') return;
 
-  const width = 360;
-  const height = 650;
+  const width = 420;
+  const height = 700;
   const left = Math.max(0, Math.round((window.screen.width - width) / 2));
   const top = Math.max(0, Math.round((window.screen.height - height) / 2));
 
+  const html = generateThermalReceiptHtml(payload);
+
+  // Usar Blob URL para evitar restricciones de CSP con document.write
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+
   const printWindow = window.open(
-    '',
+    blobUrl,
     '_blank',
     `width=${width},height=${height},top=${top},left=${left},scrollbars=yes,resizable=yes,status=no,toolbar=no,menubar=no`
   );
 
-  const html = generateThermalReceiptHtml(payload);
-
+  // Liberar el Blob URL después de que la ventana lo cargue
   if (printWindow) {
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printWindow.addEventListener('load', () => {
+      URL.revokeObjectURL(blobUrl);
+    });
   } else {
-    // Respaldo en iframe invisible para que el sistema jamás se cierre
-    const iframeId = '__thermal_receipt_print_iframe__';
-    let iframe = document.getElementById(iframeId) as HTMLIFrameElement | null;
-    if (!iframe) {
-      iframe = document.createElement('iframe');
-      iframe.id = iframeId;
-      iframe.style.position = 'fixed';
-      iframe.style.right = '0';
-      iframe.style.bottom = '0';
-      iframe.style.width = '0px';
-      iframe.style.height = '0px';
-      iframe.style.border = 'none';
-      document.body.appendChild(iframe);
-    }
-    const doc = iframe.contentWindow?.document;
-    if (doc) {
-      doc.open();
-      doc.write(html);
-      doc.close();
-      setTimeout(() => {
-        iframe?.contentWindow?.focus();
-        iframe?.contentWindow?.print();
-      }, 300);
-    }
+    // Respaldo: abrir en nueva pestaña si el popup fue bloqueado
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
   }
 }
 
@@ -565,22 +553,32 @@ export function generateCashCloseThermalHtml(data: CashCloseReportData): string 
 export function openCashCloseInDedicatedWindow(data: CashCloseReportData): void {
   if (typeof window === 'undefined') return;
 
-  const width = 360;
-  const height = 650;
+  const width = 420;
+  const height = 700;
   const left = Math.max(0, Math.round((window.screen.width - width) / 2));
   const top = Math.max(0, Math.round((window.screen.height - height) / 2));
 
+  const html = generateCashCloseThermalHtml(data);
+
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+
   const printWindow = window.open(
-    '',
+    blobUrl,
     '_blank',
     `width=${width},height=${height},top=${top},left=${left},scrollbars=yes,resizable=yes`
   );
 
-  const html = generateCashCloseThermalHtml(data);
-
   if (printWindow) {
-    printWindow.document.open();
-    printWindow.document.write(html);
-    printWindow.document.close();
+    printWindow.addEventListener('load', () => {
+      URL.revokeObjectURL(blobUrl);
+    });
+  } else {
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
   }
 }
