@@ -25,7 +25,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { openCashCloseInDedicatedWindow } from '@/lib/printer';
+import { openCashCloseInDedicatedWindow, printFullCashSessionClose } from '@/lib/printer';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -85,7 +85,20 @@ function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: b
   const [expanded, setExpanded] = useState(false);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [loadingExp, setLoadingExp] = useState(false);
+  const [printing, setPrinting] = useState(false);
   const diff = session.difference ?? 0;
+
+  async function handlePrint(e: React.MouseEvent) {
+    e.stopPropagation();
+    setPrinting(true);
+    try {
+      await printFullCashSessionClose(session, supabase);
+    } catch (err) {
+      console.error('Error al imprimir cierre de caja:', err);
+    } finally {
+      setPrinting(false);
+    }
+  }
 
   async function handleExpand() {
     if (!expanded) {
@@ -149,7 +162,23 @@ function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: b
           )}
           {session.notes ?? '—'}
         </td>
-        <td className="py-2.5 px-4 text-center">
+        <td className="py-2 px-3 text-center" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            title="Imprimir Ticket Térmico de Cierre"
+            onClick={handlePrint}
+            disabled={printing}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 font-bold text-[11px] transition-all disabled:opacity-50"
+          >
+            {printing ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Printer className="w-3.5 h-3.5" />
+            )}
+            <span>Ticket</span>
+          </button>
+        </td>
+        <td className="py-2.5 px-3 text-center">
           {expanded ? (
             <ChevronDown className="w-4 h-4 text-slate-400 mx-auto" />
           ) : (
@@ -159,14 +188,38 @@ function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: b
       </tr>
       {expanded && (
         <tr className="bg-slate-950/60">
-          <td colSpan={8} className="px-6 py-4">
+          <td colSpan={9} className="px-6 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 mb-3 border-b border-slate-800">
+              <div>
+                <p className="text-xs font-bold text-slate-200">
+                  Comprobante de Turno — ID #{session.id.slice(0, 8)}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Abierto: {session.opened_at ? fmtDate(session.opened_at) : '—'} · Cerrado:{' '}
+                  {session.closed_at ? fmtDate(session.closed_at) : '—'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handlePrint}
+                disabled={printing}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition-all shadow-md disabled:opacity-50"
+              >
+                {printing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Printer className="w-3.5 h-3.5" />
+                )}
+                Re-imprimir Ticket Térmico (80mm)
+              </button>
+            </div>
             {loadingExp ? (
               <div className="space-y-2">
                 <Skeleton className="h-6" />
                 <Skeleton className="h-6" />
               </div>
             ) : expenses.length === 0 ? (
-              <p className="text-xs text-slate-500 py-2">Sin gastos registrados en este turno.</p>
+              <p className="text-xs text-slate-500 py-1">Sin gastos registrados en este turno.</p>
             ) : (
               <div className="space-y-1">
                 <p className="text-[10px] text-slate-500 uppercase tracking-wider mb-2 font-bold">
@@ -864,11 +917,21 @@ export default function CajaPage() {
                   <div className="space-y-5">
                     {/* Session banner */}
                     <div className="bg-emerald-950/20 border border-emerald-800/50 rounded-2xl p-5">
-                      <div className="flex items-center gap-2 mb-3">
-                        <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                        <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
-                          Turno en curso
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                        <div className="flex items-center gap-2">
+                          <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                          <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
+                            Turno en curso
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => printFullCashSessionClose(session, supabase)}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition-all shadow-sm"
+                        >
+                          <Printer className="w-3.5 h-3.5 text-amber-400" />
+                          Imprimir Arqueo en Vivo (80mm)
+                        </button>
                       </div>
                       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-center">
                         {[
@@ -1092,6 +1155,7 @@ export default function CajaPage() {
                       <th className="py-2 px-4 text-right">Contado</th>
                       <th className="py-2 px-4 text-right">Diferencia</th>
                       <th className="py-2 px-4 text-left">Notas</th>
+                      <th className="py-2 px-3 text-center">Ticket</th>
                       <th className="py-2 px-4 text-center w-8" />
                     </tr>
                   </thead>
@@ -1130,7 +1194,7 @@ export default function CajaPage() {
                         {historyTotals.difference >= 0 ? '+' : ''}
                         {fmt(historyTotals.difference)}
                       </td>
-                      <td colSpan={2} />
+                      <td colSpan={3} />
                     </tr>
                   </tfoot>
                 </table>

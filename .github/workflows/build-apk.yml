@@ -33,11 +33,13 @@ jobs:
         run: |
           npm install
 
-      - name: Sincronizar Capacitor Android
+      - name: Sincronizar Assets de Capacitor
         run: |
-          npx cap sync android
+          npx cap copy android || true
 
       - name: Compilar APK Debug con Gradle
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
         run: |
           cd android
           chmod +x gradlew

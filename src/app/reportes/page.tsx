@@ -22,8 +22,14 @@ import {
   RefreshCw,
   AlertCircle,
   FileX2,
+  Printer,
+  Coins,
+  Lock,
+  History,
+  Loader2,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { printFullCashSessionClose } from '@/lib/printer';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -190,6 +196,20 @@ const ACTION_LABELS: Record<string, string> = {
   ADJUST_INVENTORY: 'Ajuste Inventario',
 };
 
+interface CashSessionReport {
+  id: string;
+  opened_at: string;
+  closed_at?: string | null;
+  initial_cash: number;
+  expected_cash?: number | null;
+  actual_cash?: number | null;
+  difference?: number | null;
+  status: string;
+  notes?: string | null;
+  auto_closed?: boolean | null;
+  profiles?: { full_name: string } | null;
+}
+
 // ─── Skeleton ─────────────────────────────────────────────────────────────────
 
 function Skeleton({ className = '' }: { className?: string }) {
@@ -199,7 +219,7 @@ function Skeleton({ className = '' }: { className?: string }) {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 type Preset = 'hoy' | 'semana' | 'mes' | 'custom';
-type ReportTab = 'resumen' | 'facturas' | 'anulados' | 'auditoria';
+type ReportTab = 'resumen' | 'cierres' | 'facturas' | 'anulados' | 'auditoria';
 
 export default function ReportesPage() {
   const router = useRouter();
@@ -223,6 +243,10 @@ export default function ReportesPage() {
   const [periodSales, setPeriodSales] = useState<SaleRow[]>([]);
   const [cancelledSales, setCancelledSales] = useState<SaleRow[]>([]);
   const [fiadosTotal, setFiadosTotal] = useState<number | null>(null);
+  const [openCashSessions, setOpenCashSessions] = useState<CashSessionReport[]>([]);
+  const [closedCashSessions, setClosedCashSessions] = useState<CashSessionReport[]>([]);
+  const [loadingCierres, setLoadingCierres] = useState(false);
+  const [printingCierreId, setPrintingCierreId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Loading states
@@ -534,14 +558,75 @@ export default function ReportesPage() {
     }
   }, []);
 
+  const loadCashSessions = useCallback(async (from: string, to: string) => {
+    setLoadingCierres(true);
+    try {
+      // 1. Turnos actuales (abiertos en vivo)
+      const { data: openData, error: openErr } = await supabase
+        .from('cash_sessions')
+        .select('*, profiles(full_name)')
+        .eq('status', 'abierta')
+        .order('opened_at', { ascending: false });
+
+      if (openErr) {
+        const { data: openPlain } = await supabase
+          .from('cash_sessions')
+          .select('*')
+          .eq('status', 'abierta')
+          .order('opened_at', { ascending: false });
+        setOpenCashSessions((openPlain ?? []) as CashSessionReport[]);
+      } else {
+        setOpenCashSessions((openData ?? []) as CashSessionReport[]);
+      }
+
+      // 2. Historial de cierres de caja en el período
+      const { data: closedData, error: closedErr } = await supabase
+        .from('cash_sessions')
+        .select('*, profiles(full_name)')
+        .eq('status', 'cerrada')
+        .gte('closed_at', from + 'T00:00:00Z')
+        .lte('closed_at', to + 'T23:59:59Z')
+        .order('closed_at', { ascending: false });
+
+      if (closedErr) {
+        const { data: closedPlain } = await supabase
+          .from('cash_sessions')
+          .select('*')
+          .eq('status', 'cerrada')
+          .gte('closed_at', from + 'T00:00:00Z')
+          .lte('closed_at', to + 'T23:59:59Z')
+          .order('closed_at', { ascending: false });
+        setClosedCashSessions((closedPlain ?? []) as CashSessionReport[]);
+      } else {
+        setClosedCashSessions((closedData ?? []) as CashSessionReport[]);
+      }
+    } catch (e) {
+      console.error('Error cargando sesiones de caja:', e);
+    } finally {
+      setLoadingCierres(false);
+    }
+  }, []);
+
+  async function handlePrintCashSession(sess: CashSessionReport) {
+    setPrintingCierreId(sess.id);
+    try {
+      await printFullCashSessionClose(sess, supabase);
+    } catch (err) {
+      console.error('Error imprimiendo cierre de caja:', err);
+    } finally {
+      setPrintingCierreId(null);
+    }
+  }
+
   const loadAll = useCallback(
     (from: string, to: string) => {
       void loadSalesAndSummary(from, to);
       void loadTopProducts(from, to);
       void loadLowStock();
       void loadAudit();
+      void loadCashSessions(from, to);
     },
-    [loadSalesAndSummary, loadTopProducts, loadLowStock, loadAudit]
+    [loadSalesAndSummary, loadTopProducts, loadLowStock, loadAudit, loadCashSessions]
   );
 
   useEffect(() => {
@@ -852,6 +937,17 @@ export default function ReportesPage() {
             Resumen y Gráficas
           </button>
           <button
+            onClick={() => setActiveTab('cierres')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              activeTab === 'cierres'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <Wallet className="w-3.5 h-3.5" />
+            Cierres y Turnos ({closedCashSessions.length})
+          </button>
+          <button
             onClick={() => setActiveTab('facturas')}
             className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
               activeTab === 'facturas'
@@ -1018,6 +1114,220 @@ export default function ReportesPage() {
                         </tr>
                       ))}
                     </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ── TAB: CIERRES DE CAJA Y TURNOS ACTUALES ── */}
+        {activeTab === 'cierres' && (
+          <div className="space-y-6">
+            {/* 1. Turnos Actuales en Vivo */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+              <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/40">
+                <div className="flex items-center gap-2">
+                  <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                    <Coins className="w-4 h-4 text-emerald-400" />
+                    Turnos Actuales en Vivo ({openCashSessions.length})
+                  </h2>
+                </div>
+                <span className="text-xs text-slate-400">
+                  Sesiones de caja abiertas en este momento
+                </span>
+              </div>
+
+              {loadingCierres ? (
+                <div className="p-4 space-y-2">
+                  <Skeleton className="h-16" />
+                </div>
+              ) : openCashSessions.length === 0 ? (
+                <div className="py-8 text-center text-slate-500 text-xs">
+                  No hay cajas ni turnos abiertos en este momento.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-800">
+                  {openCashSessions.map((sess) => (
+                    <div
+                      key={sess.id}
+                      className="p-4 flex flex-wrap items-center justify-between gap-4 bg-emerald-950/10 hover:bg-emerald-950/20 transition-colors"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px] uppercase border border-emerald-500/30">
+                            🟢 En Turno
+                          </span>
+                          <p className="text-sm font-black text-slate-100">
+                            {sess.profiles?.full_name ?? 'Cajero de turno'}
+                          </p>
+                        </div>
+                        <p className="text-xs text-slate-400">
+                          Apertura: {new Date(sess.opened_at).toLocaleString('es-CO')}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-6 text-right font-mono">
+                        <div>
+                          <p className="text-[10px] text-slate-500 uppercase font-bold">Base Inicial</p>
+                          <p className="text-sm font-bold text-slate-300">{fmt(sess.initial_cash)}</p>
+                        </div>
+                        <div>
+                          <p className="text-[10px] text-slate-500 uppercase font-bold">Efectivo Esperado</p>
+                          <p className="text-sm font-bold text-emerald-400">{fmt(sess.expected_cash ?? 0)}</p>
+                        </div>
+                      </div>
+
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => handlePrintCashSession(sess)}
+                          disabled={printingCierreId === sess.id}
+                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 hover:text-amber-200 border border-slate-700 text-xs font-bold transition-all shadow-sm disabled:opacity-50"
+                        >
+                          {printingCierreId === sess.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Printer className="w-3.5 h-3.5 text-amber-400" />
+                          )}
+                          Imprimir Arqueo en Vivo (80mm)
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Historial de Cierres de Caja */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+              <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/40">
+                <div className="flex items-center gap-2">
+                  <History className="w-4 h-4 text-amber-400" />
+                  <h2 className="text-sm font-bold text-slate-100">
+                    Historial de Cierres de Caja ({closedCashSessions.length})
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-400 font-mono">
+                  Período: {dateFrom} → {dateTo}
+                </p>
+              </div>
+
+              {loadingCierres ? (
+                <div className="p-4 space-y-2">
+                  {Array.from({ length: 4 }).map((_, i) => (
+                    <Skeleton key={i} className="h-10" />
+                  ))}
+                </div>
+              ) : closedCashSessions.length === 0 ? (
+                <div className="py-12 text-center text-slate-500 text-xs">
+                  No se encontraron turnos cerrados en el rango seleccionado ({dateFrom} a {dateTo}).
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                      <tr>
+                        <th className="py-2.5 px-4 text-left">Fecha Cierre</th>
+                        <th className="py-2.5 px-4 text-left">Cajero</th>
+                        <th className="py-2.5 px-4 text-right">Base Inicial</th>
+                        <th className="py-2.5 px-4 text-right">Efectivo Esperado</th>
+                        <th className="py-2.5 px-4 text-right">Efectivo Contado</th>
+                        <th className="py-2.5 px-4 text-right">Diferencia</th>
+                        <th className="py-2.5 px-4 text-left">Notas / Modo</th>
+                        <th className="py-2.5 px-4 text-center">Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {closedCashSessions.map((sess) => {
+                        const diff = sess.difference ?? 0;
+                        return (
+                          <tr
+                            key={sess.id}
+                            className={`hover:bg-slate-800/40 transition-colors ${
+                              diff >= 0 ? 'bg-emerald-950/5' : 'bg-rose-950/5'
+                            }`}
+                          >
+                            <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                              {sess.closed_at ? new Date(sess.closed_at).toLocaleString('es-CO') : '—'}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-200 font-semibold">
+                              {sess.profiles?.full_name ?? '—'}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+                              {fmt(sess.initial_cash)}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+                              {fmt(sess.expected_cash ?? 0)}
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+                              {fmt(sess.actual_cash ?? 0)}
+                            </td>
+                            <td
+                              className={`py-2.5 px-4 text-right font-black font-mono ${
+                                diff >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {diff >= 0 ? '+' : ''}
+                              {fmt(diff)}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-400 max-w-[14rem] truncate text-xs">
+                              {(sess.auto_closed || sess.notes?.includes('Cierre automático')) && (
+                                <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                                  Auto
+                                </span>
+                              )}
+                              {sess.notes || '—'}
+                            </td>
+                            <td className="py-2.5 px-4 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handlePrintCashSession(sess)}
+                                disabled={printingCierreId === sess.id}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 font-bold text-[11px] transition-all disabled:opacity-50"
+                                title="Imprimir tirilla térmica de 80mm de este cierre"
+                              >
+                                {printingCierreId === sess.id ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Printer className="w-3.5 h-3.5" />
+                                )}
+                                <span>Imprimir Cierre</span>
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    {closedCashSessions.length > 0 && (
+                      <tfoot className="bg-slate-950 border-t-2 border-slate-700 font-mono font-black">
+                        <tr>
+                          <td colSpan={2} className="py-3 px-4 text-xs text-slate-300 uppercase tracking-wider">
+                            TOTALES ({closedCashSessions.length} cierres)
+                          </td>
+                          <td className="py-3 px-4 text-right text-slate-300">
+                            {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.initial_cash ?? 0), 0))}
+                          </td>
+                          <td className="py-3 px-4 text-right text-slate-300">
+                            {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.expected_cash ?? 0), 0))}
+                          </td>
+                          <td className="py-3 px-4 text-right text-slate-300">
+                            {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.actual_cash ?? 0), 0))}
+                          </td>
+                          <td
+                            className={`py-3 px-4 text-right ${
+                              closedCashSessions.reduce((acc, s) => acc + Number(s.difference ?? 0), 0) >= 0
+                                ? 'text-emerald-400'
+                                : 'text-rose-400'
+                            }`}
+                          >
+                            {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.difference ?? 0), 0))}
+                          </td>
+                          <td colSpan={2} />
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               )}

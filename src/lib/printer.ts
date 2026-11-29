@@ -582,3 +582,77 @@ export function openCashCloseInDedicatedWindow(data: CashCloseReportData): void 
     setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
   }
 }
+
+/**
+ * Consulta las ventas y egresos de cualquier sesión de caja (abierta o cerrada)
+ * y abre automáticamente el comprobante de cierre térmico en una ventana dedicada.
+ */
+export async function printFullCashSessionClose(
+  session: {
+    id: string;
+    opened_at?: string;
+    closed_at?: string | null;
+    initial_cash: number;
+    expected_cash?: number | null;
+    actual_cash?: number | null;
+    difference?: number | null;
+    notes?: string | null;
+    profiles?: { full_name: string } | null;
+  },
+  supabaseClient: any
+): Promise<void> {
+  const { data: sales } = await supabaseClient
+    .from('sales')
+    .select('payment_method, total, subtotal, status')
+    .eq('cash_session_id', session.id);
+
+  const completedSales = (sales ?? []).filter((s: any) =>
+    ['completada', 'paid', 'completed'].includes(String(s.status))
+  );
+
+  const map = new Map<string, { count: number; total: number }>();
+  for (const s of completedSales) {
+    const m = s.payment_method ?? 'efectivo';
+    if (!map.has(m)) map.set(m, { count: 0, total: 0 });
+    const cur = map.get(m)!;
+    cur.count += 1;
+    cur.total += Number(s.total ?? s.subtotal ?? 0);
+  }
+
+  const salesByMethod = Array.from(map.entries()).map(([method, v]) => ({
+    method,
+    ...v,
+  }));
+
+  const { data: expData } = await supabaseClient
+    .from('expenses')
+    .select('amount, from_cash_drawer')
+    .eq('session_id', session.id);
+
+  const totalExpenses = (expData ?? []).reduce(
+    (sum: number, e: any) => sum + (e.from_cash_drawer ? Number(e.amount) : 0),
+    0
+  );
+
+  const totalSales = salesByMethod.reduce((sum, s) => sum + s.total, 0);
+  const efectivoSales = salesByMethod.find((s) => s.method.toLowerCase() === 'efectivo')?.total ?? 0;
+  const initial = Number(session.initial_cash ?? 0);
+  const expected = session.expected_cash ?? (initial + efectivoSales - totalExpenses);
+  const actual = session.actual_cash ?? expected;
+  const diff = session.difference ?? (actual - expected);
+
+  openCashCloseInDedicatedWindow({
+    session_id: session.id,
+    opened_at: session.opened_at ? new Date(session.opened_at).toLocaleString('es-CO') : undefined,
+    closed_at: session.closed_at ? new Date(session.closed_at).toLocaleString('es-CO') : new Date().toLocaleString('es-CO'),
+    cashier_name: session.profiles?.full_name ?? 'Cajero',
+    initial_cash: initial,
+    expected_cash: expected,
+    actual_cash: actual,
+    difference: diff,
+    notes: session.notes ?? undefined,
+    sales_by_method: salesByMethod,
+    total_expenses: totalExpenses,
+    total_sales: totalSales,
+  });
+}
