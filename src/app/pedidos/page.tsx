@@ -31,6 +31,7 @@ import {
   CheckCircle,
   Search,
   Trash2,
+  Ban,
   Wifi,
   WifiOff,
   ShoppingBag,
@@ -320,6 +321,42 @@ export default function PedidosPage() {
   function showToast(msg: string) {
     setToast(msg);
     setTimeout(() => setToast(''), 4000);
+  }
+
+  const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
+
+  async function handleCancelOrder(ord: PendingTableOrder) {
+    if (!confirm(`¿Anular la comanda #${ord.invoice_number} de ${ord.table_or_reference}?`)) return;
+    try {
+      const { error } = await supabase.rpc('cancel_pending_order', {
+        p_sale_id: ord.id,
+        p_reason: 'Anulada desde Pedidos por ' + (profile?.full_name || 'mesero'),
+      });
+      if (error) throw error;
+      showToast(`✓ Comanda #${ord.invoice_number} anulada.`);
+      await fetchPending();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'No se pudo anular la comanda');
+    }
+  }
+
+  async function handleDeleteOrder(ord: PendingTableOrder) {
+    if (!isAdmin) {
+      alert('Solo Super Admin y Admin tienen permisos para eliminar pedidos permanentemente.');
+      return;
+    }
+    if (!confirm(`¿ELIMINAR DEFINITIVAMENTE la comanda #${ord.invoice_number} (${ord.table_or_reference})?\n\nEsta acción borrará el registro de la base de datos y no se puede deshacer.`)) return;
+    try {
+      const { error } = await supabase.rpc('delete_order', {
+        p_sale_id: ord.id,
+        p_reason: 'Eliminada permanentemente por ' + (profile?.full_name || 'administrador'),
+      });
+      if (error) throw error;
+      showToast(`✓ Comanda #${ord.invoice_number} eliminada permanentemente.`);
+      await fetchPending();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'No se pudo eliminar el pedido');
+    }
   }
 
   // Contar comandas activas por mesa
@@ -623,9 +660,33 @@ export default function PedidosPage() {
                           })}
                         </p>
                       </div>
-                      <span className="font-black font-mono text-sm text-amber-400">
-                        ${ord.subtotal.toLocaleString('es-CO')}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-black font-mono text-sm text-amber-400">
+                          ${ord.subtotal.toLocaleString('es-CO')}
+                        </span>
+                        {/* Anular comanda (mesero, cajero, admin, super_admin) */}
+                        <button
+                          type="button"
+                          onClick={() => handleCancelOrder(ord)}
+                          className="px-2 py-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 text-rose-400 border border-rose-500/30 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-all"
+                          title="Anular comanda"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                          <span>Anular</span>
+                        </button>
+                        {/* Eliminar comanda (SOLO super_admin y admin) */}
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteOrder(ord)}
+                            className="px-2 py-1.5 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-all"
+                            title="Eliminar pedido permanentemente (Solo Admin)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Eliminar</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))
                 )}

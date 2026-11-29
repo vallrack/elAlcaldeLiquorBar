@@ -627,8 +627,8 @@ AS $$
     LIMIT p_limit;
 $$;
 
--- G) cancel_pending_order: Permite cancelar una comanda pendiente que aún no ha sido cobrada
-CREATE OR REPLACE FUNCTION public.cancel_pending_order(p_sale_id UUID, p_reason TEXT DEFAULT 'Cancelada por caja')
+-- G) cancel_pending_order: Permite anular una comanda pendiente (super_admin, admin, cajero, mesero)
+CREATE OR REPLACE FUNCTION public.cancel_pending_order(p_sale_id UUID, p_reason TEXT DEFAULT 'Anulada por usuario')
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -636,23 +636,79 @@ AS $$
 DECLARE
     v_sale RECORD;
     v_role TEXT;
+    v_uid UUID := auth.uid();
 BEGIN
-    SELECT role::text INTO v_role FROM public.profiles WHERE id = auth.uid() AND active = true;
-    IF v_role NOT IN ('super_admin', 'admin', 'cajero') THEN
-        RAISE EXCEPTION 'Sin permiso para cancelar comandas';
+    SELECT role::text INTO v_role FROM public.profiles WHERE id = v_uid AND active = true;
+    IF v_role IS NULL OR v_role NOT IN ('super_admin', 'admin', 'cajero', 'mesero') THEN
+        RAISE EXCEPTION 'Sin permiso para anular comandas';
     END IF;
 
     SELECT * INTO v_sale FROM public.sales WHERE id = p_sale_id FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Comanda no encontrada'; END IF;
     IF v_sale.status::text <> 'pendiente' THEN
-        RAISE EXCEPTION 'Solo se pueden cancelar comandas pendientes';
+        RAISE EXCEPTION 'Solo se pueden anular comandas en estado pendiente';
     END IF;
 
     UPDATE public.sales SET status = 'anulada' WHERE id = p_sale_id;
-    INSERT INTO public.audit_logs (user_id, action, target_entity, target_id, reason)
-    VALUES (auth.uid(), 'CANCEL_PENDING_ORDER', 'sales', p_sale_id, p_reason);
+    INSERT INTO public.audit_logs (user_id, action, target_entity, target_id, details, reason)
+    VALUES (v_uid, 'CANCEL_PENDING_ORDER', 'sales', p_sale_id,
+            jsonb_build_object('invoice', v_sale.invoice_number, 'table', v_sale.table_or_reference, 'role', v_role),
+            COALESCE(p_reason, 'Anulada desde el sistema'));
 
-    RETURN jsonb_build_object('ok', true);
+    RETURN jsonb_build_object('ok', true, 'id', p_sale_id, 'status', 'anulada');
+END;
+$$;
+
+-- G2) delete_order: Permite eliminar definitivamente un pedido (SOLO super_admin y admin)
+CREATE OR REPLACE FUNCTION public.delete_order(p_sale_id UUID, p_reason TEXT DEFAULT 'Eliminado por administración')
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+    v_sale RECORD;
+    v_role TEXT;
+    v_uid UUID := auth.uid();
+    v_item RECORD;
+    v_comp RECORD;
+    v_before NUMERIC(12, 2);
+BEGIN
+    SELECT role::text INTO v_role FROM public.profiles WHERE id = v_uid AND active = true;
+    IF v_role IS NULL OR v_role NOT IN ('super_admin', 'admin') THEN
+        RAISE EXCEPTION 'Acceso denegado: solo Super Admin y Admin pueden eliminar pedidos permanentemente.';
+    END IF;
+
+    SELECT * INTO v_sale FROM public.sales WHERE id = p_sale_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El pedido no existe o ya fue eliminado.';
+    END IF;
+
+    IF v_sale.status::text IN ('completada', 'paid') THEN
+        FOR v_item IN
+            SELECT si.*, p.is_combo FROM public.sale_items si
+            JOIN public.products p ON p.id = si.product_id WHERE si.sale_id = p_sale_id
+        LOOP
+            IF v_item.is_combo THEN
+                FOR v_comp IN SELECT * FROM public.combo_items WHERE parent_combo_id = v_item.product_id LOOP
+                    SELECT stock INTO v_before FROM public.products WHERE id = v_comp.component_product_id FOR UPDATE;
+                    UPDATE public.products SET stock = v_before + (v_item.quantity * v_comp.quantity_deducted) WHERE id = v_comp.component_product_id;
+                END LOOP;
+            ELSE
+                SELECT stock INTO v_before FROM public.products WHERE id = v_item.product_id FOR UPDATE;
+                UPDATE public.products SET stock = v_before + v_item.quantity WHERE id = v_item.product_id;
+            END IF;
+        END LOOP;
+    END IF;
+
+    INSERT INTO public.audit_logs (user_id, action, target_entity, target_id, details, reason)
+    VALUES (v_uid, 'DELETE_ORDER', 'sales', p_sale_id,
+            jsonb_build_object('invoice', v_sale.invoice_number, 'table', v_sale.table_or_reference, 'subtotal', v_sale.subtotal, 'total', v_sale.total, 'status_before_delete', v_sale.status, 'role', v_role),
+            COALESCE(p_reason, 'Eliminado definitivamente por Administrador'));
+
+    DELETE FROM public.sale_items WHERE sale_id = p_sale_id;
+    DELETE FROM public.sales WHERE id = p_sale_id;
+
+    RETURN jsonb_build_object('ok', true, 'deleted_id', p_sale_id);
 END;
 $$;
 

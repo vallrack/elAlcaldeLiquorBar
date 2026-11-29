@@ -208,6 +208,7 @@ export default function POSPage() {
   } | null>(null);
   const [registeredTables, setRegisteredTables] = useState<string[]>([]);
 
+  const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
   const subtotal = cart.reduce((acc, it) => acc + it.price * it.quantity, 0);
   const netTotal = Math.max(0, subtotal - Number(discount || 0)) + Number(tipAmount || 0);
   const changePreview =
@@ -732,14 +733,14 @@ export default function POSPage() {
     }
   }
 
-  /* ── Cancelar una comanda pendiente ─────────────────────────────────────── */
+  /* ── Cancelar / Anular una comanda pendiente ────────────────────────────── */
   async function handleCancelPending(order: PendingOrder) {
-    if (!confirm(`¿Cancelar la comanda #${order.invoice_number} de ${order.table_or_reference}?`)) return;
+    if (!confirm(`¿Anular la comanda #${order.invoice_number} de ${order.table_or_reference}?`)) return;
     setProcessing(true);
     try {
       const { error } = await supabase.rpc('cancel_pending_order', {
         p_sale_id: order.id,
-        p_reason: 'Cancelada desde Caja POS',
+        p_reason: 'Anulada desde Caja POS por ' + (profile?.full_name || 'cajero'),
       });
       if (error) {
         // Fallback directo
@@ -757,7 +758,34 @@ export default function POSPage() {
       });
       await fetchPending();
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'No se pudo cancelar');
+      alert(err instanceof Error ? err.message : 'No se pudo anular');
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  /* ── Eliminar definitivamente una comanda (Solo Super Admin y Admin) ───────── */
+  async function handleDeletePending(order: PendingOrder) {
+    if (!isAdmin) {
+      alert('Solo Super Admin y Admin tienen permisos para eliminar pedidos permanentemente.');
+      return;
+    }
+    if (!confirm(`¿ELIMINAR DEFINITIVAMENTE la comanda #${order.invoice_number} de ${order.table_or_reference}?\n\nEsta acción borrará el registro de la base de datos y no se puede deshacer.`)) return;
+    setProcessing(true);
+    try {
+      const { error } = await supabase.rpc('delete_order', {
+        p_sale_id: order.id,
+        p_reason: 'Eliminada desde Caja POS por ' + (profile?.full_name || 'admin'),
+      });
+      if (error) throw error;
+      setNewOrderIds((prev) => {
+        const next = new Set(prev);
+        next.delete(order.id);
+        return next;
+      });
+      await fetchPending();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'No se pudo eliminar el pedido');
     } finally {
       setProcessing(false);
     }
@@ -1273,10 +1301,20 @@ export default function POSPage() {
                                     onClick={() => handleCancelPending(ord)}
                                     disabled={processing}
                                     className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30"
-                                    title="Cancelar comanda"
+                                    title="Anular comanda"
                                   >
                                     <Ban className="w-3.5 h-3.5" />
                                   </button>
+                                  {isAdmin && (
+                                    <button
+                                      onClick={() => handleDeletePending(ord)}
+                                      disabled={processing}
+                                      className="p-1.5 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40"
+                                      title="Eliminar comanda definitivamente (Solo Admin)"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   <button
                                     onClick={() => openPendingCheckout('single', `${group.tableRef} (#${ord.invoice_number})`, [ord])}
                                     disabled={processing}

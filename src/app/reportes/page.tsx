@@ -17,6 +17,7 @@ import {
   Calendar,
   Receipt,
   Ban,
+  Trash2,
   CreditCard,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -354,6 +355,21 @@ export default function ReportesPage() {
     loadAll(dateFrom, dateTo);
   }
 
+  async function handleDeleteSale(sale: RecentSale) {
+    if (!confirm(`¿ELIMINAR DEFINITIVAMENTE la Factura #${sale.invoice_number} de ${sale.table_or_reference} (${fmt(sale.total)})?\n\nEsta acción borrará el registro por completo de la base de datos y no se puede deshacer.`)) return;
+    setVoidingId(sale.id);
+    const { error } = await supabase.rpc('delete_order', {
+      p_sale_id: sale.id,
+      p_reason: 'Eliminada desde Reportes por ' + (profile?.full_name || 'admin'),
+    });
+    setVoidingId(null);
+    if (error) {
+      alert(error.message);
+      return;
+    }
+    loadAll(dateFrom, dateTo);
+  }
+
   // ─── Render: loading ──────────────────────────────────────────────────────
 
   if (authLoading) {
@@ -632,17 +648,27 @@ export default function ReportesPage() {
                         </span>
                       </td>
                       <td className="py-2.5 px-4 text-right">
-                        {s.status === 'completada' && (
+                        <div className="inline-flex items-center gap-1.5 justify-end">
+                          {s.status === 'completada' && (
+                            <button
+                              disabled={voidingId === s.id}
+                              onClick={() => handleVoidSale(s)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30 text-[11px] font-bold disabled:opacity-50"
+                              title="Anular factura y reintegrar inventario"
+                            >
+                              <Ban className="w-3 h-3" />
+                              Anular
+                            </button>
+                          )}
                           <button
                             disabled={voidingId === s.id}
-                            onClick={() => handleVoidSale(s)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30 text-[11px] font-bold disabled:opacity-50"
-                            title="Anular factura y reintegrar inventario"
+                            onClick={() => handleDeleteSale(s)}
+                            className="inline-flex items-center gap-1 p-1 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold disabled:opacity-50"
+                            title="Eliminar factura permanentemente de la BD (Solo Admin)"
                           >
-                            <Ban className="w-3 h-3" />
-                            Anular
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        )}
+                        </div>
                       </td>
                     </tr>
                   ))}
