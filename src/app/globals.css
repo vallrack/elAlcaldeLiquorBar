@@ -18,6 +18,50 @@
   display: none;
 }
 
+/* Animaciones dinámicas de fondo y UI */
+@keyframes blobFloat {
+  0%, 100% {
+    transform: translate(0px, 0px) scale(1);
+  }
+  33% {
+    transform: translate(30px, -45px) scale(1.08);
+  }
+  66% {
+    transform: translate(-25px, 20px) scale(0.94);
+  }
+}
+
+@keyframes shake {
+  0%, 100% { transform: translateX(0); }
+  20%, 60% { transform: translateX(-6px); }
+  40%, 80% { transform: translateX(6px); }
+}
+
+@keyframes shimmerGlow {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+.animate-blob-1 {
+  animation: blobFloat 14s infinite ease-in-out;
+}
+
+.animate-blob-2 {
+  animation: blobFloat 18s infinite ease-in-out reverse;
+}
+
+.animate-blob-3 {
+  animation: blobFloat 22s infinite ease-in-out 3s;
+}
+
+.animate-shake {
+  animation: shake 0.4s ease-in-out;
+}
+
+.animate-spin-slow {
+  animation: shimmerGlow 20s linear infinite;
+}
+
 /* Estilos de impresión para formato de Impresora Térmica */
 @media print {
   @page {

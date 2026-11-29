@@ -1,0 +1,13 @@
+{
+	"appId": "com.alcaldeliquorbar.pos",
+	"appName": "Alcalde Liquor Bar",
+	"webDir": "public",
+	"bundledWebRuntime": false,
+	"server": {
+		"url": "https://el-alcalde-liquor-bar.vercel.app",
+		"cleartext": true
+	},
+	"android": {
+		"allowMixedContent": true
+	}
+}

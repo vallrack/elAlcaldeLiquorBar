@@ -1,0 +1,20 @@
+{
+  "name": "Alcalde Liquor Bar POS",
+  "short_name": "Alcalde POS",
+  "description": "Sistema POS y Toma de Pedidos para Alcalde Liquor Bar",
+  "start_url": "/login",
+  "id": "/login",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#0f172a",
+  "orientation": "portrait-primary",
+  "scope": "/",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
