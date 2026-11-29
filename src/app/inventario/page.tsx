@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { SidebarLayout } from '@/components/SidebarLayout';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
+import { QuickProductRegisterModal } from '@/components/QuickProductRegisterModal';
 import { buildProductQrValue, parseScannedCode } from '@/lib/qrPayload';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -132,6 +133,9 @@ export default function InventarioPage() {
   // Modal QR + Escáner
   const [qrProduct, setQrProduct] = useState<Product | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [quickRegisterBarcode, setQuickRegisterBarcode] = useState<string | null>(null);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -722,13 +726,49 @@ export default function InventarioPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-300 block mb-1">Código de Barras</label>
-                  <input
-                    type="text"
-                    value={editProduct.barcode ?? ''}
-                    onChange={(e) => setEditProduct((p) => ({ ...p!, barcode: e.target.value }))}
-                    placeholder="Auto si vacío"
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 outline-none focus:border-brand-500"
-                  />
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={editProduct.barcode ?? ''}
+                      onChange={(e) => setEditProduct((p) => ({ ...p!, barcode: e.target.value }))}
+                      placeholder="Auto si vacío"
+                      className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 outline-none focus:border-brand-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={lookupLoading || !editProduct.barcode?.trim()}
+                      onClick={async () => {
+                        const code = editProduct.barcode?.trim();
+                        if (!code) return;
+                        setLookupLoading(true);
+                        try {
+                          const res = await fetch(`/api/barcode-lookup?barcode=${encodeURIComponent(code)}`);
+                          if (res.ok) {
+                            const data = await res.json();
+                            if (data.found) {
+                              setEditProduct((p) => ({
+                                ...p!,
+                                name: p?.name ? p.name : (data.name || ''),
+                                presentation: data.presentation || p?.presentation || '750ml',
+                                image_url: data.imageUrl || p?.image_url || null,
+                              }));
+                            } else {
+                              alert('Código no encontrado en base de datos abierta. Ingresa los datos manualmente.');
+                            }
+                          }
+                        } catch {
+                          // noop
+                        } finally {
+                          setLookupLoading(false);
+                        }
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-[11px] font-bold text-amber-400 border border-slate-700 flex items-center gap-1 shrink-0"
+                      title="Buscar datos comerciales en internet"
+                    >
+                      {lookupLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                      Buscar
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="text-xs font-bold text-slate-300 block mb-1">Categoría</label>
@@ -1226,23 +1266,35 @@ export default function InventarioPage() {
           if (parsed.product) {
             openProductModal(parsed.product);
           } else {
-            // Abrir nuevo producto con el código ya pre-llenado
-            setEditProduct({
-              barcode: decoded,
-              active: true,
-              is_combo: false,
-              presentation: '750ml',
-              cost_price: 0,
-              sale_price: parsed.qrPrice ?? 0,
-              name: parsed.qrName ?? '',
-              stock: 0,
-              min_stock_alert: 5,
-            });
-            setComboComponents([]);
-            setModalOpen(true);
+            // Abrir modal de registro rápido con autofill comercial
+            setQuickRegisterBarcode(decoded);
           }
         }}
       />
+
+      {/* Modal de alta rápida con autofill desde internet */}
+      {quickRegisterBarcode && (
+        <QuickProductRegisterModal
+          open={Boolean(quickRegisterBarcode)}
+          initialBarcode={quickRegisterBarcode}
+          onClose={() => setQuickRegisterBarcode(null)}
+          profile={profile ? { id: '', full_name: profile.full_name, role: profile.role } : null}
+          onSuccess={async (newProduct) => {
+            await fetchProducts();
+            setQuickRegisterBarcode(null);
+            setToastMsg(`✓ "${newProduct.name}" registrado en inventario exitosamente.`);
+            setTimeout(() => setToastMsg(null), 4000);
+          }}
+        />
+      )}
+
+      {/* Toast flotante */}
+      {toastMsg && (
+        <div className="fixed bottom-6 right-6 z-50 bg-emerald-500 text-slate-950 font-bold px-4 py-2.5 rounded-xl shadow-2xl flex items-center gap-2 text-xs border border-emerald-400">
+          <Sparkles className="w-4 h-4" />
+          <span>{toastMsg}</span>
+        </div>
+      )}
     </SidebarLayout>
   );
 }

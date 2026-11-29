@@ -14,7 +14,9 @@ import { supabase } from '@/lib/supabaseClient';
 import { SidebarLayout } from '@/components/SidebarLayout';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
 import { ScannedProductModal } from '@/components/ScannedProductModal';
+import { QuickProductRegisterModal } from '@/components/QuickProductRegisterModal';
 import { parseScannedCode, ScannableProduct } from '@/lib/qrPayload';
+import { BarChart, MiniLineChart, LinePoint, BarChartItem } from '@/components/Charts';
 import {
   saveActiveCart,
   loadActiveCart,
@@ -47,9 +49,34 @@ import {
   Coins,
   DollarSign,
   Printer,
+  BarChart3,
+  TrendingUp,
+  PieChart,
+  Activity,
+  Sparkles,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { openWaiterShiftInDedicatedWindow } from '@/lib/printer';
+
+interface WaiterSaleItem {
+  id: string;
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+  products?: { name: string } | null;
+}
+
+interface WaiterSaleRecord {
+  id: string;
+  invoice_number: number | string;
+  table_or_reference: string;
+  total: number;
+  subtotal: number;
+  tip_amount: number;
+  status: string;
+  created_at: string;
+  sale_items?: WaiterSaleItem[];
+}
 
 interface Product {
   id: string;
@@ -133,16 +160,10 @@ export default function PedidosPage() {
   // Turno y ventas del Toma Pedidos
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [loadingShiftData, setLoadingShiftData] = useState(false);
-  const [waiterSales, setWaiterSales] = useState<{
-    id: string;
-    invoice_number: number;
-    table_or_reference: string;
-    total: number;
-    subtotal: number;
-    tip_amount: number;
-    status: string;
-    created_at: string;
-  }[]>([]);
+  const [shiftTab, setShiftTab] = useState<'stats' | 'calculator' | 'orders'>('stats');
+  const [statsProductMetric, setStatsProductMetric] = useState<'revenue' | 'qty'>('revenue');
+  const [quickRegisterBarcode, setQuickRegisterBarcode] = useState<string | null>(null);
+  const [waiterSales, setWaiterSales] = useState<WaiterSaleRecord[]>([]);
   const [baseSalary, setBaseSalary] = useState(() => {
     if (typeof window !== 'undefined') {
       return localStorage.getItem('alcalde_waiter_base_salary') || '40000';
@@ -243,13 +264,33 @@ export default function PedidosPage() {
       const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
       const { data, error } = await supabase
         .from('sales')
-        .select('id, invoice_number, table_or_reference, total, subtotal, tip_amount, status, created_at, waiter_id, created_by')
+        .select(`
+          id,
+          invoice_number,
+          table_or_reference,
+          total,
+          subtotal,
+          tip_amount,
+          status,
+          created_at,
+          waiter_id,
+          created_by,
+          sale_items (
+            id,
+            quantity,
+            unit_price,
+            subtotal,
+            products (
+              name
+            )
+          )
+        `)
         .or(`waiter_id.eq.${profile.id},created_by.eq.${profile.id}`)
         .gte('created_at', since)
         .order('created_at', { ascending: false });
 
       if (!error && data) {
-        setWaiterSales(data as any[]);
+        setWaiterSales(data as unknown as WaiterSaleRecord[]);
       }
     } catch {
       // ignore
@@ -294,6 +335,116 @@ export default function PedidosPage() {
       estimatedEarnings,
     };
   }, [waiterSales, commissionPercent, baseSalary]);
+
+  const waiterStats = useMemo(() => {
+    // 1. Puntos horarios para curva de tendencia (MiniLineChart)
+    const hourMap = new Map<string, { label: string; hourNum: number; value: number }>();
+
+    const chronoSales = [...waiterSales].sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
+
+    chronoSales.forEach((s) => {
+      const d = new Date(s.created_at);
+      const hourNum = d.getHours();
+      const hourKey = `${hourNum}:00`;
+      const ampm = hourNum >= 12 ? 'PM' : 'AM';
+      const displayHour = hourNum % 12 === 0 ? 12 : hourNum % 12;
+      const label = `${displayHour} ${ampm}`;
+
+      const prev = hourMap.get(hourKey) || { label, hourNum, value: 0 };
+      hourMap.set(hourKey, {
+        label,
+        hourNum,
+        value: prev.value + Number(s.total ?? s.subtotal ?? 0),
+      });
+    });
+
+    const hourlyPoints: LinePoint[] = Array.from(hourMap.values()).map((h) => ({
+      label: h.label,
+      value: h.value,
+    }));
+
+    let peakHour = '—';
+    let maxHourVal = 0;
+    hourMap.forEach((h) => {
+      if (h.value > maxHourVal) {
+        maxHourVal = h.value;
+        peakHour = `${h.label} ($${h.value.toLocaleString('es-CO')})`;
+      }
+    });
+
+    // 2. Top productos vendidos por este mesero (BarChart)
+    const productMap = new Map<string, { name: string; qty: number; revenue: number }>();
+    let totalItemsCount = 0;
+
+    waiterSales.forEach((s) => {
+      s.sale_items?.forEach((it) => {
+        const pName = it.products?.name || 'Bebida';
+        const q = Number(it.quantity || 0);
+        const sub = Number(it.subtotal || q * Number(it.unit_price || 0) || 0);
+        totalItemsCount += q;
+
+        const prev = productMap.get(pName) || { name: pName, qty: 0, revenue: 0 };
+        productMap.set(pName, {
+          name: pName,
+          qty: prev.qty + q,
+          revenue: prev.revenue + sub,
+        });
+      });
+    });
+
+    const topProductsRevenue: BarChartItem[] = Array.from(productMap.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 8)
+      .map((p) => ({
+        label: p.name,
+        value: p.revenue,
+      }));
+
+    const topProductsQty: BarChartItem[] = Array.from(productMap.values())
+      .sort((a, b) => b.qty - a.qty)
+      .slice(0, 8)
+      .map((p) => ({
+        label: p.name,
+        value: p.qty,
+        color: 'linear-gradient(90deg, #0ea5e9, #38bdf8)',
+      }));
+
+    // 3. Ventas por Mesa / Ubicación
+    const tableMap = new Map<string, { label: string; value: number }>();
+    waiterSales.forEach((s) => {
+      const tbl = s.table_or_reference || 'Sin mesa';
+      const prev = tableMap.get(tbl) || { label: tbl, value: 0 };
+      tableMap.set(tbl, {
+        label: tbl,
+        value: prev.value + Number(s.total ?? s.subtotal ?? 0),
+      });
+    });
+
+    const tableSales: BarChartItem[] = Array.from(tableMap.values())
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 6)
+      .map((t) => ({
+        label: t.label,
+        value: t.value,
+        color: 'linear-gradient(90deg, #10b981, #34d399)',
+      }));
+
+    const totalSalesAmount = waiterShiftMetrics.totalCompletedSold + waiterShiftMetrics.totalPendingSold;
+    const totalOrdersCount = waiterSales.length;
+    const avgTicket = totalOrdersCount > 0 ? Math.round(totalSalesAmount / totalOrdersCount) : 0;
+
+    return {
+      hourlyPoints,
+      peakHour,
+      topProductsRevenue,
+      topProductsQty,
+      tableSales,
+      totalItemsCount,
+      avgTicket,
+    };
+  }, [waiterSales, waiterShiftMetrics]);
 
   useEffect(() => {
     if (profile?.id) {
@@ -1095,24 +1246,25 @@ export default function PedidosPage() {
           </div>
         )}
 
-        {/* Modal: Mi Turno / Mis Ventas y Cálculo de Sueldo (Toma Pedidos) */}
+        {/* Modal: Mi Turno / Mis Ventas con Gráficos Estadísticos y Sueldo (Toma Pedidos) */}
         {showShiftModal && (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-            <div className="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-slate-900 border border-slate-700 w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden max-h-[94vh] flex flex-col">
+              {/* Header del Modal */}
               <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex justify-between items-center shrink-0">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-sky-500/20 border border-sky-500/30 flex items-center justify-center">
-                    <DollarSign className="w-5 h-5 text-sky-400" />
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center">
+                    <BarChart3 className="w-5 h-5 text-amber-400" />
                   </div>
                   <div>
                     <h3 className="font-extrabold text-sm text-slate-100 flex items-center gap-1.5">
-                      Mi Turno y Ventas
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                      Ventas y Rendimiento del Turno
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
                         {profile?.full_name || 'Toma Pedidos'}
                       </span>
                     </h3>
                     <p className="text-[10px] text-slate-400">
-                      Resumen del turno y cálculo estimado de pago
+                      Estadísticas gráficas en vivo, ventas por hora y liquidación
                     </p>
                   </div>
                 </div>
@@ -1146,7 +1298,7 @@ export default function PedidosPage() {
                     title="Imprimir comprobante térmico de mi turno"
                   >
                     <Printer className="w-3.5 h-3.5 text-sky-400" />
-                    <span className="hidden sm:inline">Imprimir Ticket</span>
+                    <span className="hidden sm:inline">Ticket Térmico</span>
                   </button>
                   <button
                     onClick={() => setShowShiftModal(false)}
@@ -1157,179 +1309,345 @@ export default function PedidosPage() {
                 </div>
               </div>
 
+              {/* Selector de pestañas */}
+              <div className="flex border-b border-slate-800 bg-slate-950/70 px-4 pt-2 gap-1.5 shrink-0 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => setShiftTab('stats')}
+                  className={`pb-2.5 px-3 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-all shrink-0 ${
+                    shiftTab === 'stats'
+                      ? 'border-amber-400 text-amber-400 font-extrabold'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  Gráficos y Estadísticas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShiftTab('calculator')}
+                  className={`pb-2.5 px-3 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-all shrink-0 ${
+                    shiftTab === 'calculator'
+                      ? 'border-sky-400 text-sky-400 font-extrabold'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Coins className="w-3.5 h-3.5" />
+                  Calculadora y Sueldo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShiftTab('orders')}
+                  className={`pb-2.5 px-3 text-xs font-bold flex items-center gap-1.5 border-b-2 transition-all shrink-0 ${
+                    shiftTab === 'orders'
+                      ? 'border-emerald-400 text-emerald-400 font-extrabold'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Receipt className="w-3.5 h-3.5" />
+                  Comandas ({waiterSales.length})
+                </button>
+              </div>
+
+              {/* Contenido scrolleable */}
               <div className="flex-1 overflow-y-auto p-4 space-y-4">
                 {loadingShiftData ? (
                   <div className="py-12 flex flex-col items-center justify-center text-slate-400 text-xs gap-2">
-                    <div className="w-6 h-6 border-2 border-sky-400 border-t-transparent rounded-full animate-spin" />
-                    <span>Cargando tus ventas del turno...</span>
+                    <div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin" />
+                    <span>Cargando tus métricas y ventas del turno...</span>
                   </div>
                 ) : (
                   <>
-                    {/* Tarjetas métricas */}
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                        <p className="text-[10px] text-slate-400 font-bold uppercase">Vendido y Cobrado</p>
-                        <p className="text-base font-black font-mono text-emerald-400 mt-0.5">
-                          ${waiterShiftMetrics.totalCompletedSold.toLocaleString('es-CO')}
-                        </p>
-                        <p className="text-[10px] text-slate-500">{waiterShiftMetrics.completedOrders.length} comandas cobradas</p>
-                      </div>
+                    {/* ── PESTAÑA 1: GRÁFICOS Y ESTADÍSTICAS ── */}
+                    {shiftTab === 'stats' && (
+                      <div className="space-y-4">
+                        {/* 4 KPIs Cards */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                            <p className="text-[10px] text-slate-400 font-bold uppercase">Total Facturado</p>
+                            <p className="text-base font-black font-mono text-emerald-400 mt-0.5">
+                              ${(waiterShiftMetrics.totalCompletedSold + waiterShiftMetrics.totalPendingSold).toLocaleString('es-CO')}
+                            </p>
+                            <p className="text-[10px] text-slate-500">{waiterSales.length} comandas</p>
+                          </div>
 
-                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
-                        <p className="text-[10px] text-slate-400 font-bold uppercase">Por Cobrar en Mesa</p>
-                        <p className="text-base font-black font-mono text-amber-400 mt-0.5">
-                          ${waiterShiftMetrics.totalPendingSold.toLocaleString('es-CO')}
-                        </p>
-                        <p className="text-[10px] text-slate-500">{waiterShiftMetrics.pendingOrdersForWaiter.length} comandas abiertas</p>
-                      </div>
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                            <p className="text-[10px] text-slate-400 font-bold uppercase">Ticket Promedio</p>
+                            <p className="text-base font-black font-mono text-amber-400 mt-0.5">
+                              ${waiterStats.avgTicket.toLocaleString('es-CO')}
+                            </p>
+                            <p className="text-[10px] text-slate-500">Por mesa atendida</p>
+                          </div>
 
-                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 col-span-2 sm:col-span-1">
-                        <p className="text-[10px] text-slate-400 font-bold uppercase">Propinas Generadas</p>
-                        <p className="text-base font-black font-mono text-sky-400 mt-0.5">
-                          ${waiterShiftMetrics.totalTipsCollected.toLocaleString('es-CO')}
-                        </p>
-                        <p className="text-[10px] text-slate-500">De tus mesas atendidas</p>
-                      </div>
-                    </div>
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                            <p className="text-[10px] text-slate-400 font-bold uppercase">Bebidas / Items</p>
+                            <p className="text-base font-black font-mono text-sky-400 mt-0.5">
+                              {waiterStats.totalItemsCount} u.
+                            </p>
+                            <p className="text-[10px] text-slate-500">Despachadas en turno</p>
+                          </div>
 
-                    {/* Calculadora de sueldo / pago del turno */}
-                    <div className="bg-gradient-to-br from-slate-950 to-sky-950/30 border border-sky-900/50 rounded-2xl p-4 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h4 className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                          <Coins className="w-4 h-4 text-sky-400" />
-                          Calculadora de Pago / Sueldo
-                        </h4>
-                        <span className="text-[10px] text-slate-400 font-semibold">Configuración de turno</span>
-                      </div>
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                            <p className="text-[10px] text-slate-400 font-bold uppercase">Hora Pico</p>
+                            <p className="text-xs font-black font-mono text-purple-300 mt-1 truncate">
+                              {waiterStats.peakHour}
+                            </p>
+                            <p className="text-[10px] text-slate-500">Mayor volumen</p>
+                          </div>
+                        </div>
 
-                      <div className="grid grid-cols-2 gap-3 text-xs">
-                        <div>
-                          <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                            Pago Base Turno ($)
-                          </label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="1000"
-                            value={baseSalary}
-                            onChange={(e) => {
-                              setBaseSalary(e.target.value);
-                              if (typeof window !== 'undefined') localStorage.setItem('alcalde_waiter_base_salary', e.target.value);
-                            }}
-                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 font-mono text-slate-100 font-bold outline-none focus:border-sky-500"
-                            placeholder="Ej: 40000"
+                        {/* Gráfico 1: Curva de ventas por hora */}
+                        <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4">
+                          <div className="flex items-center justify-between mb-3">
+                            <h4 className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                              <TrendingUp className="w-4 h-4 text-amber-400" />
+                              Ritmo y Curva de Ventas por Hora
+                            </h4>
+                            <span className="text-[10px] text-slate-400 font-mono">Tendencia del turno</span>
+                          </div>
+                          <MiniLineChart
+                            points={waiterStats.hourlyPoints}
+                            height={130}
+                            color="#f59e0b"
+                            formatValue={(v) => `$${v.toLocaleString('es-CO')}`}
                           />
                         </div>
 
-                        <div>
-                          <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                            % Comisión Ventas
-                          </label>
-                          <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            step="0.5"
-                            value={commissionPercent}
-                            onChange={(e) => {
-                              setCommissionPercent(e.target.value);
-                              if (typeof window !== 'undefined') localStorage.setItem('alcalde_waiter_commission_rate', e.target.value);
-                            }}
-                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 font-mono text-slate-100 font-bold outline-none focus:border-sky-500"
-                            placeholder="Ej: 10"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
-                        <div className="flex justify-between text-slate-400">
-                          <span>Base fija del turno:</span>
-                          <span className="font-mono text-slate-200">${Number(baseSalary || 0).toLocaleString('es-CO')}</span>
-                        </div>
-                        <div className="flex justify-between text-slate-400">
-                          <span>Comisión ({commissionPercent}% de ${waiterShiftMetrics.totalCompletedSold.toLocaleString('es-CO')}):</span>
-                          <span className="font-mono text-emerald-300">+${waiterShiftMetrics.commissionEarned.toLocaleString('es-CO')}</span>
-                        </div>
-                        <div className="flex justify-between text-slate-400">
-                          <span>Propinas voluntarias:</span>
-                          <span className="font-mono text-sky-300">+${waiterShiftMetrics.totalTipsCollected.toLocaleString('es-CO')}</span>
-                        </div>
-                        <div className="pt-2 border-t border-slate-800 flex justify-between items-baseline font-black">
-                          <span className="text-slate-200 text-sm">TOTAL ESTIMADO A COBRAR:</span>
-                          <span className="text-xl font-mono text-amber-400">
-                            ${waiterShiftMetrics.estimatedEarnings.toLocaleString('es-CO')}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Historial de comandas del mesero */}
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
-                          Comandas Atendidas Hoy ({waiterSales.length})
-                        </h4>
-                        <button
-                          type="button"
-                          onClick={fetchWaiterShiftData}
-                          className="text-[11px] text-sky-400 hover:underline"
-                        >
-                          Actualizar
-                        </button>
-                      </div>
-
-                      {waiterSales.length === 0 ? (
-                        <p className="text-xs text-slate-500 text-center py-6">
-                          No tienes comandas registradas en las últimas 24 horas.
-                        </p>
-                      ) : (
-                        <div className="space-y-1.5 max-h-56 overflow-y-auto">
-                          {waiterSales.map((sale) => {
-                            const isPaid = ['completada', 'paid', 'completed'].includes(sale.status);
-                            return (
-                              <div
-                                key={sale.id}
-                                className="bg-slate-950 border border-slate-800/80 rounded-xl p-2.5 flex items-center justify-between text-xs"
+                        {/* Gráfico 2: Top Productos Vendidos */}
+                        <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                            <h4 className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                              <ShoppingBag className="w-4 h-4 text-sky-400" />
+                              Tus Productos Más Vendidos
+                            </h4>
+                            <div className="flex bg-slate-900 p-0.5 rounded-lg border border-slate-800">
+                              <button
+                                type="button"
+                                onClick={() => setStatsProductMetric('revenue')}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                  statsProductMetric === 'revenue'
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
                               >
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-bold text-slate-200">
-                                      #{sale.invoice_number}
-                                    </span>
-                                    <span className="text-slate-400 truncate">
-                                      {sale.table_or_reference}
-                                    </span>
-                                    <span
-                                      className={`text-[9px] px-2 py-0.5 rounded-full font-bold uppercase ${
-                                        isPaid
-                                          ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-700/40'
-                                          : 'bg-amber-950/60 text-amber-400 border border-amber-700/40'
-                                      }`}
-                                    >
-                                      {isPaid ? 'Cobrada' : 'En mesa'}
-                                    </span>
-                                  </div>
-                                  <p className="text-[10px] text-slate-500 mt-0.5">
-                                    {new Date(sale.created_at).toLocaleTimeString('es-CO', {
-                                      hour: '2-digit',
-                                      minute: '2-digit',
-                                    })}
-                                    {sale.tip_amount > 0 && ` · Propina: $${sale.tip_amount.toLocaleString('es-CO')}`}
-                                  </p>
-                                </div>
-                                <span className="font-mono font-black text-slate-100 text-sm">
-                                  ${(sale.total ?? sale.subtotal ?? 0).toLocaleString('es-CO')}
-                                </span>
-                              </div>
-                            );
-                          })}
+                                Ingresos ($)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setStatsProductMetric('qty')}
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                  statsProductMetric === 'qty'
+                                    ? 'bg-sky-500 text-slate-950'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                Unidades
+                              </button>
+                            </div>
+                          </div>
+                          <BarChart
+                            items={
+                              statsProductMetric === 'revenue'
+                                ? waiterStats.topProductsRevenue
+                                : waiterStats.topProductsQty
+                            }
+                            formatValue={
+                              statsProductMetric === 'revenue'
+                                ? (v) => `$${v.toLocaleString('es-CO')}`
+                                : (v) => `${v} u.`
+                            }
+                            maxBars={6}
+                          />
                         </div>
-                      )}
-                    </div>
+
+                        {/* Gráfico 3: Mesas con mayor facturación */}
+                        {waiterStats.tableSales.length > 0 && (
+                          <div className="bg-slate-950/80 border border-slate-800 rounded-2xl p-4">
+                            <h4 className="text-xs font-bold text-slate-200 flex items-center gap-1.5 mb-3">
+                              <UtensilsCrossed className="w-4 h-4 text-emerald-400" />
+                              Tus Mesas y Zonas con Mayor Facturación
+                            </h4>
+                            <BarChart
+                              items={waiterStats.tableSales}
+                              formatValue={(v) => `$${v.toLocaleString('es-CO')}`}
+                              maxBars={5}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* ── PESTAÑA 2: CALCULADORA Y SUELDO ── */}
+                    {shiftTab === 'calculator' && (
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                            <p className="text-[10px] text-slate-400 font-bold uppercase">Vendido y Cobrado</p>
+                            <p className="text-base font-black font-mono text-emerald-400 mt-0.5">
+                              ${waiterShiftMetrics.totalCompletedSold.toLocaleString('es-CO')}
+                            </p>
+                            <p className="text-[10px] text-slate-500">{waiterShiftMetrics.completedOrders.length} comandas cobradas</p>
+                          </div>
+
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                            <p className="text-[10px] text-slate-400 font-bold uppercase">Por Cobrar en Mesa</p>
+                            <p className="text-base font-black font-mono text-amber-400 mt-0.5">
+                              ${waiterShiftMetrics.totalPendingSold.toLocaleString('es-CO')}
+                            </p>
+                            <p className="text-[10px] text-slate-500">{waiterShiftMetrics.pendingOrdersForWaiter.length} abiertas</p>
+                          </div>
+
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 col-span-2 sm:col-span-1">
+                            <p className="text-[10px] text-slate-400 font-bold uppercase">Propinas Generadas</p>
+                            <p className="text-base font-black font-mono text-sky-400 mt-0.5">
+                              ${waiterShiftMetrics.totalTipsCollected.toLocaleString('es-CO')}
+                            </p>
+                            <p className="text-[10px] text-slate-500">De tus mesas atendidas</p>
+                          </div>
+                        </div>
+
+                        <div className="bg-gradient-to-br from-slate-950 to-sky-950/30 border border-sky-900/50 rounded-2xl p-4 space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h4 className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                              <Coins className="w-4 h-4 text-sky-400" />
+                              Liquidación de Pago / Sueldo
+                            </h4>
+                            <span className="text-[10px] text-slate-400 font-semibold">Configuración de turno</span>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-3 text-xs">
+                            <div>
+                              <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                                Pago Base Turno ($)
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1000"
+                                value={baseSalary}
+                                onChange={(e) => {
+                                  setBaseSalary(e.target.value);
+                                  if (typeof window !== 'undefined') localStorage.setItem('alcalde_waiter_base_salary', e.target.value);
+                                }}
+                                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 font-mono text-slate-100 font-bold outline-none focus:border-sky-500"
+                                placeholder="Ej: 40000"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                                % Comisión Ventas
+                              </label>
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                step="0.5"
+                                value={commissionPercent}
+                                onChange={(e) => {
+                                  setCommissionPercent(e.target.value);
+                                  if (typeof window !== 'undefined') localStorage.setItem('alcalde_waiter_commission_rate', e.target.value);
+                                }}
+                                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 font-mono text-slate-100 font-bold outline-none focus:border-sky-500"
+                                placeholder="Ej: 10"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
+                            <div className="flex justify-between text-slate-400">
+                              <span>Base fija del turno:</span>
+                              <span className="font-mono text-slate-200">${Number(baseSalary || 0).toLocaleString('es-CO')}</span>
+                            </div>
+                            <div className="flex justify-between text-slate-400">
+                              <span>Comisión ({commissionPercent}% de ${waiterShiftMetrics.totalCompletedSold.toLocaleString('es-CO')}):</span>
+                              <span className="font-mono text-emerald-300">+${waiterShiftMetrics.commissionEarned.toLocaleString('es-CO')}</span>
+                            </div>
+                            <div className="flex justify-between text-slate-400">
+                              <span>Propinas voluntarias:</span>
+                              <span className="font-mono text-sky-300">+${waiterShiftMetrics.totalTipsCollected.toLocaleString('es-CO')}</span>
+                            </div>
+                            <div className="pt-2 border-t border-slate-800 flex justify-between items-baseline font-black">
+                              <span className="text-slate-200 text-sm">TOTAL ESTIMADO A COBRAR:</span>
+                              <span className="text-xl font-mono text-amber-400">
+                                ${waiterShiftMetrics.estimatedEarnings.toLocaleString('es-CO')}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* ── PESTAÑA 3: COMANDAS DEL TURNO ── */}
+                    {shiftTab === 'orders' && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                            Comandas Atendidas Hoy ({waiterSales.length})
+                          </h4>
+                          <button
+                            type="button"
+                            onClick={fetchWaiterShiftData}
+                            className="text-[11px] text-sky-400 hover:underline"
+                          >
+                            Actualizar
+                          </button>
+                        </div>
+
+                        {waiterSales.length === 0 ? (
+                          <p className="text-xs text-slate-500 text-center py-6">
+                            No tienes comandas registradas en las últimas 24 horas.
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5 max-h-96 overflow-y-auto">
+                            {waiterSales.map((sale) => {
+                              const isPaid = ['completada', 'paid', 'completed'].includes(sale.status);
+                              return (
+                                <div
+                                  key={sale.id}
+                                  className="bg-slate-950 border border-slate-800/80 rounded-xl p-2.5 flex items-center justify-between text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-bold text-slate-200">
+                                        #{sale.invoice_number}
+                                      </span>
+                                      <span className="text-slate-400 truncate">
+                                        {sale.table_or_reference}
+                                      </span>
+                                      <span
+                                        className={`text-[9px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                                          isPaid
+                                            ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-700/40'
+                                            : 'bg-amber-950/60 text-amber-400 border border-amber-700/40'
+                                        }`}
+                                      >
+                                        {isPaid ? 'Cobrada' : 'En mesa'}
+                                      </span>
+                                    </div>
+                                    <p className="text-[10px] text-slate-500 mt-0.5">
+                                      {new Date(sale.created_at).toLocaleTimeString('es-CO', {
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                      })}
+                                      {sale.tip_amount > 0 && ` · Propina: $${sale.tip_amount.toLocaleString('es-CO')}`}
+                                    </p>
+                                  </div>
+                                  <span className="font-mono font-black text-slate-100 text-sm">
+                                    ${(sale.total ?? sale.subtotal ?? 0).toLocaleString('es-CO')}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>
                 )}
               </div>
 
+              {/* Footer */}
               <div className="px-5 py-3 bg-slate-950 border-t border-slate-800 flex justify-between items-center shrink-0">
                 <button
                   type="button"
@@ -1412,10 +1730,39 @@ export default function PedidosPage() {
               raw: decoded,
             });
           } else {
-            showToast(`Código no encontrado en catálogo: ${decoded}`);
+            setQuickRegisterBarcode(decoded);
           }
         }}
       />
+
+      {/* Modal de alta rápida en inventario desde escáner de comanda */}
+      {quickRegisterBarcode && (
+        <QuickProductRegisterModal
+          open={Boolean(quickRegisterBarcode)}
+          initialBarcode={quickRegisterBarcode}
+          onClose={() => setQuickRegisterBarcode(null)}
+          profile={profile}
+          onSuccess={async (newProduct) => {
+            await fetchProducts();
+            addProduct(
+              {
+                id: newProduct.id,
+                barcode: newProduct.barcode,
+                name: newProduct.name,
+                presentation: newProduct.presentation,
+                sale_price: newProduct.sale_price,
+                stock: newProduct.stock,
+                is_combo: newProduct.is_combo,
+                category_id: newProduct.category_id,
+                categories: newProduct.category_name ? { name: newProduct.category_name } : null,
+              },
+              1
+            );
+            setQuickRegisterBarcode(null);
+            showToast(`✓ ${newProduct.name} registrado en inventario y agregado al pedido`);
+          }}
+        />
+      )}
 
       {/* Info del producto escaneado */}
       <ScannedProductModal

@@ -62,6 +62,7 @@ import {
 import { useRouter } from 'next/navigation';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
 import { ScannedProductModal } from '@/components/ScannedProductModal';
+import { QuickProductRegisterModal } from '@/components/QuickProductRegisterModal';
 import { parseScannedCode, ScannableProduct } from '@/lib/qrPayload';
 
 /* ── Types ───────────────────────────────────────────────────────────────── */
@@ -253,6 +254,7 @@ export default function POSPage() {
   // Scanner & Propinas
   const [tipAmount, setTipAmount]           = useState('');
   const [scannerOpen, setScannerOpen]       = useState(false);
+  const [quickRegisterBarcode, setQuickRegisterBarcode] = useState<string | null>(null);
   const [scannedInfo, setScannedInfo]       = useState<{
     product: Product;
     qrPrice?: number;
@@ -509,7 +511,8 @@ export default function POSPage() {
   function handleScannedCode(rawText: string) {
     const parsed = parseScannedCode(rawText, products);
     if (!parsed.product) {
-      alert(`Código "${rawText}" no encontrado en el inventario.`);
+      // Código comercial o nuevo no registrado: abrir alta rápida
+      setQuickRegisterBarcode(rawText);
       return;
     }
     setScannedInfo({
@@ -2248,6 +2251,31 @@ export default function POSPage() {
           onScan={(decoded) => {
             setScannerOpen(false);
             handleScannedCode(decoded);
+          }}
+        />
+      )}
+
+      {/* ── Modal de alta rápida de producto no encontrado ── */}
+      {quickRegisterBarcode && (
+        <QuickProductRegisterModal
+          open={Boolean(quickRegisterBarcode)}
+          initialBarcode={quickRegisterBarcode}
+          onClose={() => setQuickRegisterBarcode(null)}
+          profile={profile}
+          onSuccess={async (newProduct) => {
+            await fetchProducts();
+            addToCart({
+              id: newProduct.id,
+              barcode: newProduct.barcode,
+              name: newProduct.name,
+              presentation: newProduct.presentation,
+              sale_price: newProduct.sale_price,
+              stock: newProduct.stock,
+              is_combo: newProduct.is_combo,
+              category_name: newProduct.category_name,
+              image_url: newProduct.image_url,
+            }, 1);
+            setQuickRegisterBarcode(null);
           }}
         />
       )}
