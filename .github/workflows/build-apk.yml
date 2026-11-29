@@ -29,10 +29,12 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Aceptar licencias e instalar Android SDK 36
+      - name: Instalar Android SDK 36 y Aceptar Licencias
         run: |
+          echo "=== Instalando platforms;android-36 y build-tools;36.0.0 ==="
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --install "platforms;android-36" "build-tools;36.0.0" || true
+          echo "=== Aceptando todas las licencias del SDK ==="
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
 
       - name: Instalar Dependencias de Node
         run: |
@@ -44,9 +46,17 @@ jobs:
 
       - name: Compilar APK Debug con Gradle
         run: |
+          set -o pipefail
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../gradle_build.log || { echo "=== GRADLE FALLO ==="; tail -n 120 ../gradle_build.log; exit 1; }
+
+      - name: Subir log de error si falla Gradle
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-error-log
+          path: gradle_build.log
 
       - name: Localizar y copiar APK
         run: |
