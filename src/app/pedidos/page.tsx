@@ -70,21 +70,26 @@ interface PendingTableOrder {
   created_at: string;
 }
 
-const MESAS = [
-  { id: 'mostrador', label: 'Mostrador', icon: '🏪' },
-  { id: 'mesa-1',    label: 'Mesa 1',    icon: '🪑' },
-  { id: 'mesa-2',    label: 'Mesa 2',    icon: '🪑' },
-  { id: 'mesa-3',    label: 'Mesa 3',    icon: '🪑' },
-  { id: 'mesa-4',    label: 'Mesa 4',    icon: '🪑' },
-  { id: 'mesa-5',    label: 'Mesa 5',    icon: '🪑' },
-  { id: 'mesa-6',    label: 'Mesa 6',    icon: '🪑' },
-  { id: 'barra-1',   label: 'Barra 1',   icon: '🍺' },
-  { id: 'barra-2',   label: 'Barra 2',   icon: '🍺' },
-  { id: 'barra-3',   label: 'Barra 3',   icon: '🍺' },
-  { id: 'vip',       label: 'VIP',       icon: '⭐' },
-  { id: 'terraza',   label: 'Terraza',   icon: '🌿' },
-  { id: 'privada',   label: 'Sala Privada', icon: '🔒' },
-  { id: 'llevar',    label: 'Para Llevar', icon: '📦' },
+export interface MesaItem {
+  id: string;
+  label: string;
+  zone?: string;
+  icon: string;
+}
+
+const DEFAULT_MESAS: MesaItem[] = [
+  { id: 'mostrador', label: 'Mostrador', zone: 'Principal', icon: '🏪' },
+  { id: 'mesa-1',    label: 'Mesa 1',    zone: 'Principal', icon: '🪑' },
+  { id: 'mesa-2',    label: 'Mesa 2',    zone: 'Principal', icon: '🪑' },
+  { id: 'mesa-3',    label: 'Mesa 3',    zone: 'Principal', icon: '🪑' },
+  { id: 'mesa-4',    label: 'Mesa 4',    zone: 'Principal', icon: '🪑' },
+  { id: 'mesa-5',    label: 'Mesa 5',    zone: 'Principal', icon: '🪑' },
+  { id: 'mesa-6',    label: 'Mesa 6',    zone: 'Principal', icon: '🪑' },
+  { id: 'barra-1',   label: 'Barra 1',   zone: 'Barra',     icon: '🍺' },
+  { id: 'barra-2',   label: 'Barra 2',   zone: 'Barra',     icon: '🍺' },
+  { id: 'barra-3',   label: 'Barra 3',   zone: 'Barra',     icon: '🍺' },
+  { id: 'vip',       label: 'VIP',       zone: 'VIP',       icon: '⭐' },
+  { id: 'terraza',   label: 'Terraza',   zone: 'Terraza',   icon: '🌿' },
 ];
 
 export default function PedidosPage() {
@@ -95,7 +100,8 @@ export default function PedidosPage() {
   const [categories, setCategories]   = useState<Category[]>([]);
   const [pendingOrders, setPendingOrders] = useState<PendingTableOrder[]>([]);
   const [cart, setCart]               = useState<CartItem[]>([]);
-  const [mesa, setMesa]               = useState(MESAS[1]); // Mesa 1 por defecto
+  const [mesas, setMesas]             = useState<MesaItem[]>(DEFAULT_MESAS);
+  const [mesa, setMesa]               = useState<MesaItem>(DEFAULT_MESAS[0]); // Mostrador por defecto
   const [customerName, setCustomerName] = useState('');
   const [search, setSearch]           = useState('');
   const [activeCat, setActiveCat]     = useState<string | null>(null);
@@ -115,6 +121,38 @@ export default function PedidosPage() {
   const subtotal = cart.reduce((s, it) => s + it.price * it.quantity, 0);
   const total = subtotal + Math.max(0, Number(tipAmount || 0));
   const cartCount = cart.reduce((s, it) => s + it.quantity, 0);
+
+  const fetchMesas = useCallback(async () => {
+    try {
+      const { data, error } = await supabase
+        .from('tables')
+        .select('id, name, zone, display_order, active')
+        .eq('active', true)
+        .order('display_order', { ascending: true });
+
+      if (!error && data && data.length > 0) {
+        const mapped: MesaItem[] = data.map((t) => {
+          let icon = '🪑';
+          const lower = (t.name + ' ' + (t.zone ?? '')).toLowerCase();
+          if (lower.includes('mostrador') || lower.includes('caja')) icon = '🏪';
+          else if (lower.includes('barra')) icon = '🍺';
+          else if (lower.includes('vip')) icon = '⭐';
+          else if (lower.includes('terraza')) icon = '🌿';
+          else if (lower.includes('privad')) icon = '🔒';
+          return {
+            id: t.id,
+            label: t.name,
+            zone: t.zone,
+            icon,
+          };
+        });
+        setMesas(mapped);
+        setMesa((prev) => mapped.find((m) => m.label === prev?.label) ?? mapped[0]);
+      }
+    } catch {
+      // Si la tabla aún no existe, usa DEFAULT_MESAS
+    }
+  }, []);
 
   const fetchPending = useCallback(async () => {
     const { data } = await supabase
@@ -155,13 +193,14 @@ export default function PedidosPage() {
       const saved = await loadActiveCart();
       if (saved.length) setCart(saved);
 
-      await Promise.all([fetchProducts(), fetchCategories(), fetchPending()]);
+      await Promise.all([fetchProducts(), fetchCategories(), fetchPending(), fetchMesas()]);
     })();
 
     const channel = supabase
       .channel('pedidos-realtime')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => fetchProducts())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, () => fetchPending())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tables' }, () => fetchMesas())
       .subscribe();
 
     return () => {
@@ -247,12 +286,22 @@ export default function PedidosPage() {
         await enqueueOfflineOrder(payload);
         showToast('Sin internet — comanda guardada localmente.');
       } else {
-        const { error } = await supabase.rpc('create_order', {
+        let { error } = await supabase.rpc('create_order', {
           p_idempotency_key: payload.idempotency_key,
           p_table_or_reference: payload.table_or_reference,
           p_items: payload.items,
           p_tip: tip,
         });
+
+        if (error && (error.message?.includes('p_tip') || error.code === 'PGRST202' || error.message?.includes('schema cache'))) {
+          const retry = await supabase.rpc('create_order', {
+            p_idempotency_key: payload.idempotency_key,
+            p_table_or_reference: payload.table_or_reference,
+            p_items: payload.items,
+          });
+          error = retry.error;
+        }
+
         if (error) throw error;
         showToast(`✓ Comanda enviada a Caja — ${tableRef}`);
         await fetchPending();
@@ -263,12 +312,16 @@ export default function PedidosPage() {
       setCustomerName('');
       setTipAmount('');
       setShowCart(false);
-    } catch {
+    } catch (err: unknown) {
+      console.error('[pedidos] Error al enviar comanda:', err);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const e = err as any;
+      const errorMsg = e?.message || e?.details || (err instanceof Error ? err.message : '');
       await enqueueOfflineOrder(payload);
       await clearActiveCart();
       setCart([]);
       setTipAmount('');
-      showToast('Error de red — comanda respaldada localmente.');
+      showToast(errorMsg ? `Aviso: ${errorMsg} — guardada offline` : 'Error de red — comanda respaldada localmente.');
     } finally {
       setSending(false);
     }
@@ -341,7 +394,7 @@ export default function PedidosPage() {
         {/* Selector de mesa con conteo de pedidos activos */}
         <div className="shrink-0 bg-slate-900/40 border-b border-slate-800 px-3 py-2">
           <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
-            {MESAS.map((m) => {
+            {mesas.map((m) => {
               const activeCount = countOrdersForMesa(m.label);
               return (
                 <button

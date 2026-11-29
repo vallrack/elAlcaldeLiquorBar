@@ -206,6 +206,7 @@ export default function POSPage() {
     qrPrice?: number;
     raw: string;
   } | null>(null);
+  const [registeredTables, setRegisteredTables] = useState<string[]>([]);
 
   const subtotal = cart.reduce((acc, it) => acc + it.price * it.quantity, 0);
   const netTotal = Math.max(0, subtotal - Number(discount || 0)) + Number(tipAmount || 0);
@@ -259,6 +260,21 @@ export default function POSPage() {
     }
   }, []);
 
+  const fetchTables = useCallback(async () => {
+    try {
+      const { data } = await supabase
+        .from('tables')
+        .select('name')
+        .eq('active', true)
+        .order('display_order');
+      if (data && data.length > 0) {
+        setRegisteredTables(data.map((t) => t.name));
+      }
+    } catch {
+      // Tabla tables opcional si no se ha ejecutado migración aún
+    }
+  }, []);
+
   /* ── Bootstrap ─────────────────────────────────────────────────────────── */
   useEffect(() => {
     setIsOnline(navigator.onLine);
@@ -303,11 +319,12 @@ export default function POSPage() {
         .maybeSingle();
       if (sess) setActiveSessionId(sess.id);
 
-      await Promise.all([fetchProducts(), fetchPending(), fetchFiados()]);
+      await Promise.all([fetchProducts(), fetchPending(), fetchFiados(), fetchTables()]);
     })();
 
     const channel = supabase
       .channel('pos-realtime-v3')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'tables' }, () => fetchTables())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => fetchProducts())
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'sales' }, (payload) => {
         const newId = payload.new?.id as string;
@@ -961,12 +978,18 @@ export default function POSPage() {
                 </div>
                 <div className="flex items-center gap-1.5">
                   <input
+                    list="pos-tables-list"
                     type="text"
                     value={reference}
                     onChange={(e) => setReference(e.target.value)}
                     placeholder="Mesa / Barra"
-                    className="px-2 py-1 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-200 w-24 outline-none focus:border-brand-500"
+                    className="px-2 py-1 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-200 w-28 outline-none focus:border-brand-500 font-semibold"
                   />
+                  <datalist id="pos-tables-list">
+                    {registeredTables.map((t) => (
+                      <option key={t} value={t} />
+                    ))}
+                  </datalist>
                   {cart.length > 0 && (
                     <button onClick={() => updateCart([])} className="p-1 rounded text-rose-400 hover:bg-rose-950/40" title="Vaciar">
                       <Trash2 className="w-3.5 h-3.5" />

@@ -52,12 +52,21 @@ export async function flushOfflineOrders(): Promise<{ synced: number; remaining:
   let synced = 0;
 
   for (const order of queue) {
-    const { error } = await supabase.rpc('create_order', {
+    let { error } = await supabase.rpc('create_order', {
       p_idempotency_key: order.idempotency_key,
       p_table_or_reference: order.table_or_reference,
       p_items: order.items,
       p_tip: order.tip_amount ?? 0,
     });
+
+    if (error && (error.message?.includes('p_tip') || error.code === 'PGRST202' || error.message?.includes('schema cache'))) {
+      const retry = await supabase.rpc('create_order', {
+        p_idempotency_key: order.idempotency_key,
+        p_table_or_reference: order.table_or_reference,
+        p_items: order.items,
+      });
+      error = retry.error;
+    }
 
     if (error) {
       failed.push(order);

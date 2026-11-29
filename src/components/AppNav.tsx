@@ -17,6 +17,7 @@ import {
   CreditCard,
   Menu,
   X,
+  LayoutGrid,
 } from 'lucide-react';
 
 interface AppNavProps {
@@ -64,6 +65,13 @@ export function AppNav({ role, fullName }: AppNavProps) {
       icon: Users,
       roles: ['super_admin', 'admin'],
       color: 'text-purple-400',
+    },
+    {
+      href: '/mesas',
+      label: 'Mesas / Zonas',
+      icon: LayoutGrid,
+      roles: ['super_admin', 'admin'],
+      color: 'text-teal-400',
     },
     {
       href: '/caja',
