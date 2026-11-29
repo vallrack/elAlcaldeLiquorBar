@@ -23,6 +23,11 @@ import {
   flushOfflineOrders,
 } from '@/lib/offlineQueue';
 import { printThermalReceipt, ReceiptData } from '@/lib/printer';
+import {
+  autoCloseExpiredCashSessions,
+  getCashAutoCloseSettings,
+  CashAutoCloseSettings,
+} from '@/lib/cashAutoClose';
 import { ThermalReceipt } from '@/components/ThermalReceipt';
 import { SidebarLayout } from '@/components/SidebarLayout';
 import {
@@ -50,6 +55,9 @@ import {
   Camera,
   HeartHandshake,
   Wine,
+  Lock,
+  Timer,
+  Receipt,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
@@ -110,6 +118,28 @@ interface CheckoutTarget {
   saleIds: string[];
   subtotal: number;
   orders: PendingOrder[];
+}
+
+interface ActiveCashSession {
+  id: string;
+  initial_cash: number;
+  expected_cash: number | null;
+  opened_at: string;
+}
+
+interface CompletedInvoiceRow {
+  id: string;
+  invoice_number: number;
+  table_or_reference: string;
+  payment_method: string | null;
+  subtotal: number;
+  discount: number;
+  tip_amount: number;
+  total: number;
+  cash_received: number | null;
+  change_given: number | null;
+  completed_at: string | null;
+  created_at: string;
 }
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
@@ -178,6 +208,27 @@ export default function POSPage() {
   const [newFiadoName, setNewFiadoName]   = useState('');
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [activeSession, setActiveSession] = useState<ActiveCashSession | null>(null);
+  const [autoCloseCfg, setAutoCloseCfg] = useState<CashAutoCloseSettings>({
+    auto_close_enabled: true,
+    auto_close_time: '03:00',
+    timezone: 'America/Bogota',
+  });
+  const [autoCloseBanner, setAutoCloseBanner] = useState<string | null>(null);
+  const [closeCashModalOpen, setCloseCashModalOpen] = useState(false);
+  const [openCashModalOpen, setOpenCashModalOpen] = useState(false);
+  const [closeActualCash, setCloseActualCash] = useState('');
+  const [closeCashNotes, setCloseCashNotes] = useState('');
+  const [openInitialCash, setOpenInitialCash] = useState('');
+  const [cashActionBusy, setCashActionBusy] = useState(false);
+  const [cashModalError, setCashModalError] = useState<string | null>(null);
+
+  // Modal de facturas por mesa
+  const [invoicesModalOpen, setInvoicesModalOpen] = useState(false);
+  const [recentInvoices, setRecentInvoices] = useState<CompletedInvoiceRow[]>([]);
+  const [loadingInvoices, setLoadingInvoices] = useState(false);
+  const [invoiceTableFilter, setInvoiceTableFilter] = useState<string>('TODAS');
+
   const [isOnline, setIsOnline]           = useState(true);
   const [processing, setProcessing]       = useState(false);
   const [lastReceipt, setLastReceipt]     = useState<ReceiptData | null>(null);
@@ -276,6 +327,24 @@ export default function POSPage() {
     }
   }, []);
 
+  const fetchActiveSession = useCallback(async () => {
+    const { data: sess } = await supabase
+      .from('cash_sessions')
+      .select('id, initial_cash, expected_cash, opened_at')
+      .in('status', ['abierta', 'open'])
+      .order('opened_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (sess) {
+      setActiveSessionId(sess.id);
+      setActiveSession(sess as ActiveCashSession);
+    } else {
+      setActiveSessionId(null);
+      setActiveSession(null);
+    }
+  }, []);
+
   /* ── Bootstrap ─────────────────────────────────────────────────────────── */
   useEffect(() => {
     setIsOnline(navigator.onLine);
@@ -311,15 +380,18 @@ export default function POSPage() {
         return;
       }
 
-      const { data: sess } = await supabase
-        .from('cash_sessions')
-        .select('id')
-        .eq('status', 'abierta')
-        .order('opened_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (sess) setActiveSessionId(sess.id);
+      const [autoRes, cfg] = await Promise.all([
+        autoCloseExpiredCashSessions(),
+        getCashAutoCloseSettings(),
+      ]);
+      setAutoCloseCfg(cfg);
+      if (autoRes.closed_count > 0) {
+        setAutoCloseBanner(
+          `Se cerró automáticamente ${autoRes.closed_count} turno(s) vencido(s) por horario (${autoRes.auto_close_time} hora Colombia).`
+        );
+      }
 
+      await fetchActiveSession();
       await Promise.all([fetchProducts(), fetchPending(), fetchFiados(), fetchTables()]);
     })();
 
@@ -339,15 +411,8 @@ export default function POSPage() {
         fetchPending();
         setSummaryTick((t) => t + 1);
       })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_sessions' }, async () => {
-        const { data: sess } = await supabase
-          .from('cash_sessions')
-          .select('id')
-          .eq('status', 'abierta')
-          .order('opened_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        setActiveSessionId(sess?.id ?? null);
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_sessions' }, () => {
+        void fetchActiveSession();
       })
       .subscribe();
 
@@ -355,13 +420,25 @@ export default function POSPage() {
       if (navigator.onLine) fetchPending();
     }, 20_000);
 
+    const autoClosePoll = setInterval(async () => {
+      if (!navigator.onLine) return;
+      const res = await autoCloseExpiredCashSessions();
+      if (res.closed_count > 0) {
+        setAutoCloseBanner(
+          `Turno cerrado automáticamente por horario cumplido (${res.auto_close_time} hora Colombia).`
+        );
+        await fetchActiveSession();
+      }
+    }, 60_000);
+
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       supabase.removeChannel(channel);
       clearInterval(poll);
+      clearInterval(autoClosePoll);
     };
-  }, [router, fetchProducts, fetchPending, fetchFiados]);
+  }, [router, fetchProducts, fetchPending, fetchFiados, fetchTables, fetchActiveSession]);
 
   useEffect(() => {
     setTableGroups(groupByTable(pendingOrders, newOrderIds));
@@ -750,6 +827,21 @@ export default function POSPage() {
           .eq('id', order.id)
           .eq('status', 'pendiente');
         if (updErr) throw updErr;
+        await supabase.from('audit_logs').insert({
+          user_id: profile?.id ?? null,
+          action: 'CANCEL_PENDING_ORDER',
+          target_entity: 'sales',
+          target_id: order.id,
+          details: {
+            invoice: order.invoice_number,
+            table: order.table_or_reference,
+            subtotal: order.subtotal,
+            total: order.subtotal,
+            role: profile?.role,
+            actor_name: profile?.full_name,
+          },
+          reason: 'Anulada desde Caja POS por ' + (profile?.full_name || 'cajero'),
+        });
       }
       setNewOrderIds((prev) => {
         const next = new Set(prev);
@@ -778,6 +870,22 @@ export default function POSPage() {
         p_reason: 'Eliminada desde Caja POS por ' + (profile?.full_name || 'admin'),
       });
       if (error) {
+        await supabase.from('audit_logs').insert({
+          user_id: profile?.id ?? null,
+          action: 'DELETE_ORDER',
+          target_entity: 'sales',
+          target_id: order.id,
+          details: {
+            invoice: order.invoice_number,
+            table: order.table_or_reference,
+            subtotal: order.subtotal,
+            total: order.subtotal,
+            status_before_delete: 'pendiente',
+            role: profile?.role,
+            actor_name: profile?.full_name,
+          },
+          reason: 'Eliminada desde Caja POS por ' + (profile?.full_name || 'admin'),
+        });
         await supabase.from('sale_items').delete().eq('sale_id', order.id);
         const { error: delErr } = await supabase.from('sales').delete().eq('id', order.id);
         if (delErr) throw error;
@@ -832,6 +940,163 @@ export default function POSPage() {
     }
   }
 
+  /* ── Apertura y Cierre rápido de Caja desde POS ──────────────────────────── */
+  async function handleQuickOpenCash(e: React.FormEvent) {
+    e.preventDefault();
+    if (!profile) return;
+    setCashActionBusy(true);
+    setCashModalError(null);
+    const initial = Number(openInitialCash || 0);
+    const { error: err } = await supabase.from('cash_sessions').insert({
+      cashier_id: profile.id,
+      user_id: profile.id,
+      initial_cash: initial,
+      expected_cash: initial,
+      status: 'abierta',
+    });
+    setCashActionBusy(false);
+    if (err) {
+      setCashModalError(err.message);
+      return;
+    }
+    setOpenInitialCash('');
+    setOpenCashModalOpen(false);
+    await fetchActiveSession();
+  }
+
+  async function handleQuickCloseCash(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeSession) return;
+    setCashActionBusy(true);
+    setCashModalError(null);
+    const actual = Number(closeActualCash || 0);
+    const expected = Number(activeSession.expected_cash ?? activeSession.initial_cash ?? 0);
+    const diff = actual - expected;
+
+    const { error: err } = await supabase.rpc('close_cash_session', {
+      p_session_id: activeSession.id,
+      p_actual_cash: actual,
+      p_notes: closeCashNotes,
+    });
+    if (err) {
+      const { error: updErr } = await supabase
+        .from('cash_sessions')
+        .update({
+          status: 'cerrada',
+          closed_at: new Date().toISOString(),
+          actual_cash: actual,
+          difference: diff,
+          notes: closeCashNotes || 'Cierre manual desde Caja POS',
+        })
+        .eq('id', activeSession.id);
+      if (updErr) {
+        setCashModalError(err.message);
+        setCashActionBusy(false);
+        return;
+      }
+    }
+
+    setCashActionBusy(false);
+    setCloseCashModalOpen(false);
+    setCloseActualCash('');
+    setCloseCashNotes('');
+    setAutoCloseBanner(`✓ Turno cerrado correctamente. Diferencia de arqueo: ${fmt(diff)}`);
+    await fetchActiveSession();
+  }
+
+  /* ── Imprimir pre-cuenta / factura de una mesa o comanda pendiente ───────── */
+  async function handlePrintTableBill(label: string, orders: PendingOrder[]) {
+    setProcessing(true);
+    try {
+      const allItems: { name: string; quantity: number; subtotal: number }[] = [];
+      let totalTip = 0;
+      let subSum = 0;
+
+      for (const ord of orders) {
+        const items = ord.items ?? (await fetchOrderItems(ord.id));
+        for (const it of items) {
+          allItems.push({
+            name: it.products?.name ?? 'Producto',
+            quantity: it.quantity,
+            subtotal: it.subtotal,
+          });
+        }
+        subSum += Number(ord.subtotal ?? 0);
+        totalTip += Number(ord.tip_amount ?? 0);
+      }
+
+      const receipt: ReceiptData = {
+        invoice_number: orders.map((o) => `#${o.invoice_number}`).join(', '),
+        date: new Date().toLocaleString('es-CO'),
+        cashier: profile?.full_name ?? 'Caja',
+        reference: label,
+        payment_method: 'pendiente',
+        items: allItems,
+        subtotal: subSum,
+        discount: 0,
+        tip: totalTip,
+        total: subSum + totalTip,
+        is_pre_cuenta: true,
+      };
+
+      setLastReceipt(receipt);
+      setTimeout(async () => {
+        const res = await printThermalReceipt(receipt);
+        setPrintMethod(res.method);
+      }, 100);
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  /* ── Cargar e imprimir facturas ya cobradas según la mesa ────────────────── */
+  async function openInvoicesModal() {
+    setInvoicesModalOpen(true);
+    setLoadingInvoices(true);
+    const { data } = await supabase
+      .from('sales')
+      .select(
+        'id, invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, cash_received, change_given, completed_at, created_at'
+      )
+      .in('status', ['completada', 'paid'])
+      .order('completed_at', { ascending: false })
+      .limit(80);
+    setRecentInvoices((data ?? []) as CompletedInvoiceRow[]);
+    setLoadingInvoices(false);
+  }
+
+  async function handlePrintCompletedInvoice(inv: CompletedInvoiceRow) {
+    setProcessing(true);
+    try {
+      const items = await fetchOrderItems(inv.id);
+      const receipt: ReceiptData = {
+        invoice_number: inv.invoice_number,
+        date: new Date(inv.completed_at ?? inv.created_at).toLocaleString('es-CO'),
+        cashier: profile?.full_name ?? 'Caja',
+        reference: inv.table_or_reference,
+        payment_method: inv.payment_method ?? 'efectivo',
+        items: items.map((i) => ({
+          name: i.products?.name ?? 'Producto',
+          quantity: i.quantity,
+          subtotal: i.subtotal,
+        })),
+        subtotal: Number(inv.subtotal ?? inv.total ?? 0),
+        discount: Number(inv.discount ?? 0),
+        tip: Number(inv.tip_amount ?? 0),
+        total: Number(inv.total ?? inv.subtotal ?? 0),
+        cash_received: inv.cash_received,
+        change_given: inv.change_given,
+      };
+      setLastReceipt(receipt);
+      setTimeout(async () => {
+        const res = await printThermalReceipt(receipt);
+        setPrintMethod(res.method);
+      }, 100);
+    } finally {
+      setProcessing(false);
+    }
+  }
+
   const filteredProducts = products.filter(
     (p) =>
       p.name.toLowerCase().includes(search.toLowerCase()) ||
@@ -849,7 +1114,7 @@ export default function POSPage() {
 
         {/* ── Barra de estado y alerta visual no sonora ── */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2">
-          <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className={`text-xs font-bold px-3 py-1 rounded-full border flex items-center gap-1.5 ${
               activeSessionId
                 ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/40'
@@ -857,6 +1122,42 @@ export default function POSPage() {
             }`}>
               <span className={`w-2 h-2 rounded-full ${activeSessionId ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`} />
               {activeSessionId ? 'Caja Abierta' : 'Sin turno — Abre caja'}
+            </span>
+
+            {activeSessionId ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setCashModalError(null);
+                  setCloseCashModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black shadow-md shadow-rose-700/25 transition-all"
+                title="Cerrar turno de caja actual"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Cerrar Caja
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setCashModalError(null);
+                  setOpenCashModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shadow-md transition-all"
+                title="Abrir turno de caja"
+              >
+                <Coins className="w-3.5 h-3.5" />
+                Abrir Caja
+              </button>
+            )}
+
+            <span
+              className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-slate-950 border border-slate-800 text-amber-300/90 flex items-center gap-1"
+              title="Horario de cierre automático si el cajero olvida cerrar manualmente"
+            >
+              <Timer className="w-3 h-3 text-amber-400" />
+              {autoCloseCfg.auto_close_enabled ? `Auto-cierre ${autoCloseCfg.auto_close_time}` : 'Cierre manual'}
             </span>
 
             <span className={`text-xs font-semibold flex items-center gap-1 ${isOnline ? 'text-emerald-400' : 'text-rose-400'}`}>
@@ -876,6 +1177,16 @@ export default function POSPage() {
               </button>
             )}
 
+            <button
+              type="button"
+              onClick={openInvoicesModal}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-bold text-amber-300"
+              title="Buscar e imprimir factura según la mesa"
+            >
+              <Receipt className="w-3.5 h-3.5 text-amber-400" />
+              Facturas por Mesa
+            </button>
+
             {lastReceipt && (
               <button
                 onClick={() => printThermalReceipt(lastReceipt)}
@@ -888,6 +1199,15 @@ export default function POSPage() {
             )}
           </div>
         </div>
+
+        {autoCloseBanner && (
+          <div className="shrink-0 bg-amber-950/40 border border-amber-600/50 text-amber-200 rounded-xl px-4 py-2 text-xs flex items-center justify-between gap-2">
+            <span>{autoCloseBanner}</span>
+            <button onClick={() => setAutoCloseBanner(null)} className="text-amber-400 hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* ── Tabs solo para móvil/tablet (< lg) ── */}
         <div className="lg:hidden grid grid-cols-3 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 shrink-0">
@@ -1274,16 +1594,28 @@ export default function POSPage() {
                     {/* Detalle expandido por mesa */}
                     {expandedTable === group.tableRef && (
                       <div className="border-t border-slate-800 p-2.5 space-y-2 bg-slate-950/40">
-                        {group.orders.length > 1 && (
+                        <div className="flex items-center gap-1.5">
                           <button
-                            onClick={() => openPendingCheckout('table', group.tableRef, group.orders)}
+                            type="button"
+                            onClick={() => handlePrintTableBill(group.tableRef, group.orders)}
                             disabled={processing}
-                            className="w-full py-2 rounded-lg bg-gradient-to-r from-brand-500 to-amber-500 hover:from-brand-400 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-md"
+                            className="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                            title="Imprimir cuenta consolidada de esta mesa"
                           >
-                            <Coins className="w-3.5 h-3.5" />
-                            Cobrar Toda la Mesa ({group.totalOrders} pedidos · {fmt(group.totalAmount)})
+                            <Printer className="w-3.5 h-3.5" />
+                            Imprimir Cuenta Mesa
                           </button>
-                        )}
+                          {group.orders.length > 1 && (
+                            <button
+                              onClick={() => openPendingCheckout('table', group.tableRef, group.orders)}
+                              disabled={processing}
+                              className="flex-1 py-2 rounded-lg bg-gradient-to-r from-brand-500 to-amber-500 hover:from-brand-400 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 shadow-md"
+                            >
+                              <Coins className="w-3.5 h-3.5" />
+                              Cobrar Mesa ({fmt(group.totalAmount)})
+                            </button>
+                          )}
+                        </div>
 
                         {group.orders.map((ord) => {
                           const ordData = pendingOrders.find((o) => o.id === ord.id);
@@ -1301,6 +1633,15 @@ export default function POSPage() {
                                   </p>
                                 </div>
                                 <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrintTableBill(`${group.tableRef} (#${ord.invoice_number})`, [ord])}
+                                    disabled={processing}
+                                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                                    title="Imprimir comanda de esta mesa"
+                                  >
+                                    <Printer className="w-3.5 h-3.5" />
+                                  </button>
                                   <button
                                     onClick={() => handleCancelPending(ord)}
                                     disabled={processing}
@@ -1550,6 +1891,268 @@ export default function POSPage() {
           </div>
         </div>
       )}
+      {/* ── Modal: Cerrar Caja rápido desde POS ── */}
+      {closeCashModalOpen && activeSession && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center">
+              <h3 className="font-bold text-slate-100 text-sm flex items-center gap-2">
+                <Lock className="w-4 h-4 text-rose-400" />
+                Cerrar Caja — Arqueo
+              </h3>
+              <button
+                onClick={() => setCloseCashModalOpen(false)}
+                className="text-slate-400 hover:text-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleQuickCloseCash} className="p-5 space-y-3.5">
+              <div className="grid grid-cols-2 gap-2 bg-slate-950 border border-slate-800 rounded-xl p-3 text-center">
+                <div>
+                  <p className="text-[10px] text-slate-400 uppercase">Base inicial</p>
+                  <p className="text-xs font-mono font-black text-slate-200">
+                    {fmt(activeSession.initial_cash)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[10px] text-slate-400 uppercase">Esperado en caja</p>
+                  <p className="text-xs font-mono font-black text-amber-400">
+                    {fmt(activeSession.expected_cash ?? activeSession.initial_cash)}
+                  </p>
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Efectivo contado físicamente (COP)
+                </label>
+                <input
+                  required
+                  autoFocus
+                  type="number"
+                  min="0"
+                  step="500"
+                  value={closeActualCash}
+                  onChange={(e) => setCloseActualCash(e.target.value)}
+                  placeholder="Ej: 350000"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-mono font-bold text-slate-100 outline-none focus:border-amber-500"
+                />
+                {closeActualCash && (
+                  <p
+                    className={`text-xs mt-1 font-bold ${
+                      Number(closeActualCash) >= (activeSession.expected_cash ?? 0)
+                        ? 'text-emerald-400'
+                        : 'text-rose-400'
+                    }`}
+                  >
+                    Diferencia:{' '}
+                    {fmt(Number(closeActualCash) - (activeSession.expected_cash ?? 0))}
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Notas del cierre (opcional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={closeCashNotes}
+                  onChange={(e) => setCloseCashNotes(e.target.value)}
+                  placeholder="Observaciones del turno..."
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-amber-500"
+                />
+              </div>
+              {cashModalError && (
+                <p className="text-xs text-rose-400 bg-rose-950/40 border border-rose-800/40 px-3 py-2 rounded-lg">
+                  {cashModalError}
+                </p>
+              )}
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setCloseCashModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-700 text-slate-300 text-xs font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={cashActionBusy}
+                  className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {cashActionBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Lock className="w-3.5 h-3.5" />}
+                  Confirmar Cierre
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal: Abrir Caja rápido desde POS ── */}
+      {openCashModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center">
+              <h3 className="font-bold text-slate-100 text-sm flex items-center gap-2">
+                <Coins className="w-4 h-4 text-emerald-400" />
+                Abrir Turno de Caja
+              </h3>
+              <button
+                onClick={() => setOpenCashModalOpen(false)}
+                className="text-slate-400 hover:text-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleQuickOpenCash} className="p-5 space-y-4">
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Efectivo inicial en caja (COP)
+                </label>
+                <input
+                  required
+                  autoFocus
+                  type="number"
+                  min="0"
+                  step="1000"
+                  value={openInitialCash}
+                  onChange={(e) => setOpenInitialCash(e.target.value)}
+                  placeholder="Ej: 100000"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-mono font-bold text-slate-100 outline-none focus:border-amber-500"
+                />
+              </div>
+              {cashModalError && (
+                <p className="text-xs text-rose-400 bg-rose-950/40 border border-rose-800/40 px-3 py-2 rounded-lg">
+                  {cashModalError}
+                </p>
+              )}
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setOpenCashModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-700 text-slate-300 text-xs font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={cashActionBusy}
+                  className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {cashActionBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Abrir Turno
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal: Imprimir Factura según la Mesa ── */}
+      {invoicesModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-2xl rounded-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center shrink-0">
+              <div>
+                <h3 className="font-bold text-slate-100 text-sm flex items-center gap-2">
+                  <Receipt className="w-4 h-4 text-amber-400" />
+                  Imprimir Factura según la Mesa
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Filtra por mesa para imprimir o reimprimir su factura
+                </p>
+              </div>
+              <button
+                onClick={() => setInvoicesModalOpen(false)}
+                className="text-slate-400 hover:text-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center gap-2 overflow-x-auto scrollbar-none shrink-0 bg-slate-950/50">
+              {['TODAS', ...Array.from(new Set(recentInvoices.map((i) => i.table_or_reference.split('—')[0].trim())))].map(
+                (tName) => (
+                  <button
+                    key={tName}
+                    type="button"
+                    onClick={() => setInvoiceTableFilter(tName)}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
+                      invoiceTableFilter === tName
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {tName === 'TODAS' ? 'Todas las mesas' : tName}
+                  </button>
+                )
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {loadingInvoices ? (
+                <div className="flex items-center justify-center py-12 text-slate-400 text-xs gap-2">
+                  <Loader2 className="w-4 h-4 animate-spin" /> Cargando facturas…
+                </div>
+              ) : (
+                (() => {
+                  const list =
+                    invoiceTableFilter === 'TODAS'
+                      ? recentInvoices
+                      : recentInvoices.filter(
+                          (inv) =>
+                            inv.table_or_reference.split('—')[0].trim() === invoiceTableFilter
+                        );
+                  if (list.length === 0) {
+                    return (
+                      <p className="py-10 text-center text-slate-500 text-xs">
+                        No hay facturas cobradas para esta mesa.
+                      </p>
+                    );
+                  }
+                  return list.map((inv) => (
+                    <div
+                      key={inv.id}
+                      className="flex items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-black text-xs text-amber-400">
+                            #{inv.invoice_number}
+                          </span>
+                          <span className="font-bold text-xs text-slate-200 truncate">
+                            {inv.table_or_reference}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {new Date(inv.completed_at ?? inv.created_at).toLocaleString('es-CO')} ·{' '}
+                          <span className="capitalize">{inv.payment_method ?? 'efectivo'}</span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="font-mono font-black text-sm text-emerald-400">
+                          {fmt(inv.total ?? inv.subtotal ?? 0)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={processing}
+                          onClick={() => handlePrintCompletedInvoice(inv)}
+                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Imprimir
+                        </button>
+                      </div>
+                    </div>
+                  ));
+                })()
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── Modal de producto escaneado con cámara ── */}
       {scannedInfo && (
         <ScannedProductModal

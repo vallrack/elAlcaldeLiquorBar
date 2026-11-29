@@ -393,6 +393,21 @@ export default function PedidosPage() {
           .update({ status: 'anulada' })
           .eq('id', ord.id);
         if (updErr) throw error;
+        await supabase.from('audit_logs').insert({
+          user_id: profile?.id ?? null,
+          action: 'CANCEL_PENDING_ORDER',
+          target_entity: 'sales',
+          target_id: ord.id,
+          details: {
+            invoice: ord.invoice_number,
+            table: ord.table_or_reference,
+            subtotal: ord.subtotal,
+            total: ord.total ?? ord.subtotal,
+            role: profile?.role,
+            actor_name: profile?.full_name,
+          },
+          reason: 'Anulada desde Pedidos por ' + (profile?.full_name || 'mesero'),
+        });
       }
       showToast(`✓ Comanda #${ord.invoice_number} anulada.`);
       await fetchPending();
@@ -414,6 +429,22 @@ export default function PedidosPage() {
       });
       if (error) {
         // Fallback directo a DELETE si la RPC no existe aún
+        await supabase.from('audit_logs').insert({
+          user_id: profile?.id ?? null,
+          action: 'DELETE_ORDER',
+          target_entity: 'sales',
+          target_id: ord.id,
+          details: {
+            invoice: ord.invoice_number,
+            table: ord.table_or_reference,
+            subtotal: ord.subtotal,
+            total: ord.total ?? ord.subtotal,
+            status_before_delete: 'pendiente',
+            role: profile?.role,
+            actor_name: profile?.full_name,
+          },
+          reason: 'Eliminada permanentemente por ' + (profile?.full_name || 'administrador'),
+        });
         await supabase.from('sale_items').delete().eq('sale_id', ord.id);
         const { error: delErr } = await supabase.from('sales').delete().eq('id', ord.id);
         if (delErr) throw error;
@@ -498,8 +529,8 @@ export default function PedidosPage() {
         <div className="shrink-0 bg-slate-900/70 border-b border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span className={`text-[11px] px-2.5 py-1 rounded-full border font-semibold flex items-center gap-1 ${isOnline
-                ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/40'
-                : 'bg-rose-950/60 text-rose-300 border-rose-700/40'
+              ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/40'
+              : 'bg-rose-950/60 text-rose-300 border-rose-700/40'
               }`}>
               {isOnline ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
               {isOnline ? 'En línea' : 'Offline'}
@@ -533,23 +564,21 @@ export default function PedidosPage() {
                   <button
                     key={m.id}
                     onClick={() => setMesa(m)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all shrink-0 ${
-                      mesa?.id === m.id
-                        ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30'
-                        : activeCount > 0
-                          ? 'bg-amber-950/40 border border-amber-500/40 text-amber-200 hover:bg-amber-950/60'
-                          : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                    }`}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all shrink-0 ${mesa?.id === m.id
+                      ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30'
+                      : activeCount > 0
+                        ? 'bg-amber-950/40 border border-amber-500/40 text-amber-200 hover:bg-amber-950/60'
+                        : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                      }`}
                   >
                     <span>{m.icon}</span>
                     <span>{m.label}</span>
                     {activeCount > 0 && (
                       <span
-                        className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${
-                          mesa?.id === m.id
-                            ? 'bg-slate-950 text-amber-400'
-                            : 'bg-amber-500 text-slate-950'
-                        }`}
+                        className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${mesa?.id === m.id
+                          ? 'bg-slate-950 text-amber-400'
+                          : 'bg-amber-500 text-slate-950'
+                          }`}
                       >
                         {activeCount}
                       </span>
@@ -655,10 +684,10 @@ export default function PedidosPage() {
                     onClick={() => addProduct(prod)}
                     disabled={outOfStock}
                     className={`text-left p-3 rounded-xl flex flex-col justify-between transition-all active:scale-[0.96] relative border ${outOfStock
-                        ? 'bg-slate-900/40 border-slate-800/50 opacity-50 cursor-not-allowed'
-                        : inCart
-                          ? 'bg-brand-950/40 border-brand-500/50 shadow-md shadow-brand-500/10'
-                          : 'bg-slate-900 border-slate-800 hover:border-slate-700 hover:bg-slate-800'
+                      ? 'bg-slate-900/40 border-slate-800/50 opacity-50 cursor-not-allowed'
+                      : inCart
+                        ? 'bg-brand-950/40 border-brand-500/50 shadow-md shadow-brand-500/10'
+                        : 'bg-slate-900 border-slate-800 hover:border-slate-700 hover:bg-slate-800'
                       }`}
                   >
                     {inCart && (

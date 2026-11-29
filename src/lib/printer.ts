@@ -12,6 +12,7 @@ export interface ReceiptData {
   cash_received?: number | null;
   change_given?: number | null;
   open_drawer?: boolean;
+  is_pre_cuenta?: boolean;
 }
 
 /**

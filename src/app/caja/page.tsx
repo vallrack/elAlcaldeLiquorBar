@@ -1,8 +1,13 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { SidebarLayout } from '@/components/SidebarLayout';
+import {
+  autoCloseExpiredCashSessions,
+  getCashAutoCloseSettings,
+  CashAutoCloseSettings,
+} from '@/lib/cashAutoClose';
 import {
   Coins,
   Plus,
@@ -16,6 +21,8 @@ import {
   History,
   ArrowDownCircle,
   Printer,
+  Lock,
+  Timer,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -37,6 +44,7 @@ interface CashSession {
   difference?: number | null;
   status: string;
   notes?: string | null;
+  auto_closed?: boolean | null;
   cashier_id?: string;
   profiles?: { full_name: string } | null;
 }
@@ -132,7 +140,12 @@ function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: b
           {diff >= 0 ? '+' : ''}
           {fmt(diff)}
         </td>
-        <td className="py-2.5 px-4 text-slate-500 max-w-[12rem] truncate text-xs">
+        <td className="py-2.5 px-4 text-slate-500 max-w-[14rem] truncate text-xs">
+          {(session.auto_closed || session.notes?.includes('Cierre automático')) && (
+            <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+              Auto
+            </span>
+          )}
           {session.notes ?? '—'}
         </td>
         <td className="py-2.5 px-4 text-center">
@@ -224,6 +237,19 @@ export default function CajaPage() {
   // Historial
   const [closedSessions, setClosedSessions] = useState<CashSession[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+
+  // Cierre automático programado
+  const [autoCloseSettings, setAutoCloseSettings] = useState<CashAutoCloseSettings>({
+    auto_close_enabled: true,
+    auto_close_time: '03:00',
+    timezone: 'America/Bogota',
+  });
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
+  const closeSectionRef = useRef<HTMLDivElement>(null);
+  const actualCashInputRef = useRef<HTMLInputElement>(null);
+
+  const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
 
   // ─── Auth ────────────────────────────────────────────────────────────────
 
@@ -357,7 +383,29 @@ export default function CajaPage() {
 
   useEffect(() => {
     if (!authLoading && profile) {
-      void fetchSession();
+      (async () => {
+        const res = await autoCloseExpiredCashSessions();
+        if (res.closed_count > 0) {
+          setScheduleNotice(
+            `Se cerró automáticamente ${res.closed_count} turno(s) vencido(s) según el horario (${res.auto_close_time}).`
+          );
+        }
+        const cfg = await getCashAutoCloseSettings();
+        setAutoCloseSettings(cfg);
+        await fetchSession();
+      })();
+
+      const timer = setInterval(async () => {
+        const res = await autoCloseExpiredCashSessions();
+        if (res.closed_count > 0) {
+          setScheduleNotice(
+            `Turno cerrado automáticamente por horario cumplido (${res.auto_close_time} hora Colombia).`
+          );
+          await fetchSession();
+        }
+      }, 60_000);
+
+      return () => clearInterval(timer);
     }
   }, [authLoading, profile, fetchSession]);
 
@@ -366,6 +414,54 @@ export default function CajaPage() {
   }, [tab, fetchHistory]);
 
   // ─── Handlers ─────────────────────────────────────────────────────────────
+
+  function scrollToCloseForm() {
+    closeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setTimeout(() => actualCashInputRef.current?.focus(), 250);
+  }
+
+  async function handleSaveSchedule(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isAdmin || !profile) return;
+    setSavingSchedule(true);
+    setScheduleNotice(null);
+    const timeFormatted = `${autoCloseSettings.auto_close_time}:00`;
+    const { error: upErr } = await supabase.from('cash_settings').upsert({
+      id: 1,
+      auto_close_enabled: autoCloseSettings.auto_close_enabled,
+      auto_close_time: timeFormatted,
+      timezone: 'America/Bogota',
+      updated_at: new Date().toISOString(),
+      updated_by: profile.id,
+    });
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(
+        'alcalde_cash_autoclose_settings_v1',
+        JSON.stringify(autoCloseSettings)
+      );
+    }
+    setSavingSchedule(false);
+    if (upErr) {
+      setScheduleNotice(`Guardado localmente (ejecuta migración 006 en Supabase): ${upErr.message}`);
+    } else {
+      setScheduleNotice(
+        autoCloseSettings.auto_close_enabled
+          ? `✓ Horario guardado: cierre automático diario a las ${autoCloseSettings.auto_close_time} (hora Colombia).`
+          : '✓ Cierre automático desactivado.'
+      );
+    }
+  }
+
+  async function handleRunAutoCloseNow() {
+    const res = await autoCloseExpiredCashSessions();
+    if (res.closed_count > 0) {
+      setScheduleNotice(`✓ Se cerraron ${res.closed_count} turno(s) vencido(s).`);
+      await fetchSession();
+      if (tab === 'historial') await fetchHistory();
+    } else {
+      setScheduleNotice('No hay turnos abiertos vencidos respecto al horario configurado.');
+    }
+  }
 
   async function handleOpen(e: React.FormEvent) {
     e.preventDefault();
@@ -394,17 +490,32 @@ export default function CajaPage() {
     setBusy(true);
     setFormError(null);
     const actual = Number(actualCash);
+    const difference = actual - (session.expected_cash ?? 0);
+
     const { error: err } = await supabase.rpc('close_cash_session', {
       p_session_id: session.id,
       p_actual_cash: actual,
       p_notes: closeNotes,
     });
     if (err) {
-      setFormError(err.message);
-      setBusy(false);
-      return;
+      // Fallback directo si la RPC falla
+      const { error: updErr } = await supabase
+        .from('cash_sessions')
+        .update({
+          status: 'cerrada',
+          closed_at: new Date().toISOString(),
+          actual_cash: actual,
+          difference,
+          notes: closeNotes || 'Cierre manual de caja',
+        })
+        .eq('id', session.id);
+
+      if (updErr) {
+        setFormError(err.message);
+        setBusy(false);
+        return;
+      }
     }
-    const difference = actual - (session.expected_cash ?? 0);
     setClosedResult({
       ...session,
       actual_cash: actual,
@@ -478,10 +589,96 @@ export default function CajaPage() {
     <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
       <div className="p-4 md:p-6 space-y-5 max-w-5xl w-full mx-auto">
         {/* Header */}
-        <div className="flex items-center gap-3">
-          <Coins className="w-6 h-6 text-orange-400" />
-          <h1 className="text-xl font-extrabold text-amber-400">Control de Caja</h1>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Coins className="w-6 h-6 text-orange-400" />
+            <h1 className="text-xl font-extrabold text-amber-400">Control de Caja</h1>
+          </div>
+          {session && (
+            <button
+              type="button"
+              onClick={scrollToCloseForm}
+              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black shadow-lg shadow-rose-700/30 transition-all"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Cerrar Caja Ahora
+            </button>
+          )}
         </div>
+
+        {/* Horario de cierre automático */}
+        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center shrink-0">
+              <Timer className="w-4 h-4 text-amber-400" />
+            </div>
+            <div>
+              <p className="text-xs font-bold text-slate-200">
+                Horario de Cierre Automático de Caja
+              </p>
+              <p className="text-[11px] text-slate-400">
+                {autoCloseSettings.auto_close_enabled
+                  ? `Activo · Cierra automáticamente a las ${autoCloseSettings.auto_close_time} (hora Colombia) si el cajero olvida cerrar.`
+                  : 'Desactivado · Solo cierre manual.'}
+              </p>
+            </div>
+          </div>
+
+          {isAdmin ? (
+            <form onSubmit={handleSaveSchedule} className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 text-xs text-slate-300 font-semibold cursor-pointer bg-slate-950 border border-slate-800 px-2.5 py-1.5 rounded-lg">
+                <input
+                  type="checkbox"
+                  checked={autoCloseSettings.auto_close_enabled}
+                  onChange={(e) =>
+                    setAutoCloseSettings((s) => ({ ...s, auto_close_enabled: e.target.checked }))
+                  }
+                  className="accent-amber-500 w-3.5 h-3.5"
+                />
+                Activo
+              </label>
+              <input
+                type="time"
+                value={autoCloseSettings.auto_close_time}
+                onChange={(e) =>
+                  setAutoCloseSettings((s) => ({ ...s, auto_close_time: e.target.value }))
+                }
+                disabled={!autoCloseSettings.auto_close_enabled}
+                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 outline-none focus:border-amber-500 disabled:opacity-40"
+              />
+              <button
+                type="submit"
+                disabled={savingSchedule}
+                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black disabled:opacity-50"
+              >
+                {savingSchedule ? 'Guardando…' : 'Guardar horario'}
+              </button>
+              <button
+                type="button"
+                onClick={handleRunAutoCloseNow}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold"
+                title="Verificar y cerrar turnos abiertos vencidos ahora"
+              >
+                Verificar ahora
+              </button>
+            </form>
+          ) : (
+            <span className="text-[11px] font-mono px-3 py-1 rounded-full bg-slate-950 border border-slate-800 text-amber-300 font-bold">
+              {autoCloseSettings.auto_close_enabled
+                ? `Auto-cierre: ${autoCloseSettings.auto_close_time} COL`
+                : 'Manual'}
+            </span>
+          )}
+        </div>
+
+        {scheduleNotice && (
+          <div className="bg-amber-950/30 border border-amber-700/50 text-amber-200 rounded-xl px-4 py-2.5 text-xs flex items-center justify-between gap-2">
+            <span>{scheduleNotice}</span>
+            <button onClick={() => setScheduleNotice(null)} className="text-amber-400 hover:text-white">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Tabs */}
         <div className="flex gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1 w-fit">
@@ -752,9 +949,9 @@ export default function CajaPage() {
                     </div>
 
                     {/* Close session form */}
-                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+                    <div ref={closeSectionRef} className="bg-slate-900 border border-rose-900/50 rounded-2xl p-5">
                       <h2 className="font-bold text-sm text-slate-200 mb-4 flex items-center gap-2">
-                        <AlertCircle className="w-4 h-4 text-rose-400" />
+                        <Lock className="w-4 h-4 text-rose-400" />
                         Cerrar turno — Arqueo ciego
                       </h2>
                       <form onSubmit={handleClose} className="space-y-4">
@@ -763,6 +960,7 @@ export default function CajaPage() {
                             Efectivo contado en caja (COP)
                           </label>
                           <input
+                            ref={actualCashInputRef}
                             required
                             type="number"
                             min="0"

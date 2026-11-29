@@ -91,7 +91,7 @@ export function AppNav({ role, fullName }: AppNavProps) {
       href: '/reportes',
       label: 'Reportes',
       icon: BarChart3,
-      roles: ['super_admin', 'admin'],
+      roles: ['super_admin', 'admin', 'cajero'],
       color: 'text-brand-400',
     },
   ];

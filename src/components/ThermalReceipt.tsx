@@ -25,7 +25,11 @@ export function ThermalReceipt({ data }: Props) {
       <div className="text-center border-b border-dashed border-black pb-2 mb-2">
         <h1 className="text-base font-bold uppercase tracking-wide">AlcaldeLiquorBar</h1>
         <p className="text-[11px]">Licorera y Barra — Sede Principal</p>
-        <p className="text-[11px] mt-1 font-semibold">Factura N°: {data.invoice_number}</p>
+        <p className="text-[11px] mt-1 font-semibold">
+          {data.is_pre_cuenta
+            ? `PRE-CUENTA MESA · Comanda(s): ${data.invoice_number}`
+            : `Factura N°: ${data.invoice_number}`}
+        </p>
         <p className="text-[11px]">{data.date}</p>
         <p className="text-[11px]">
           Atendió: {data.cashier} &nbsp;|&nbsp; {data.reference}
@@ -56,11 +60,17 @@ export function ThermalReceipt({ data }: Props) {
 
       {/* Pago */}
       <div className="border-t border-dashed border-black pt-2 mb-3 space-y-0.5">
-        <p>Método: {data.payment_method.toUpperCase()}</p>
-        {data.cash_received != null && (
+        {data.is_pre_cuenta ? (
+          <p className="font-semibold text-center">CUENTA ABIERTA — PENDIENTE DE COBRO</p>
+        ) : (
           <>
-            <p>Recibido: {fmt(data.cash_received)}</p>
-            <p>Cambio:   {fmt(data.change_given ?? 0)}</p>
+            <p>Método: {data.payment_method.toUpperCase()}</p>
+            {data.cash_received != null && (
+              <>
+                <p>Recibido: {fmt(data.cash_received)}</p>
+                <p>Cambio:   {fmt(data.change_given ?? 0)}</p>
+              </>
+            )}
           </>
         )}
       </div>

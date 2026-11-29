@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { SidebarLayout } from '@/components/SidebarLayout';
 import { BarChart, MiniLineChart, DonutChart, StatCard } from '@/components/Charts';
@@ -19,6 +19,9 @@ import {
   Ban,
   Trash2,
   CreditCard,
+  RefreshCw,
+  AlertCircle,
+  FileX2,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -37,6 +40,9 @@ interface SalesSummary {
   gross_profit: number;
   total_expenses: number;
   net_cash: number;
+  cancelled_count?: number;
+  cancelled_total?: number;
+  deleted_count?: number;
 }
 
 interface TopProduct {
@@ -52,13 +58,32 @@ interface LowStockItem {
   min_stock_alert: number;
 }
 
+interface AuditDetails {
+  invoice?: number | string;
+  table?: string;
+  subtotal?: number;
+  total?: number;
+  status_before_delete?: string;
+  role?: string;
+  actor_name?: string;
+  method?: string;
+  expected?: number;
+  actual?: number;
+  diff?: number;
+  auto_closed?: boolean;
+  auto_close_time?: string;
+}
+
 interface AuditEntry {
   id: string;
+  user_id?: string | null;
   action: string;
   target_entity: string;
+  target_id?: string | null;
   created_at: string;
-  reason?: string;
-  profiles?: { full_name: string };
+  reason?: string | null;
+  details?: AuditDetails | null;
+  profiles?: { full_name: string } | null;
 }
 
 interface DailySale {
@@ -72,14 +97,17 @@ interface PaymentMethodGroup {
   total: number;
 }
 
-interface RecentSale {
+interface SaleRow {
   id: string;
   invoice_number: number;
   table_or_reference: string;
   payment_method: string | null;
+  subtotal?: number;
+  tip_amount?: number;
   total: number;
   status: string;
   completed_at: string | null;
+  paid_at?: string | null;
   created_at: string;
 }
 
@@ -120,6 +148,20 @@ function generateDateArray(from: string, to: string): string[] {
   return dates;
 }
 
+function formatAuditDetails(log: AuditEntry): string {
+  const d = log.details;
+  if (!d) return '—';
+  const parts: string[] = [];
+  if (d.invoice) parts.push(`#${d.invoice}`);
+  if (d.table) parts.push(d.table);
+  if (d.total !== undefined) parts.push(fmt(Number(d.total)));
+  else if (d.subtotal !== undefined) parts.push(fmt(Number(d.subtotal)));
+  if (d.status_before_delete) parts.push(`(${d.status_before_delete})`);
+  if (d.auto_close_time) parts.push(`Corte ${d.auto_close_time}`);
+  if (d.method) parts.push(d.method);
+  return parts.length > 0 ? parts.join(' · ') : '—';
+}
+
 const PAYMENT_LABELS: Record<string, string> = {
   efectivo: 'Efectivo',
   nequi: 'Nequi',
@@ -138,6 +180,16 @@ const PAYMENT_COLORS: Record<string, string> = {
   fiado: '#ec4899',
 };
 
+const ACTION_LABELS: Record<string, string> = {
+  CANCEL_PENDING_ORDER: 'Comanda Anulada',
+  VOID_SALE: 'Factura Anulada',
+  DELETE_ORDER: 'Pedido Eliminado',
+  COMPLETE_SALE: 'Venta Cobrada',
+  CLOSE_CASH_SESSION: 'Cierre de Caja',
+  AUTO_CLOSE_CASH_SESSION: 'Cierre Automático Caja',
+  ADJUST_INVENTORY: 'Ajuste Inventario',
+};
+
 // ─── Skeleton ─────────────────────────────────────────────────────────────────
 
 function Skeleton({ className = '' }: { className?: string }) {
@@ -147,6 +199,7 @@ function Skeleton({ className = '' }: { className?: string }) {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 type Preset = 'hoy' | 'semana' | 'mes' | 'custom';
+type ReportTab = 'resumen' | 'facturas' | 'anulados' | 'auditoria';
 
 export default function ReportesPage() {
   const router = useRouter();
@@ -157,6 +210,7 @@ export default function ReportesPage() {
   const [preset, setPreset] = useState<Preset>('mes');
   const [dateFrom, setDateFrom] = useState(() => getDateRange('mes').from);
   const [dateTo, setDateTo] = useState(() => getDateRange('mes').to);
+  const [activeTab, setActiveTab] = useState<ReportTab>('resumen');
 
   // Data
   const [summary, setSummary] = useState<SalesSummary | null>(null);
@@ -166,8 +220,10 @@ export default function ReportesPage() {
   const [auditLogs, setAuditLogs] = useState<AuditEntry[]>([]);
   const [dailySales, setDailySales] = useState<DailySale[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodGroup[]>([]);
-  const [recentSales, setRecentSales] = useState<RecentSale[]>([]);
+  const [periodSales, setPeriodSales] = useState<SaleRow[]>([]);
+  const [cancelledSales, setCancelledSales] = useState<SaleRow[]>([]);
   const [fiadosTotal, setFiadosTotal] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Loading states
   const [loadingSummary, setLoadingSummary] = useState(true);
@@ -176,6 +232,8 @@ export default function ReportesPage() {
   const [loadingStock, setLoadingStock] = useState(true);
   const [loadingAudit, setLoadingAudit] = useState(true);
   const [voidingId, setVoidingId] = useState<string | null>(null);
+
+  const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
 
   // ─── Auth ────────────────────────────────────────────────────────────────
 
@@ -193,8 +251,8 @@ export default function ReportesPage() {
         .select('id, full_name, role')
         .eq('id', user.id)
         .single();
-      if (!data || !['super_admin', 'admin'].includes(data.role)) {
-        router.replace('/pos');
+      if (!data || !['super_admin', 'admin', 'cajero'].includes(data.role)) {
+        router.replace('/pedidos');
         return;
       }
       setProfile(data);
@@ -202,84 +260,221 @@ export default function ReportesPage() {
     })();
   }, [router]);
 
-  // ─── Loaders ─────────────────────────────────────────────────────────────
+  // ─── Loaders con Fallback Directo ─────────────────────────────────────────
 
-  const loadSummary = useCallback(
-    async (from: string, to: string) => {
-      setLoadingSummary(true);
-      const { data } = await supabase.rpc('get_sales_summary', {
+  const loadSalesAndSummary = useCallback(async (from: string, to: string) => {
+    setLoadingSummary(true);
+    setLoadingCharts(true);
+    setLoadError(null);
+
+    try {
+      // 1) Traer ventas relevantes (tanto completadas como anuladas, incluyendo las que tienen completed_at NULL)
+      // Usamos margen de 3 días antes en created_at para no perder comandas creadas días atrás y cobradas/anuladas hoy
+      const bufferDate = new Date(from + 'T00:00:00-05:00');
+      bufferDate.setDate(bufferDate.getDate() - 3);
+      const bufferIso = bufferDate.toISOString();
+
+      const { data: rawSales, error: salesErr } = await supabase
+        .from('sales')
+        .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, completed_at, paid_at, created_at')
+        .in('status', ['completada', 'paid', 'anulada', 'cancelled'])
+        .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
+        .order('created_at', { ascending: false })
+        .limit(1000);
+
+      if (salesErr) {
+        setLoadError(`Error consultando ventas: ${salesErr.message}`);
+      }
+
+      const allSales = ((rawSales ?? []) as SaleRow[]).filter((row) => {
+        const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+        if (!ts) return false;
+        const dStr = toBogotaDateStr(new Date(ts));
+        return dStr >= from && dStr <= to;
+      });
+
+      const completedRows = allSales
+        .filter((r) => r.status === 'completada' || r.status === 'paid')
+        .sort(
+          (a, b) =>
+            new Date(b.completed_at ?? b.paid_at ?? b.created_at).getTime() -
+            new Date(a.completed_at ?? a.paid_at ?? a.created_at).getTime()
+        );
+
+      const cancelledRows = allSales
+        .filter((r) => r.status === 'anulada' || r.status === 'cancelled')
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+      setPeriodSales(allSales.slice(0, 150));
+      setCancelledSales(cancelledRows);
+
+      // Agrupar ventas por día (zona horaria Bogotá)
+      const dateArr = generateDateArray(from, to);
+      const byDate: Record<string, { revenue: number; count: number }> = {};
+      for (const d of dateArr) byDate[d] = { revenue: 0, count: 0 };
+      for (const row of completedRows) {
+        const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+        const day = toBogotaDateStr(new Date(ts));
+        if (byDate[day]) {
+          byDate[day].revenue += Number(row.total ?? row.subtotal ?? 0);
+          byDate[day].count += 1;
+        }
+      }
+      setDailySales(
+        dateArr.map((d) => ({ date: d, revenue: byDate[d].revenue, count: byDate[d].count }))
+      );
+
+      // Métodos de pago
+      const pmGroup: Record<string, number> = {};
+      for (const row of completedRows) {
+        const pm = row.payment_method ?? 'efectivo';
+        pmGroup[pm] = (pmGroup[pm] ?? 0) + Number(row.total ?? row.subtotal ?? 0);
+      }
+      setPaymentMethods(
+        Object.entries(pmGroup).map(([payment_method, total]) => ({ payment_method, total }))
+      );
+
+      // Total fiados activos
+      try {
+        const { data: fiadoRows } = await supabase
+          .from('fiados')
+          .select('total_debt')
+          .eq('active', true);
+        if (fiadoRows) {
+          setFiadosTotal(fiadoRows.reduce((s, f) => s + Number(f.total_debt ?? 0), 0));
+        }
+      } catch {
+        setFiadosTotal(null);
+      }
+
+      // 2) Intentar RPC get_sales_summary; si falla o no existe, calcular directo
+      const { data: rpcSummary, error: rpcErr } = await supabase.rpc('get_sales_summary', {
         p_date_from: from,
         p_date_to: to,
       });
-      if (data) setSummary(data);
+
+      if (!rpcErr && rpcSummary) {
+        setSummary({
+          ...rpcSummary,
+          cancelled_count: rpcSummary.cancelled_count ?? cancelledRows.length,
+          cancelled_total:
+            rpcSummary.cancelled_total ??
+            cancelledRows.reduce((s, r) => s + Number(r.total ?? r.subtotal ?? 0), 0),
+        });
+      } else {
+        // Fallback directo sin RPC
+        const totalRevenue = completedRows.reduce(
+          (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
+          0
+        );
+        let totalCost = 0;
+        const completedIds = completedRows.map((r) => r.id);
+        if (completedIds.length > 0) {
+          const { data: itemsCost } = await supabase
+            .from('sale_items')
+            .select('quantity, unit_cost')
+            .in('sale_id', completedIds.slice(0, 300));
+          if (itemsCost) {
+            totalCost = itemsCost.reduce(
+              (s, it) => s + Number(it.quantity ?? 0) * Number(it.unit_cost ?? 0),
+              0
+            );
+          }
+        }
+
+        const { data: expRows } = await supabase
+          .from('expenses')
+          .select('amount, created_at')
+          .gte('created_at', `${from}T00:00:00-05:00`)
+          .lte('created_at', `${to}T23:59:59-05:00`);
+
+        const totalExpenses = (expRows ?? []).reduce((s, e) => s + Number(e.amount ?? 0), 0);
+        const cancelledTotal = cancelledRows.reduce(
+          (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
+          0
+        );
+
+        setSummary({
+          total_sales: completedRows.length,
+          total_revenue: totalRevenue,
+          total_cost: totalCost,
+          gross_profit: totalRevenue - totalCost,
+          total_expenses: totalExpenses,
+          net_cash: totalRevenue - totalExpenses,
+          cancelled_count: cancelledRows.length,
+          cancelled_total: cancelledTotal,
+        });
+      }
+    } catch (e: unknown) {
+      setLoadError(e instanceof Error ? e.message : 'Error cargando reportes');
+    } finally {
       setLoadingSummary(false);
-    },
-    []
-  );
-
-  const loadCharts = useCallback(async (from: string, to: string) => {
-    setLoadingCharts(true);
-
-    // Daily sales from sales table (en zona horaria Colombia -05:00)
-    const { data: salesRows } = await supabase
-      .from('sales')
-      .select('id, invoice_number, table_or_reference, payment_method, status, completed_at, created_at, total')
-      .in('status', ['completada', 'anulada'])
-      .gte('completed_at', from + 'T00:00:00-05:00')
-      .lte('completed_at', to + 'T23:59:59-05:00')
-      .order('completed_at', { ascending: false });
-
-    const completedRows = (salesRows ?? []).filter((r) => r.status === 'completada');
-    setRecentSales((salesRows ?? []).slice(0, 40) as RecentSale[]);
-
-    // Group by day on the frontend in Bogota timezone
-    const dateArr = generateDateArray(from, to);
-    const byDate: Record<string, { revenue: number; count: number }> = {};
-    for (const d of dateArr) byDate[d] = { revenue: 0, count: 0 };
-    for (const row of completedRows) {
-      const ts = (row.completed_at ?? row.created_at) as string;
-      const day = toBogotaDateStr(new Date(ts));
-      if (byDate[day]) {
-        byDate[day].revenue += Number(row.total ?? 0);
-        byDate[day].count += 1;
-      }
+      setLoadingCharts(false);
     }
-    setDailySales(dateArr.map((d) => ({ date: d, revenue: byDate[d].revenue, count: byDate[d].count })));
-
-    const pmGroup: Record<string, number> = {};
-    for (const row of completedRows) {
-      const pm = row.payment_method ?? 'efectivo';
-      pmGroup[pm] = (pmGroup[pm] ?? 0) + Number(row.total ?? 0);
-    }
-    setPaymentMethods(
-      Object.entries(pmGroup).map(([payment_method, total]) => ({ payment_method, total }))
-    );
-
-    // Total fiados pendientes
-    try {
-      const { data: fiadoRows } = await supabase
-        .from('fiados')
-        .select('total_debt')
-        .eq('active', true);
-      if (fiadoRows) {
-        setFiadosTotal(fiadoRows.reduce((s, f) => s + Number(f.total_debt ?? 0), 0));
-      }
-    } catch {
-      setFiadosTotal(null);
-    }
-
-    setLoadingCharts(false);
   }, []);
 
   const loadTopProducts = useCallback(async (from: string, to: string) => {
     setLoadingProducts(true);
-    const { data } = await supabase.rpc('get_top_products', {
-      p_date_from: from,
-      p_date_to: to,
-      p_limit: 10,
-    });
-    if (data) setTopProducts(data);
-    setLoadingProducts(false);
+    try {
+      const { data, error } = await supabase.rpc('get_top_products', {
+        p_date_from: from,
+        p_date_to: to,
+        p_limit: 10,
+      });
+
+      if (!error && data) {
+        setTopProducts(data);
+        setLoadingProducts(false);
+        return;
+      }
+
+      // Fallback directo si la RPC falla o no existe
+      const { data: salesRows } = await supabase
+        .from('sales')
+        .select('id, completed_at, paid_at, created_at, status')
+        .in('status', ['completada', 'paid'])
+        .gte('created_at', `${from}T00:00:00-05:00`)
+        .limit(500);
+
+      const validIds = (salesRows ?? [])
+        .filter((s) => {
+          const ts = s.completed_at ?? s.paid_at ?? s.created_at;
+          const d = toBogotaDateStr(new Date(ts));
+          return d >= from && d <= to;
+        })
+        .map((s) => s.id);
+
+      if (validIds.length === 0) {
+        setTopProducts([]);
+        setLoadingProducts(false);
+        return;
+      }
+
+      const { data: saleItems } = await supabase
+        .from('sale_items')
+        .select('product_id, quantity, subtotal')
+        .in('sale_id', validIds.slice(0, 300));
+
+      const { data: prods } = await supabase.from('products').select('id, name');
+      const prodMap = new Map<string, string>((prods ?? []).map((p) => [p.id, p.name]));
+
+      const agg = new Map<string, TopProduct>();
+      for (const it of saleItems ?? []) {
+        const name = prodMap.get(it.product_id) ?? 'Producto';
+        const cur = agg.get(name) ?? { product_name: name, total_qty: 0, total_revenue: 0 };
+        cur.total_qty += Number(it.quantity ?? 0);
+        cur.total_revenue += Number(it.subtotal ?? 0);
+        agg.set(name, cur);
+      }
+
+      setTopProducts(
+        Array.from(agg.values())
+          .sort((a, b) => b.total_qty - a.total_qty)
+          .slice(0, 10)
+      );
+    } finally {
+      setLoadingProducts(false);
+    }
   }, []);
 
   const loadLowStock = useCallback(async () => {
@@ -296,24 +491,54 @@ export default function ReportesPage() {
 
   const loadAudit = useCallback(async () => {
     setLoadingAudit(true);
-    const { data } = await supabase
-      .from('audit_logs')
-      .select('*, profiles(full_name)')
-      .order('created_at', { ascending: false })
-      .limit(50);
-    if (data) setAuditLogs(data);
-    setLoadingAudit(false);
+    try {
+      const { data, error } = await supabase
+        .from('audit_logs')
+        .select('*, profiles(full_name)')
+        .order('created_at', { ascending: false })
+        .limit(150);
+
+      if (!error && data) {
+        setAuditLogs(data as AuditEntry[]);
+        return;
+      }
+
+      // Fallback si falta FK entre audit_logs y profiles
+      const { data: plain } = await supabase
+        .from('audit_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(150);
+
+      const { data: profs } = await supabase.from('profiles').select('id, full_name');
+      const profMap = new Map<string, string>(
+        (profs ?? []).map((p) => [p.id, p.full_name])
+      );
+
+      setAuditLogs(
+        ((plain ?? []) as AuditEntry[]).map((entry) => ({
+          ...entry,
+          profiles:
+            entry.user_id && profMap.has(entry.user_id)
+              ? { full_name: profMap.get(entry.user_id)! }
+              : entry.details?.actor_name
+                ? { full_name: String(entry.details.actor_name) }
+                : null,
+        }))
+      );
+    } finally {
+      setLoadingAudit(false);
+    }
   }, []);
 
   const loadAll = useCallback(
     (from: string, to: string) => {
-      void loadSummary(from, to);
-      void loadCharts(from, to);
+      void loadSalesAndSummary(from, to);
       void loadTopProducts(from, to);
       void loadLowStock();
       void loadAudit();
     },
-    [loadSummary, loadCharts, loadTopProducts, loadLowStock, loadAudit]
+    [loadSalesAndSummary, loadTopProducts, loadLowStock, loadAudit]
   );
 
   useEffect(() => {
@@ -322,6 +547,32 @@ export default function ReportesPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, profile]);
+
+  // ─── Derived: Anulados y Eliminados ───────────────────────────────────────
+
+  const deletedOrdersAudit = useMemo(
+    () =>
+      auditLogs.filter((log) => {
+        if (log.action !== 'DELETE_ORDER') return false;
+        const dStr = toBogotaDateStr(new Date(log.created_at));
+        return dStr >= dateFrom && dStr <= dateTo;
+      }),
+    [auditLogs, dateFrom, dateTo]
+  );
+
+  const cancelAuditBySaleId = useMemo(() => {
+    const map = new Map<string, AuditEntry>();
+    for (const log of auditLogs) {
+      if (
+        (log.action === 'CANCEL_PENDING_ORDER' || log.action === 'VOID_SALE') &&
+        log.target_id &&
+        !map.has(log.target_id)
+      ) {
+        map.set(log.target_id, log);
+      }
+    }
+    return map;
+  }, [auditLogs]);
 
   // ─── Preset handler ───────────────────────────────────────────────────────
 
@@ -339,7 +590,8 @@ export default function ReportesPage() {
     loadAll(dateFrom, dateTo);
   }
 
-  async function handleVoidSale(sale: RecentSale) {
+  async function handleVoidSale(sale: SaleRow) {
+    if (!isAdmin) return;
     const reason = prompt(`Motivo para anular Factura #${sale.invoice_number} (${fmt(sale.total)}):`);
     if (!reason || !reason.trim()) return;
     setVoidingId(sale.id);
@@ -355,17 +607,46 @@ export default function ReportesPage() {
     loadAll(dateFrom, dateTo);
   }
 
-  async function handleDeleteSale(sale: RecentSale) {
-    if (!confirm(`¿ELIMINAR DEFINITIVAMENTE la Factura #${sale.invoice_number} de ${sale.table_or_reference} (${fmt(sale.total)})?\n\nEsta acción borrará el registro por completo de la base de datos y no se puede deshacer.`)) return;
+  async function handleDeleteSale(sale: SaleRow) {
+    if (!isAdmin) return;
+    if (
+      !confirm(
+        `¿ELIMINAR DEFINITIVAMENTE la Factura #${sale.invoice_number} de ${sale.table_or_reference} (${fmt(
+          sale.total
+        )})?\n\nEsta acción borrará el registro por completo de la base de datos y quedará registrada en Eliminados.`
+      )
+    )
+      return;
     setVoidingId(sale.id);
     const { error } = await supabase.rpc('delete_order', {
       p_sale_id: sale.id,
       p_reason: 'Eliminada desde Reportes por ' + (profile?.full_name || 'admin'),
     });
-    setVoidingId(null);
     if (error) {
-      alert(error.message);
-      return;
+      await supabase.from('audit_logs').insert({
+        user_id: profile?.id ?? null,
+        action: 'DELETE_ORDER',
+        target_entity: 'sales',
+        target_id: sale.id,
+        details: {
+          invoice: sale.invoice_number,
+          table: sale.table_or_reference,
+          total: sale.total ?? sale.subtotal ?? 0,
+          status_before_delete: sale.status,
+          role: profile?.role,
+          actor_name: profile?.full_name,
+        },
+        reason: 'Eliminada desde Reportes por ' + (profile?.full_name || 'admin'),
+      });
+      await supabase.from('sale_items').delete().eq('sale_id', sale.id);
+      const { error: delErr } = await supabase.from('sales').delete().eq('id', sale.id);
+      setVoidingId(null);
+      if (delErr) {
+        alert(error.message);
+        return;
+      }
+    } else {
+      setVoidingId(null);
     }
     loadAll(dateFrom, dateTo);
   }
@@ -405,16 +686,37 @@ export default function ReportesPage() {
     { key: 'custom', label: 'Personalizado' },
   ];
 
+  const cancelledPlusDeletedCount = cancelledSales.length + deletedOrdersAudit.length;
+
   return (
     <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
-      <div className="p-4 md:p-6 space-y-6 max-w-7xl w-full mx-auto">
+      <div className="p-4 md:p-6 space-y-5 max-w-7xl w-full mx-auto">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <h1 className="text-xl font-extrabold text-amber-400 flex items-center gap-2">
-            <BarChart3 className="w-6 h-6 text-amber-500" />
-            Reportes y Analítica
-          </h1>
+          <div>
+            <h1 className="text-xl font-extrabold text-amber-400 flex items-center gap-2">
+              <BarChart3 className="w-6 h-6 text-amber-500" />
+              Reportes, Ventas y Anulaciones
+            </h1>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Total de ventas, facturas, pedidos anulados y eliminados
+            </p>
+          </div>
+          <button
+            onClick={() => loadAll(dateFrom, dateTo)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+            Actualizar
+          </button>
         </div>
+
+        {loadError && (
+          <div className="bg-rose-950/40 border border-rose-700/60 text-rose-300 rounded-xl px-4 py-3 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+        )}
 
         {/* Date filter */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap gap-3 items-end">
@@ -459,7 +761,7 @@ export default function ReportesPage() {
               </button>
             </div>
           )}
-          <p className="text-[11px] text-slate-500 ml-auto">
+          <p className="text-[11px] text-slate-500 ml-auto font-mono">
             {dateFrom} → {dateTo}
           </p>
         </div>
@@ -475,28 +777,32 @@ export default function ReportesPage() {
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
             <StatCard
               icon={<ShoppingBag className="w-4 h-4 text-amber-400" />}
-              label="Total ventas"
+              label="Total ventas (cant.)"
               value={(summary?.total_sales ?? 0).toLocaleString('es-CO')}
               accent="bg-amber-500/10"
             />
             <StatCard
               icon={<DollarSign className="w-4 h-4 text-emerald-400" />}
-              label="Ingresos brutos"
+              label="Total venta ($)"
               value={fmt(summary?.total_revenue ?? 0)}
               accent="bg-emerald-500/10"
             />
-            <StatCard
-              icon={<Layers className="w-4 h-4 text-sky-400" />}
-              label="Costo de ventas"
-              value={fmt(summary?.total_cost ?? 0)}
-              accent="bg-sky-500/10"
-            />
-            <StatCard
-              icon={<TrendingUp className="w-4 h-4 text-purple-400" />}
-              label="Utilidad bruta"
-              value={fmt(summary?.gross_profit ?? 0)}
-              accent="bg-purple-500/10"
-            />
+            {isAdmin && (
+              <>
+                <StatCard
+                  icon={<Layers className="w-4 h-4 text-sky-400" />}
+                  label="Costo de ventas"
+                  value={fmt(summary?.total_cost ?? 0)}
+                  accent="bg-sky-500/10"
+                />
+                <StatCard
+                  icon={<TrendingUp className="w-4 h-4 text-purple-400" />}
+                  label="Utilidad bruta"
+                  value={fmt(summary?.gross_profit ?? 0)}
+                  accent="bg-purple-500/10"
+                />
+              </>
+            )}
             <StatCard
               icon={<TrendingDown className="w-4 h-4 text-rose-400" />}
               label="Gastos / Egresos"
@@ -509,237 +815,455 @@ export default function ReportesPage() {
               value={fmt(summary?.net_cash ?? 0)}
               accent="bg-amber-500/10"
             />
+            {!isAdmin && (
+              <>
+                <StatCard
+                  icon={<Ban className="w-4 h-4 text-rose-400" />}
+                  label="Pedidos anulados"
+                  value={cancelledSales.length.toLocaleString('es-CO')}
+                  accent="bg-rose-500/10"
+                />
+                <StatCard
+                  icon={<Trash2 className="w-4 h-4 text-red-400" />}
+                  label="Pedidos eliminados"
+                  value={deletedOrdersAudit.length.toLocaleString('es-CO')}
+                  accent="bg-red-500/10"
+                />
+              </>
+            )}
           </div>
         )}
 
-        {/* Charts row: line + donut */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* Daily sales line chart */}
-          <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <h2 className="text-sm font-bold text-slate-200 mb-4 flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 text-amber-400" />
-              Ventas por día
-            </h2>
-            {loadingCharts ? (
-              <Skeleton className="h-36" />
-            ) : (
-              <MiniLineChart points={linePoints} height={140} formatValue={fmt} />
-            )}
-          </div>
-
-          {/* Payment method donut */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-            <h2 className="text-sm font-bold text-slate-200 mb-4 flex items-center gap-2">
-              <Wallet className="w-4 h-4 text-amber-400" />
-              Métodos de pago
-            </h2>
-            {loadingCharts ? (
-              <Skeleton className="h-36" />
-            ) : (
-              <DonutChart segments={donutSegments} formatValue={fmt} size={120} />
-            )}
-          </div>
+        {/* Navigation Tabs within Reportes */}
+        <div className="flex flex-wrap gap-1.5 bg-slate-900 border border-slate-800 rounded-xl p-1.5">
+          <button
+            onClick={() => setActiveTab('resumen')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              activeTab === 'resumen'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            Resumen y Gráficas
+          </button>
+          <button
+            onClick={() => setActiveTab('facturas')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              activeTab === 'facturas'
+                ? 'bg-amber-500 text-slate-950'
+                : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            <Receipt className="w-3.5 h-3.5" />
+            Facturas ({periodSales.length})
+          </button>
+          <button
+            onClick={() => setActiveTab('anulados')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              activeTab === 'anulados'
+                ? 'bg-rose-500 text-white'
+                : 'text-rose-300 hover:bg-rose-950/40'
+            }`}
+          >
+            <FileX2 className="w-3.5 h-3.5" />
+            Anulados y Eliminados ({cancelledPlusDeletedCount})
+          </button>
+          {isAdmin && (
+            <button
+              onClick={() => setActiveTab('auditoria')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                activeTab === 'auditoria'
+                  ? 'bg-purple-500 text-white'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              Auditoría ({auditLogs.length})
+            </button>
+          )}
         </div>
 
-        {/* Top products bar chart */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-            <h2 className="text-sm font-bold text-slate-200 flex items-center gap-2">
-              <ShoppingBag className="w-4 h-4 text-amber-400" />
-              Top 10 productos más vendidos
-            </h2>
-            <div className="flex items-center gap-2">
-              {fiadosTotal !== null && (
-                <span className="text-xs px-2.5 py-1 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 font-bold flex items-center gap-1.5">
-                  <CreditCard className="w-3.5 h-3.5" />
-                  Fiados activos: {fmt(fiadosTotal)}
-                </span>
-              )}
-              <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-                <button
-                  onClick={() => setTopMetric('revenue')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
-                    topMetric === 'revenue' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
-                  }`}
-                >
-                  Ingresos ($)
-                </button>
-                <button
-                  onClick={() => setTopMetric('qty')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
-                    topMetric === 'qty' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
-                  }`}
-                >
-                  Unidades
-                </button>
+        {/* ── TAB 1: RESUMEN Y GRÁFICAS ── */}
+        {activeTab === 'resumen' && (
+          <div className="space-y-5">
+            {/* Charts row: line + donut */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5">
+                <h2 className="text-sm font-bold text-slate-200 mb-4 flex items-center gap-2">
+                  <TrendingUp className="w-4 h-4 text-amber-400" />
+                  Ventas por día
+                </h2>
+                {loadingCharts ? (
+                  <Skeleton className="h-36" />
+                ) : (
+                  <MiniLineChart points={linePoints} height={140} formatValue={fmt} />
+                )}
+              </div>
+
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+                <h2 className="text-sm font-bold text-slate-200 mb-4 flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-amber-400" />
+                  Métodos de pago
+                </h2>
+                {loadingCharts ? (
+                  <Skeleton className="h-36" />
+                ) : (
+                  <DonutChart segments={donutSegments} formatValue={fmt} size={120} />
+                )}
               </div>
             </div>
-          </div>
-          {loadingProducts ? (
-            <div className="space-y-3">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <Skeleton key={i} className="h-7" />
-              ))}
-            </div>
-          ) : (
-            <BarChart
-              items={barItems}
-              formatValue={topMetric === 'revenue' ? fmt : (v) => `${v} u.`}
-              maxBars={10}
-            />
-          )}
-        </div>
 
-        {/* Historial de facturas / Anulación */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
-            <h2 className="font-bold text-sm text-slate-200 flex items-center gap-2">
-              <Receipt className="w-4 h-4 text-amber-400" />
-              Facturas del Período ({recentSales.length})
-            </h2>
-          </div>
-          {loadingCharts ? (
-            <div className="p-4 space-y-2">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <Skeleton key={i} className="h-9" />
-              ))}
+            {/* Top products bar chart */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+                <h2 className="text-sm font-bold text-slate-200 flex items-center gap-2">
+                  <ShoppingBag className="w-4 h-4 text-amber-400" />
+                  Top 10 productos más vendidos
+                </h2>
+                <div className="flex items-center gap-2">
+                  {fiadosTotal !== null && (
+                    <span className="text-xs px-2.5 py-1 rounded-lg bg-rose-950/40 border border-rose-500/30 text-rose-300 font-bold flex items-center gap-1.5">
+                      <CreditCard className="w-3.5 h-3.5" />
+                      Fiados activos: {fmt(fiadosTotal)}
+                    </span>
+                  )}
+                  <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                    <button
+                      onClick={() => setTopMetric('revenue')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                        topMetric === 'revenue' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
+                      }`}
+                    >
+                      Ingresos ($)
+                    </button>
+                    <button
+                      onClick={() => setTopMetric('qty')}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
+                        topMetric === 'qty' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
+                      }`}
+                    >
+                      Unidades
+                    </button>
+                  </div>
+                </div>
+              </div>
+              {loadingProducts ? (
+                <div className="space-y-3">
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <Skeleton key={i} className="h-7" />
+                  ))}
+                </div>
+              ) : (
+                <BarChart
+                  items={barItems}
+                  formatValue={topMetric === 'revenue' ? fmt : (v) => `${v} u.`}
+                  maxBars={10}
+                />
+              )}
             </div>
-          ) : recentSales.length === 0 ? (
-            <p className="py-8 text-center text-slate-500 text-xs">
-              Sin facturas completadas en el rango seleccionado.
-            </p>
-          ) : (
-            <div className="overflow-x-auto max-h-80 overflow-y-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
-                  <tr>
-                    <th className="py-2 px-4 text-left"># Factura</th>
-                    <th className="py-2 px-4 text-left">Fecha</th>
-                    <th className="py-2 px-4 text-left">Mesa / Ref</th>
-                    <th className="py-2 px-4 text-left">Pago</th>
-                    <th className="py-2 px-4 text-right">Total</th>
-                    <th className="py-2 px-4 text-center">Estado</th>
-                    <th className="py-2 px-4 text-right">Acción</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {recentSales.map((s) => (
-                    <tr key={s.id} className={`hover:bg-slate-800/40 ${s.status === 'anulada' ? 'opacity-50' : ''}`}>
-                      <td className="py-2.5 px-4 font-mono font-bold text-amber-400">#{s.invoice_number}</td>
-                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                        {new Date(s.completed_at ?? s.created_at).toLocaleString('es-CO')}
-                      </td>
-                      <td className="py-2.5 px-4 text-slate-200">{s.table_or_reference}</td>
-                      <td className="py-2.5 px-4 capitalize text-slate-300">
-                        {PAYMENT_LABELS[s.payment_method ?? ''] ?? s.payment_method ?? '—'}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-100">
-                        {fmt(s.total)}
-                      </td>
-                      <td className="py-2.5 px-4 text-center">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            s.status === 'completada'
-                              ? 'bg-emerald-500/20 text-emerald-400'
-                              : 'bg-rose-500/20 text-rose-400'
-                          }`}
+
+            {/* Low stock warnings */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-800 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400" />
+                <h2 className="font-bold text-sm text-slate-200">Alertas de Stock Mínimo</h2>
+              </div>
+              {loadingStock ? (
+                <div className="p-4 space-y-2">
+                  {Array.from({ length: 3 }).map((_, i) => (
+                    <Skeleton key={i} className="h-9" />
+                  ))}
+                </div>
+              ) : lowStock.length === 0 ? (
+                <p className="py-8 text-center text-emerald-400 text-sm font-semibold">
+                  ✓ Todo el inventario está sobre los mínimos configurados.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider">
+                      <tr>
+                        <th className="py-2 px-5 text-left">Producto</th>
+                        <th className="py-2 px-5 text-center">Stock Actual</th>
+                        <th className="py-2 px-5 text-center">Mínimo</th>
+                        <th className="py-2 px-5 text-center">Estado</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {lowStock.map((item) => (
+                        <tr key={item.id} className="bg-rose-950/10 hover:bg-rose-950/20">
+                          <td className="py-2.5 px-5 font-bold text-slate-200">{item.name}</td>
+                          <td className="py-2.5 px-5 text-center font-black font-mono text-rose-400">
+                            {item.stock}
+                          </td>
+                          <td className="py-2.5 px-5 text-center font-mono text-slate-400">
+                            {item.min_stock_alert}
+                          </td>
+                          <td className="py-2.5 px-5 text-center">
+                            {item.stock === 0 ? (
+                              <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 text-[10px] font-bold">
+                                AGOTADO
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-400 text-[10px] font-bold">
+                                BAJO
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ── TAB 2: FACTURAS DEL PERÍODO ── */}
+        {activeTab === 'facturas' && (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
+              <h2 className="font-bold text-sm text-slate-200 flex items-center gap-2">
+                <Receipt className="w-4 h-4 text-amber-400" />
+                Facturas y Comandas del Período ({periodSales.length})
+              </h2>
+            </div>
+            {loadingCharts ? (
+              <div className="p-4 space-y-2">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <Skeleton key={i} className="h-9" />
+                ))}
+              </div>
+            ) : periodSales.length === 0 ? (
+              <p className="py-8 text-center text-slate-500 text-xs">
+                Sin facturas registradas en el rango seleccionado.
+              </p>
+            ) : (
+              <div className="overflow-x-auto max-h-[32rem] overflow-y-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                    <tr>
+                      <th className="py-2 px-4 text-left"># Factura</th>
+                      <th className="py-2 px-4 text-left">Fecha</th>
+                      <th className="py-2 px-4 text-left">Mesa / Ref</th>
+                      <th className="py-2 px-4 text-left">Pago</th>
+                      <th className="py-2 px-4 text-right">Total</th>
+                      <th className="py-2 px-4 text-center">Estado</th>
+                      {isAdmin && <th className="py-2 px-4 text-right">Acción</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800">
+                    {periodSales.map((s) => {
+                      const isCompleted = s.status === 'completada' || s.status === 'paid';
+                      return (
+                        <tr
+                          key={s.id}
+                          className={`hover:bg-slate-800/40 ${!isCompleted ? 'opacity-60' : ''}`}
                         >
-                          {s.status === 'completada' ? 'Cobrada' : 'Anulada'}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-4 text-right">
-                        <div className="inline-flex items-center gap-1.5 justify-end">
-                          {s.status === 'completada' && (
-                            <button
-                              disabled={voidingId === s.id}
-                              onClick={() => handleVoidSale(s)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30 text-[11px] font-bold disabled:opacity-50"
-                              title="Anular factura y reintegrar inventario"
+                          <td className="py-2.5 px-4 font-mono font-bold text-amber-400">
+                            #{s.invoice_number}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                            {new Date(s.completed_at ?? s.paid_at ?? s.created_at).toLocaleString('es-CO')}
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-200">{s.table_or_reference}</td>
+                          <td className="py-2.5 px-4 capitalize text-slate-300">
+                            {PAYMENT_LABELS[s.payment_method ?? ''] ?? s.payment_method ?? '—'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-100">
+                            {fmt(s.total ?? s.subtotal ?? 0)}
+                          </td>
+                          <td className="py-2.5 px-4 text-center">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                isCompleted
+                                  ? 'bg-emerald-500/20 text-emerald-400'
+                                  : 'bg-rose-500/20 text-rose-400'
+                              }`}
                             >
-                              <Ban className="w-3 h-3" />
-                              Anular
-                            </button>
+                              {isCompleted ? 'Cobrada' : 'Anulada'}
+                            </span>
+                          </td>
+                          {isAdmin && (
+                            <td className="py-2.5 px-4 text-right">
+                              <div className="inline-flex items-center gap-1.5 justify-end">
+                                {isCompleted && (
+                                  <button
+                                    disabled={voidingId === s.id}
+                                    onClick={() => handleVoidSale(s)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30 text-[11px] font-bold disabled:opacity-50"
+                                    title="Anular factura y reintegrar inventario"
+                                  >
+                                    <Ban className="w-3 h-3" />
+                                    Anular
+                                  </button>
+                                )}
+                                <button
+                                  disabled={voidingId === s.id}
+                                  onClick={() => handleDeleteSale(s)}
+                                  className="inline-flex items-center gap-1 p-1 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold disabled:opacity-50"
+                                  title="Eliminar factura permanentemente (Solo Admin)"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
                           )}
-                          <button
-                            disabled={voidingId === s.id}
-                            onClick={() => handleDeleteSale(s)}
-                            className="inline-flex items-center gap-1 p-1 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold disabled:opacity-50"
-                            title="Eliminar factura permanentemente de la BD (Solo Admin)"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-
-        {/* Low stock warnings */}
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-800 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-rose-400" />
-            <h2 className="font-bold text-sm text-slate-200">Alertas de Stock Mínimo</h2>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
-          {loadingStock ? (
-            <div className="p-4 space-y-2">
-              {Array.from({ length: 3 }).map((_, i) => (
-                <Skeleton key={i} className="h-9" />
-              ))}
-            </div>
-          ) : lowStock.length === 0 ? (
-            <p className="py-8 text-center text-emerald-400 text-sm font-semibold">
-              ✓ Todo el inventario está sobre los mínimos configurados.
-            </p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider">
-                  <tr>
-                    <th className="py-2 px-5 text-left">Producto</th>
-                    <th className="py-2 px-5 text-center">Stock Actual</th>
-                    <th className="py-2 px-5 text-center">Mínimo</th>
-                    <th className="py-2 px-5 text-center">Estado</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {lowStock.map((item) => (
-                    <tr key={item.id} className="bg-rose-950/10 hover:bg-rose-950/20">
-                      <td className="py-2.5 px-5 font-bold text-slate-200">{item.name}</td>
-                      <td className="py-2.5 px-5 text-center font-black font-mono text-rose-400">
-                        {item.stock}
-                      </td>
-                      <td className="py-2.5 px-5 text-center font-mono text-slate-400">
-                        {item.min_stock_alert}
-                      </td>
-                      <td className="py-2.5 px-5 text-center">
-                        {item.stock === 0 ? (
-                          <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-400 text-[10px] font-bold">
-                            AGOTADO
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-400 text-[10px] font-bold">
-                            BAJO
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
+        )}
 
-        {/* Audit log — super_admin only */}
-        {profile?.role === 'super_admin' && (
+        {/* ── TAB 3: PEDIDOS ANULADOS Y ELIMINADOS ── */}
+        {activeTab === 'anulados' && (
+          <div className="space-y-5">
+            {/* Sub-sección 1: Pedidos / Facturas Anuladas */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-bold text-sm text-rose-300 flex items-center gap-2">
+                  <Ban className="w-4 h-4 text-rose-400" />
+                  Pedidos y Facturas Anuladas ({cancelledSales.length})
+                </h2>
+                <span className="text-xs font-mono text-rose-400 font-bold">
+                  Valor anulado: {fmt(cancelledSales.reduce((s, r) => s + Number(r.total ?? r.subtotal ?? 0), 0))}
+                </span>
+              </div>
+              {loadingCharts ? (
+                <div className="p-4 space-y-2">
+                  {Array.from({ length: 3 }).map((_, i) => (
+                    <Skeleton key={i} className="h-9" />
+                  ))}
+                </div>
+              ) : cancelledSales.length === 0 ? (
+                <p className="py-8 text-center text-slate-500 text-xs">
+                  No hay pedidos ni facturas anuladas en el rango seleccionado.
+                </p>
+              ) : (
+                <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                      <tr>
+                        <th className="py-2 px-4 text-left"># Comanda/Fact</th>
+                        <th className="py-2 px-4 text-left">Fecha</th>
+                        <th className="py-2 px-4 text-left">Mesa / Ref</th>
+                        <th className="py-2 px-4 text-right">Valor</th>
+                        <th className="py-2 px-4 text-left">Anulado por</th>
+                        <th className="py-2 px-4 text-left">Motivo</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {cancelledSales.map((s) => {
+                        const audit = cancelAuditBySaleId.get(s.id);
+                        return (
+                          <tr key={s.id} className="hover:bg-rose-950/10">
+                            <td className="py-2.5 px-4 font-mono font-bold text-rose-400">
+                              #{s.invoice_number}
+                            </td>
+                            <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                              {new Date(audit?.created_at ?? s.created_at).toLocaleString('es-CO')}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-200">{s.table_or_reference}</td>
+                            <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-200">
+                              {fmt(s.total ?? s.subtotal ?? 0)}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-300">
+                              {audit?.profiles?.full_name ?? audit?.details?.actor_name ?? '—'}
+                            </td>
+                            <td className="py-2.5 px-4 text-slate-400 max-w-xs truncate">
+                              {audit?.reason ?? 'Anulada en el sistema'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Sub-sección 2: Pedidos Eliminados Permanentemente */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-bold text-sm text-red-300 flex items-center gap-2">
+                  <Trash2 className="w-4 h-4 text-red-400" />
+                  Pedidos Eliminados Permanentemente ({deletedOrdersAudit.length})
+                </h2>
+              </div>
+              {loadingAudit ? (
+                <div className="p-4 space-y-2">
+                  {Array.from({ length: 3 }).map((_, i) => (
+                    <Skeleton key={i} className="h-9" />
+                  ))}
+                </div>
+              ) : deletedOrdersAudit.length === 0 ? (
+                <p className="py-8 text-center text-slate-500 text-xs">
+                  No hay pedidos eliminados en el rango seleccionado.
+                </p>
+              ) : (
+                <div className="overflow-x-auto max-h-80 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                      <tr>
+                        <th className="py-2 px-4 text-left"># Comanda/Fact</th>
+                        <th className="py-2 px-4 text-left">Fecha Eliminación</th>
+                        <th className="py-2 px-4 text-left">Mesa / Ref</th>
+                        <th className="py-2 px-4 text-right">Valor</th>
+                        <th className="py-2 px-4 text-center">Estado Previo</th>
+                        <th className="py-2 px-4 text-left">Eliminado por</th>
+                        <th className="py-2 px-4 text-left">Motivo</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800">
+                      {deletedOrdersAudit.map((log) => (
+                        <tr key={log.id} className="hover:bg-red-950/15">
+                          <td className="py-2.5 px-4 font-mono font-bold text-red-400">
+                            {log.details?.invoice ? `#${log.details.invoice}` : '—'}
+                          </td>
+                          <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                            {new Date(log.created_at).toLocaleString('es-CO')}
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-200">
+                            {log.details?.table ?? '—'}
+                          </td>
+                          <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-200">
+                            {fmt(Number(log.details?.total ?? log.details?.subtotal ?? 0))}
+                          </td>
+                          <td className="py-2.5 px-4 text-center">
+                            <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[10px] uppercase">
+                              {log.details?.status_before_delete ?? '—'}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-300">
+                            {log.profiles?.full_name ?? log.details?.actor_name ?? 'Admin'}
+                          </td>
+                          <td className="py-2.5 px-4 text-slate-400 max-w-xs truncate">
+                            {log.reason ?? '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ── TAB 4: AUDITORÍA COMPLETA (Super Admin y Admin) ── */}
+        {activeTab === 'auditoria' && isAdmin && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-800 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-purple-400" />
-              <h2 className="font-bold text-sm text-slate-200">Log de Auditoría — Acciones Críticas</h2>
+              <h2 className="font-bold text-sm text-slate-200">
+                Log de Auditoría — Acciones Críticas ({auditLogs.length})
+              </h2>
             </div>
             {loadingAudit ? (
               <div className="p-4 space-y-2">
@@ -748,13 +1272,13 @@ export default function ReportesPage() {
                 ))}
               </div>
             ) : (
-              <div className="overflow-x-auto max-h-80 overflow-y-auto">
+              <div className="overflow-x-auto max-h-[32rem] overflow-y-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
                     <tr>
                       <th className="py-2 px-4 text-left">Fecha</th>
                       <th className="py-2 px-4 text-left">Acción</th>
-                      <th className="py-2 px-4 text-left">Entidad</th>
+                      <th className="py-2 px-4 text-left">Detalle</th>
                       <th className="py-2 px-4 text-left">Usuario</th>
                       <th className="py-2 px-4 text-left">Motivo</th>
                     </tr>
@@ -772,10 +1296,14 @@ export default function ReportesPage() {
                           <td className="py-2 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
                             {new Date(log.created_at).toLocaleString('es-CO')}
                           </td>
-                          <td className="py-2 px-4 font-bold text-purple-300">{log.action}</td>
-                          <td className="py-2 px-4 text-slate-400 capitalize">{log.target_entity}</td>
+                          <td className="py-2 px-4 font-bold text-purple-300">
+                            {ACTION_LABELS[log.action] ?? log.action}
+                          </td>
+                          <td className="py-2 px-4 text-slate-300 font-mono text-[11px]">
+                            {formatAuditDetails(log)}
+                          </td>
                           <td className="py-2 px-4 text-slate-300">
-                            {log.profiles?.full_name ?? '—'}
+                            {log.profiles?.full_name ?? log.details?.actor_name ?? 'Sistema'}
                           </td>
                           <td className="py-2 px-4 text-slate-500 max-w-xs truncate">
                             {log.reason ?? '—'}
