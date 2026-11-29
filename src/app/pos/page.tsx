@@ -22,7 +22,7 @@ import {
   enqueueOfflineOrder,
   flushOfflineOrders,
 } from '@/lib/offlineQueue';
-import { printThermalReceipt, ReceiptData } from '@/lib/printer';
+import { printThermalReceipt, openCashCloseInDedicatedWindow, ReceiptData } from '@/lib/printer';
 import {
   autoCloseExpiredCashSessions,
   getCashAutoCloseSettings,
@@ -222,6 +222,7 @@ export default function POSPage() {
   const [openInitialCash, setOpenInitialCash] = useState('');
   const [cashActionBusy, setCashActionBusy] = useState(false);
   const [cashModalError, setCashModalError] = useState<string | null>(null);
+  const [closePaymentBreakdown, setClosePaymentBreakdown] = useState<{ method: string; count: number; total: number }[]>([]);
 
   // Modal de facturas por mesa
   const [invoicesModalOpen, setInvoicesModalOpen] = useState(false);
@@ -344,6 +345,39 @@ export default function POSPage() {
       setActiveSession(null);
     }
   }, []);
+
+  const fetchClosePaymentBreakdown = useCallback(async (sessionId: string) => {
+    try {
+      const { data: rawSales } = await supabase
+        .from('sales')
+        .select('payment_method, total, subtotal, status')
+        .eq('cash_session_id', sessionId);
+
+      const completed = (rawSales ?? []).filter((s) =>
+        ['completada', 'paid', 'completed'].includes(String(s.status))
+      );
+
+      const map = new Map<string, { count: number; total: number }>();
+      for (const s of completed) {
+        const m = (s.payment_method ?? 'efectivo').toLowerCase();
+        if (!map.has(m)) map.set(m, { count: 0, total: 0 });
+        const cur = map.get(m)!;
+        cur.count += 1;
+        cur.total += Number(s.total ?? s.subtotal ?? 0);
+      }
+      setClosePaymentBreakdown(
+        Array.from(map.entries()).map(([method, v]) => ({ method, ...v }))
+      );
+    } catch {
+      setClosePaymentBreakdown([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (closeCashModalOpen && activeSession?.id) {
+      fetchClosePaymentBreakdown(activeSession.id);
+    }
+  }, [closeCashModalOpen, activeSession?.id, fetchClosePaymentBreakdown]);
 
   /* ── Bootstrap ─────────────────────────────────────────────────────────── */
   useEffect(() => {
@@ -1006,6 +1040,21 @@ export default function POSPage() {
     setCloseActualCash('');
     setCloseCashNotes('');
     setAutoCloseBanner(`✓ Turno cerrado correctamente. Diferencia de arqueo: ${fmt(diff)}`);
+
+    // Imprimir comprobante de cierre térmico en ventana emergente
+    openCashCloseInDedicatedWindow({
+      session_id: activeSession.id,
+      opened_at: activeSession.opened_at ? new Date(activeSession.opened_at).toLocaleString('es-CO') : undefined,
+      closed_at: new Date().toLocaleString('es-CO'),
+      cashier_name: profile?.full_name,
+      initial_cash: activeSession.initial_cash,
+      expected_cash: expected,
+      actual_cash: actual,
+      difference: diff,
+      notes: closeCashNotes || undefined,
+      sales_by_method: closePaymentBreakdown,
+    });
+
     await fetchActiveSession();
   }
 
@@ -1929,6 +1978,23 @@ export default function POSPage() {
                   </p>
                 </div>
               </div>
+
+              {/* Desglose por método de pago */}
+              {closePaymentBreakdown.length > 0 && (
+                <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                  <p className="text-[10px] text-slate-400 font-bold uppercase tracking-wider mb-2">
+                    Ventas del Turno por Categoría de Pago
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {closePaymentBreakdown.map((s) => (
+                      <div key={s.method} className="bg-slate-900 border border-slate-800 rounded-lg p-2 text-center">
+                        <p className="text-[10px] text-slate-400 uppercase font-bold">{s.method} ({s.count})</p>
+                        <p className="text-xs font-mono font-black text-amber-400 mt-0.5">{fmt(s.total)}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div>
                 <label className="text-xs font-bold text-slate-300 block mb-1">
                   Efectivo contado físicamente (COP)

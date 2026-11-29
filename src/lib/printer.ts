@@ -329,3 +329,258 @@ export async function printThermalReceipt(payload: ReceiptData): Promise<{
   openReceiptInDedicatedWindow(payload);
   return { printed: true, method: 'dedicated_window' };
 }
+
+
+export interface CashCloseReportData {
+  session_id?: string;
+  opened_at?: string;
+  closed_at?: string;
+  cashier_name?: string;
+  initial_cash: number;
+  expected_cash: number;
+  actual_cash: number;
+  difference: number;
+  notes?: string;
+  sales_by_method: { method: string; count: number; total: number }[];
+  total_expenses?: number;
+  total_sales?: number;
+}
+
+export function generateCashCloseThermalHtml(data: CashCloseReportData): string {
+  const methodLabels: Record<string, string> = {
+    efectivo: 'Efectivo',
+    nequi: 'Nequi',
+    daviplata: 'Daviplata',
+    bancolombia: 'Bancolombia',
+    tarjeta: 'Datáfono',
+    fiado: 'Fiado',
+  };
+
+  const totalSales =
+    data.total_sales ??
+    data.sales_by_method.reduce((sum, s) => sum + Number(s.total ?? 0), 0);
+
+  const efectivoItem = data.sales_by_method.find(
+    (s) => s.method.toLowerCase() === 'efectivo'
+  );
+  const efectivoSales = efectivoItem ? Number(efectivoItem.total) : 0;
+
+  const diff = Number(data.difference ?? 0);
+  const diffLabel =
+    diff === 0
+      ? 'CUADRADO EXACTO ($0)'
+      : diff > 0
+      ? `SOBRANTE (+${fmt(diff)})`
+      : `FALTANTE (${fmt(diff)})`;
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Cierre de Caja - AlcaldeLiquorBar</title>
+  <style>
+    @page {
+      size: 80mm auto;
+      margin: 0mm !important;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      width: 74mm;
+      max-width: 76mm;
+      margin: 0 auto;
+      padding: 4mm 2mm 10mm 2mm;
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 11.5px;
+      line-height: 1.25;
+      color: #000;
+      background: #fff;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .text-center { text-align: center; }
+    .text-right { text-align: right; }
+    .text-bold { font-weight: bold; }
+    .divider { border-top: 1px dashed #000; margin: 6px 0; }
+    .divider-double { border-top: 2px dashed #000; margin: 8px 0; }
+    .header-title { font-size: 15px; font-weight: bold; text-transform: uppercase; }
+    .section-title { font-size: 12px; font-weight: bold; text-transform: uppercase; margin: 4px 0 2px 0; }
+    .row { display: flex; justify-content: space-between; margin: 2px 0; }
+    .total-row { font-size: 13.5px; font-weight: bold; margin: 4px 0; }
+    .actions-bar {
+      margin-bottom: 10px;
+      padding: 6px;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      text-align: center;
+    }
+    .btn-action {
+      background: #0f172a;
+      color: #fff;
+      padding: 7px 14px;
+      font-weight: bold;
+      border: none;
+      cursor: pointer;
+      font-size: 12px;
+      border-radius: 4px;
+      margin: 0 4px;
+    }
+    @media print {
+      .no-print { display: none !important; }
+      body { width: 100% !important; margin: 0 !important; padding: 1.5mm !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="no-print actions-bar">
+    <button class="btn-action" onclick="window.print()">🖨️ Imprimir Cierre</button>
+    <button class="btn-action" style="background: #64748b;" onclick="window.close()">Cerrar</button>
+  </div>
+
+  <div class="text-center">
+    <div class="header-title">ALCALDE LIQUOR BAR</div>
+    <div>COMPROBANTE DE CIERRE Y ARQUEO</div>
+    <div class="divider"></div>
+    <div style="font-size: 11px;">Cajero: ${data.cashier_name || 'Cajero de Turno'}</div>
+    <div style="font-size: 10.5px;">Apertura: ${data.opened_at || '—'}</div>
+    <div style="font-size: 10.5px;">Cierre: ${data.closed_at || new Date().toLocaleString('es-CO')}</div>
+  </div>
+
+  <div class="divider-double"></div>
+
+  <!-- Desglose por método de pago -->
+  <div>
+    <div class="section-title text-center">CATEGORÍAS DE RECAUDO</div>
+    <div class="divider"></div>
+    ${
+      data.sales_by_method.length === 0
+        ? `<div class="text-center" style="font-size: 11px;">Sin ventas en el turno</div>`
+        : data.sales_by_method
+            .map(
+              (s) => `
+      <div class="row">
+        <span>${methodLabels[s.method.toLowerCase()] || s.method.toUpperCase()} (${s.count}):</span>
+        <span class="text-bold">${fmt(s.total)}</span>
+      </div>
+    `
+            )
+            .join('')
+    }
+    <div class="divider"></div>
+    <div class="row total-row">
+      <span>TOTAL RECAUDADO:</span>
+      <span>${fmt(totalSales)}</span>
+    </div>
+  </div>
+
+  <div class="divider-double"></div>
+
+  <!-- Cuadre de efectivo físico -->
+  <div>
+    <div class="section-title text-center">ARQUEO FÍSICO DE CAJA (EFECTIVO)</div>
+    <div class="divider"></div>
+    <div class="row">
+      <span>Base Inicial en Caja:</span>
+      <span>${fmt(data.initial_cash)}</span>
+    </div>
+    <div class="row">
+      <span>(+) Ventas en Efectivo:</span>
+      <span>${fmt(efectivoSales)}</span>
+    </div>
+    ${
+      (data.total_expenses ?? 0) > 0
+        ? `
+      <div class="row">
+        <span>(-) Egresos / Gastos Caja:</span>
+        <span>-${fmt(data.total_expenses)}</span>
+      </div>
+    `
+        : ''
+    }
+    <div class="divider"></div>
+    <div class="row">
+      <span class="text-bold">Efectivo Esperado:</span>
+      <span class="text-bold">${fmt(data.expected_cash)}</span>
+    </div>
+    <div class="row">
+      <span class="text-bold">Efectivo Físico Contado:</span>
+      <span class="text-bold">${fmt(data.actual_cash)}</span>
+    </div>
+    <div class="divider"></div>
+    <div class="row total-row" style="color: ${diff === 0 ? '#000' : diff < 0 ? '#b91c1c' : '#15803d'};">
+      <span>ESTADO ARQUEO:</span>
+      <span>${diffLabel}</span>
+    </div>
+  </div>
+
+  ${
+    data.notes
+      ? `
+    <div class="divider"></div>
+    <div>
+      <div class="text-bold">Observaciones:</div>
+      <div style="font-size: 10.5px;">${data.notes}</div>
+    </div>
+  `
+      : ''
+  }
+
+  <div class="divider-double"></div>
+
+  <!-- Firmas de entrega -->
+  <div style="margin-top: 25px;">
+    <div class="row" style="margin-bottom: 25px;">
+      <div style="width: 48%; border-top: 1px solid #000; text-align: center; font-size: 10px; padding-top: 3px;">
+        Firma Cajero
+      </div>
+      <div style="width: 48%; border-top: 1px solid #000; text-align: center; font-size: 10px; padding-top: 3px;">
+        Firma Administrador
+      </div>
+    </div>
+  </div>
+
+  <div class="text-center" style="font-size: 9.5px; margin-top: 6px;">
+    AlcaldeLiquorBar POS — Reporte Interno
+  </div>
+
+  <script>
+    window.addEventListener('load', function() {
+      setTimeout(function() {
+        window.focus();
+        window.print();
+      }, 300);
+    });
+  </script>
+</body>
+</html>`;
+}
+
+/**
+ * Abre el comprobante de cierre de caja en una ventana emergente dedicada.
+ */
+export function openCashCloseInDedicatedWindow(data: CashCloseReportData): void {
+  if (typeof window === 'undefined') return;
+
+  const width = 360;
+  const height = 650;
+  const left = Math.max(0, Math.round((window.screen.width - width) / 2));
+  const top = Math.max(0, Math.round((window.screen.height - height) / 2));
+
+  const printWindow = window.open(
+    '',
+    '_blank',
+    `width=${width},height=${height},top=${top},left=${left},scrollbars=yes,resizable=yes`
+  );
+
+  const html = generateCashCloseThermalHtml(data);
+
+  if (printWindow) {
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+  }
+}

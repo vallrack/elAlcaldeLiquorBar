@@ -44,6 +44,8 @@ import {
   Camera,
   Edit3,
   HeartHandshake,
+  Coins,
+  DollarSign,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -126,6 +128,32 @@ export default function PedidosPage() {
     raw: string;
   } | null>(null);
 
+  // Turno y ventas del Toma Pedidos
+  const [showShiftModal, setShowShiftModal] = useState(false);
+  const [loadingShiftData, setLoadingShiftData] = useState(false);
+  const [waiterSales, setWaiterSales] = useState<{
+    id: string;
+    invoice_number: number;
+    table_or_reference: string;
+    total: number;
+    subtotal: number;
+    tip_amount: number;
+    status: string;
+    created_at: string;
+  }[]>([]);
+  const [baseSalary, setBaseSalary] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('alcalde_waiter_base_salary') || '40000';
+    }
+    return '40000';
+  });
+  const [commissionPercent, setCommissionPercent] = useState(() => {
+    if (typeof window !== 'undefined') {
+      return localStorage.getItem('alcalde_waiter_commission_rate') || '10';
+    }
+    return '10';
+  });
+
   const subtotal = cart.reduce((s, it) => s + it.price * it.quantity, 0);
   const total = subtotal + Math.max(0, Number(tipAmount || 0));
   const cartCount = cart.reduce((s, it) => s + it.quantity, 0);
@@ -205,6 +233,65 @@ export default function PedidosPage() {
       // ignore
     }
   }, []);
+
+  const fetchWaiterShiftData = useCallback(async () => {
+    if (!profile?.id) return;
+    setLoadingShiftData(true);
+    try {
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { data, error } = await supabase
+        .from('sales')
+        .select('id, invoice_number, table_or_reference, total, subtotal, tip_amount, status, created_at, waiter_id, created_by')
+        .or(`waiter_id.eq.${profile.id},created_by.eq.${profile.id}`)
+        .gte('created_at', since)
+        .order('created_at', { ascending: false });
+
+      if (!error && data) {
+        setWaiterSales(data as any[]);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setLoadingShiftData(false);
+    }
+  }, [profile?.id]);
+
+  const waiterShiftMetrics = useMemo(() => {
+    const completedOrders = waiterSales.filter((s) =>
+      ['completada', 'paid', 'completed'].includes(String(s.status))
+    );
+    const pendingOrdersForWaiter = waiterSales.filter(
+      (s) => String(s.status) === 'pendiente'
+    );
+
+    const totalCompletedSold = completedOrders.reduce(
+      (acc, s) => acc + Number(s.total ?? s.subtotal ?? 0),
+      0
+    );
+    const totalPendingSold = pendingOrdersForWaiter.reduce(
+      (acc, s) => acc + Number(s.total ?? s.subtotal ?? 0),
+      0
+    );
+    const totalTipsCollected = completedOrders.reduce(
+      (acc, s) => acc + Number(s.tip_amount ?? 0),
+      0
+    );
+    const commissionEarned = Math.round(
+      (totalCompletedSold * Number(commissionPercent || 0)) / 100
+    );
+    const estimatedEarnings =
+      Number(baseSalary || 0) + commissionEarned + totalTipsCollected;
+
+    return {
+      completedOrders,
+      pendingOrdersForWaiter,
+      totalCompletedSold,
+      totalPendingSold,
+      totalTipsCollected,
+      commissionEarned,
+      estimatedEarnings,
+    };
+  }, [waiterSales, commissionPercent, baseSalary]);
 
   useEffect(() => {
     setIsOnline(navigator.onLine);
@@ -544,6 +631,18 @@ export default function PedidosPage() {
             >
               <Clock className="w-3 h-3" />
               Mesas activas ({tableGroups.length} mesas · {pendingOrders.length} ped.)
+            </button>
+
+            <button
+              onClick={() => {
+                fetchWaiterShiftData();
+                setShowShiftModal(true);
+              }}
+              className="text-[11px] px-2.5 py-1 rounded-full border border-sky-500/40 bg-sky-500/10 text-sky-300 font-bold flex items-center gap-1.5 hover:bg-sky-500/20 transition-all shadow-sm"
+              title="Ver mis ventas del turno y calcular pago/comisión"
+            >
+              <DollarSign className="w-3 h-3 text-sky-400" />
+              <span>Mi Turno</span>
             </button>
           </div>
 
@@ -966,6 +1065,211 @@ export default function PedidosPage() {
                       </div>
                     );
                   })
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Modal: Mi Turno / Mis Ventas y Cálculo de Sueldo (Toma Pedidos) */}
+        {showShiftModal && (
+          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+            <div className="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+              <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex justify-between items-center shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-sky-500/20 border border-sky-500/30 flex items-center justify-center">
+                    <DollarSign className="w-5 h-5 text-sky-400" />
+                  </div>
+                  <div>
+                    <h3 className="font-extrabold text-sm text-slate-100 flex items-center gap-1.5">
+                      Mi Turno y Ventas
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                        {profile?.full_name || 'Toma Pedidos'}
+                      </span>
+                    </h3>
+                    <p className="text-[10px] text-slate-400">
+                      Resumen del turno y cálculo estimado de pago
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setShowShiftModal(false)}
+                  className="text-slate-400 hover:text-slate-100 p-1 rounded-lg"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                {loadingShiftData ? (
+                  <div className="py-12 flex flex-col items-center justify-center text-slate-400 text-xs gap-2">
+                    <div className="w-6 h-6 border-2 border-sky-400 border-t-transparent rounded-full animate-spin" />
+                    <span>Cargando tus ventas del turno...</span>
+                  </div>
+                ) : (
+                  <>
+                    {/* Tarjetas métricas */}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                        <p className="text-[10px] text-slate-400 font-bold uppercase">Vendido y Cobrado</p>
+                        <p className="text-base font-black font-mono text-emerald-400 mt-0.5">
+                          ${waiterShiftMetrics.totalCompletedSold.toLocaleString('es-CO')}
+                        </p>
+                        <p className="text-[10px] text-slate-500">{waiterShiftMetrics.completedOrders.length} comandas cobradas</p>
+                      </div>
+
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                        <p className="text-[10px] text-slate-400 font-bold uppercase">Por Cobrar en Mesa</p>
+                        <p className="text-base font-black font-mono text-amber-400 mt-0.5">
+                          ${waiterShiftMetrics.totalPendingSold.toLocaleString('es-CO')}
+                        </p>
+                        <p className="text-[10px] text-slate-500">{waiterShiftMetrics.pendingOrdersForWaiter.length} comandas abiertas</p>
+                      </div>
+
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 col-span-2 sm:col-span-1">
+                        <p className="text-[10px] text-slate-400 font-bold uppercase">Propinas Generadas</p>
+                        <p className="text-base font-black font-mono text-sky-400 mt-0.5">
+                          ${waiterShiftMetrics.totalTipsCollected.toLocaleString('es-CO')}
+                        </p>
+                        <p className="text-[10px] text-slate-500">De tus mesas atendidas</p>
+                      </div>
+                    </div>
+
+                    {/* Calculadora de sueldo / pago del turno */}
+                    <div className="bg-gradient-to-br from-slate-950 to-sky-950/30 border border-sky-900/50 rounded-2xl p-4 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                          <Coins className="w-4 h-4 text-sky-400" />
+                          Calculadora de Pago / Sueldo
+                        </h4>
+                        <span className="text-[10px] text-slate-400 font-semibold">Configuración de turno</span>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                            Pago Base Turno ($)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1000"
+                            value={baseSalary}
+                            onChange={(e) => {
+                              setBaseSalary(e.target.value);
+                              if (typeof window !== 'undefined') localStorage.setItem('alcalde_waiter_base_salary', e.target.value);
+                            }}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 font-mono text-slate-100 font-bold outline-none focus:border-sky-500"
+                            placeholder="Ej: 40000"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                            % Comisión Ventas
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            step="0.5"
+                            value={commissionPercent}
+                            onChange={(e) => {
+                              setCommissionPercent(e.target.value);
+                              if (typeof window !== 'undefined') localStorage.setItem('alcalde_waiter_commission_rate', e.target.value);
+                            }}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-1.5 font-mono text-slate-100 font-bold outline-none focus:border-sky-500"
+                            placeholder="Ej: 10"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
+                        <div className="flex justify-between text-slate-400">
+                          <span>Base fija del turno:</span>
+                          <span className="font-mono text-slate-200">${Number(baseSalary || 0).toLocaleString('es-CO')}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-400">
+                          <span>Comisión ({commissionPercent}% de ${waiterShiftMetrics.totalCompletedSold.toLocaleString('es-CO')}):</span>
+                          <span className="font-mono text-emerald-300">+${waiterShiftMetrics.commissionEarned.toLocaleString('es-CO')}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-400">
+                          <span>Propinas voluntarias:</span>
+                          <span className="font-mono text-sky-300">+${waiterShiftMetrics.totalTipsCollected.toLocaleString('es-CO')}</span>
+                        </div>
+                        <div className="pt-2 border-t border-slate-800 flex justify-between items-baseline font-black">
+                          <span className="text-slate-200 text-sm">TOTAL ESTIMADO A COBRAR:</span>
+                          <span className="text-xl font-mono text-amber-400">
+                            ${waiterShiftMetrics.estimatedEarnings.toLocaleString('es-CO')}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Historial de comandas del mesero */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                          Comandas Atendidas Hoy ({waiterSales.length})
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={fetchWaiterShiftData}
+                          className="text-[11px] text-sky-400 hover:underline"
+                        >
+                          Actualizar
+                        </button>
+                      </div>
+
+                      {waiterSales.length === 0 ? (
+                        <p className="text-xs text-slate-500 text-center py-6">
+                          No tienes comandas registradas en las últimas 24 horas.
+                        </p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                          {waiterSales.map((sale) => {
+                            const isPaid = ['completada', 'paid', 'completed'].includes(sale.status);
+                            return (
+                              <div
+                                key={sale.id}
+                                className="bg-slate-950 border border-slate-800/80 rounded-xl p-2.5 flex items-center justify-between text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-bold text-slate-200">
+                                      #{sale.invoice_number}
+                                    </span>
+                                    <span className="text-slate-400 truncate">
+                                      {sale.table_or_reference}
+                                    </span>
+                                    <span
+                                      className={`text-[9px] px-2 py-0.5 rounded-full font-bold uppercase ${
+                                        isPaid
+                                          ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-700/40'
+                                          : 'bg-amber-950/60 text-amber-400 border border-amber-700/40'
+                                      }`}
+                                    >
+                                      {isPaid ? 'Cobrada' : 'En mesa'}
+                                    </span>
+                                  </div>
+                                  <p className="text-[10px] text-slate-500 mt-0.5">
+                                    {new Date(sale.created_at).toLocaleTimeString('es-CO', {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })}
+                                    {sale.tip_amount > 0 && ` · Propina: $${sale.tip_amount.toLocaleString('es-CO')}`}
+                                  </p>
+                                </div>
+                                <span className="font-mono font-black text-slate-100 text-sm">
+                                  ${(sale.total ?? sale.subtotal ?? 0).toLocaleString('es-CO')}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </>
                 )}
               </div>
             </div>

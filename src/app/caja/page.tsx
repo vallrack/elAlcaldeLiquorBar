@@ -25,6 +25,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { openCashCloseInDedicatedWindow } from '@/lib/printer';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -216,6 +217,7 @@ export default function CajaPage() {
 
   // After close
   const [closedResult, setClosedResult] = useState<CashSession | null>(null);
+  const [closedShiftSales, setClosedShiftSales] = useState<{ method: string; count: number; total: number }[]>([]);
 
   // Forms
   const [initialCash, setInitialCash] = useState('');
@@ -527,6 +529,7 @@ export default function CajaPage() {
       status: 'cerrada',
       notes: closeNotes,
     });
+    setClosedShiftSales([...shiftSales]);
     setSession(null);
     setExpenses([]);
     setActualCash('');
@@ -766,13 +769,44 @@ export default function CajaPage() {
                         <span className="font-bold text-slate-300">Notas:</span> {closedResult.notes}
                       </p>
                     )}
+
+                    {/* Desglose por categoría de pago */}
+                    {closedShiftSales.length > 0 && (
+                      <div className="mt-4 pt-3 border-t border-slate-800">
+                        <p className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-2">
+                          Ventas del Turno por Categoría de Pago
+                        </p>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
+                          {closedShiftSales.map((s) => (
+                            <div key={s.method} className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-center">
+                              <p className="text-[10px] text-slate-400 font-bold uppercase">{s.method} ({s.count})</p>
+                              <p className="text-xs font-mono font-black text-amber-400 mt-0.5">{fmt(s.total)}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="mt-4 flex items-center gap-3 print:hidden">
                       <button
-                        onClick={() => window.print()}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold border border-slate-700"
+                        onClick={() =>
+                          openCashCloseInDedicatedWindow({
+                            session_id: closedResult.id,
+                            opened_at: closedResult.opened_at ? new Date(closedResult.opened_at).toLocaleString('es-CO') : undefined,
+                            closed_at: closedResult.closed_at ? new Date(closedResult.closed_at).toLocaleString('es-CO') : undefined,
+                            cashier_name: profile?.full_name,
+                            initial_cash: closedResult.initial_cash,
+                            expected_cash: closedResult.expected_cash ?? 0,
+                            actual_cash: closedResult.actual_cash ?? 0,
+                            difference: closedResult.difference ?? 0,
+                            notes: closedResult.notes || undefined,
+                            sales_by_method: closedShiftSales,
+                          })
+                        }
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-lg transition-all"
                       >
-                        <Printer className="w-3.5 h-3.5" />
-                        Imprimir Resumen
+                        <Printer className="w-4 h-4" />
+                        Imprimir Comprobante de Cierre (Térmico)
                       </button>
                       <button
                         onClick={() => setClosedResult(null)}
