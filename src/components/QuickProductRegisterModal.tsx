@@ -10,8 +10,37 @@ import {
   ImagePlus,
   PackagePlus,
   AlertCircle,
+  Upload,
+  Trash2,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+
+// Comprimir imagen seleccionada a JPEG base64 (máx 400px, calidad 78%)
+async function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 400;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) { resolve(String(reader.result)); return; }
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
+      };
+      img.onerror = () => reject(new Error('No se pudo leer la imagen'));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error('Error leyendo archivo'));
+    reader.readAsDataURL(file);
+  });
+}
 
 export interface QuickRegisteredProduct {
   id: string;
@@ -65,6 +94,8 @@ export function QuickProductRegisterModal({
   const [onlineStatus, setOnlineStatus] = useState<'idle' | 'found' | 'not_found'>('idle');
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [imgError, setImgError] = useState(false);
+  const [compressingImg, setCompressingImg] = useState(false);
 
   // Cargar categorías disponibles
   useEffect(() => {
@@ -124,6 +155,7 @@ export function QuickProductRegisterModal({
     setCategoryId('');
     setImageUrl(null);
     setErrorMsg(null);
+    setImgError(false);
 
     if (initialBarcode.trim()) {
       queryBarcodeOnline(initialBarcode.trim());
@@ -424,32 +456,87 @@ export function QuickProductRegisterModal({
             </div>
           </div>
 
-          {/* Foto del Producto (Autocompletada o URL) */}
-          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 flex items-center gap-3">
-            {imageUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={imageUrl}
-                alt="Foto"
-                className="w-14 h-14 rounded-xl object-cover border border-slate-700 bg-slate-950 shrink-0"
-              />
-            ) : (
-              <div className="w-14 h-14 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center shrink-0">
-                <Wine className="w-6 h-6 text-slate-700" />
+          {/* Foto del Producto (Subir archivo o URL) */}
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+            <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+              <ImagePlus className="w-3.5 h-3.5 text-amber-400" />
+              Foto del Producto (Opcional)
+            </label>
+            <div className="flex items-center gap-3">
+              {/* Preview */}
+              {imageUrl && !imgError ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={imageUrl}
+                  alt="Vista previa"
+                  onError={() => setImgError(true)}
+                  className="w-16 h-16 rounded-xl object-cover border border-slate-700 bg-slate-950 shrink-0"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center shrink-0">
+                  <Wine className="w-6 h-6 text-slate-700" />
+                </div>
+              )}
+
+              <div className="flex-1 space-y-1.5">
+                {/* Botones: Subir archivo / Quitar */}
+                <div className="flex flex-wrap gap-2 items-center">
+                  <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                    {compressingImg ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                    ) : (
+                      <Upload className="w-3.5 h-3.5 text-amber-400" />
+                    )}
+                    {compressingImg ? 'Procesando…' : 'Subir imagen'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={compressingImg}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        setCompressingImg(true);
+                        setImgError(false);
+                        try {
+                          const compressed = await compressImageFile(file);
+                          setImageUrl(compressed);
+                        } catch (err) {
+                          setErrorMsg(err instanceof Error ? err.message : 'Error cargando imagen');
+                        } finally {
+                          setCompressingImg(false);
+                          e.target.value = '';
+                        }
+                      }}
+                    />
+                  </label>
+                  {imageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => { setImageUrl(null); setImgError(false); }}
+                      className="px-2.5 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-950/40 font-semibold flex items-center gap-1"
+                    >
+                      <Trash2 className="w-3 h-3" /> Quitar
+                    </button>
+                  )}
+                </div>
+                {/* Campo URL alternativo */}
+                <input
+                  type="url"
+                  value={imageUrl?.startsWith('data:') ? '' : (imageUrl ?? '')}
+                  onChange={(e) => {
+                    setImgError(false);
+                    setImageUrl(e.target.value || null);
+                  }}
+                  placeholder="O pega URL de imagen (opcional)…"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 outline-none focus:border-brand-500 font-mono"
+                />
+                {imgError && imageUrl && (
+                  <p className="text-[10px] text-rose-400 flex items-center gap-1">
+                    <AlertCircle className="w-3 h-3" /> URL de imagen no válida o no accesible
+                  </p>
+                )}
               </div>
-            )}
-            <div className="flex-1 space-y-1">
-              <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
-                <ImagePlus className="w-3.5 h-3.5 text-amber-400" />
-                URL de Imagen / Foto
-              </label>
-              <input
-                type="url"
-                value={imageUrl ?? ''}
-                onChange={(e) => setImageUrl(e.target.value || null)}
-                placeholder="https://... (opcional)"
-                className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 outline-none focus:border-brand-500 font-mono"
-              />
             </div>
           </div>
 
