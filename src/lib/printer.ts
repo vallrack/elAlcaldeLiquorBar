@@ -15,31 +15,317 @@ export interface ReceiptData {
   is_pre_cuenta?: boolean;
 }
 
+const fmt = (n?: number | null) =>
+  `$${Math.round(Number(n ?? 0)).toLocaleString('es-CO')}`;
+
 /**
- * Envía la tirilla al agente ESC/POS local (printer_service.py).
- * Si el agente no responde, llama a window.print() como respaldo.
+ * Genera el documento HTML completo y optimizado para rollo de impresora térmica (80mm / 58mm).
+ */
+export function generateThermalReceiptHtml(data: ReceiptData): string {
+  const isPreCuenta = Boolean(data.is_pre_cuenta);
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${isPreCuenta ? 'Pre-cuenta' : 'Factura'} #${data.invoice_number} - AlcaldeLiquorBar</title>
+  <style>
+    @page {
+      size: 80mm auto;
+      margin: 0mm !important;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      width: 74mm;
+      max-width: 76mm;
+      margin: 0 auto;
+      padding: 4mm 2mm 10mm 2mm;
+      font-family: 'Courier New', Courier, monospace;
+      font-size: 12px;
+      line-height: 1.25;
+      color: #000;
+      background: #fff;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .text-center { text-align: center; }
+    .text-right { text-align: right; }
+    .text-bold { font-weight: bold; }
+    .divider {
+      border-top: 1px dashed #000;
+      margin: 6px 0;
+    }
+    .header-title {
+      font-size: 16px;
+      font-weight: bold;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      margin: 2px 0;
+      font-size: 11.5px;
+    }
+    .item-col-name {
+      flex: 1;
+      padding-right: 4px;
+      word-break: break-word;
+    }
+    .item-col-price {
+      white-space: nowrap;
+      text-align: right;
+      font-weight: 600;
+    }
+    .total-row {
+      font-size: 15px;
+      font-weight: bold;
+      margin: 4px 0;
+    }
+    .actions-bar {
+      margin-bottom: 10px;
+      padding: 6px;
+      background: #f1f5f9;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      text-align: center;
+    }
+    .btn-action {
+      background: #0f172a;
+      color: #fff;
+      padding: 7px 14px;
+      font-weight: bold;
+      border: none;
+      cursor: pointer;
+      font-size: 12px;
+      border-radius: 4px;
+      margin: 0 4px;
+    }
+    .btn-secondary {
+      background: #64748b;
+    }
+    @media print {
+      .no-print {
+        display: none !important;
+      }
+      body {
+        width: 100% !important;
+        margin: 0 !important;
+        padding: 1.5mm 1.5mm 3mm 1.5mm !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="no-print actions-bar">
+    <button class="btn-action" onclick="window.print()">🖨️ Imprimir Ticket</button>
+    <button class="btn-action btn-secondary" onclick="window.close()">Cerrar Ventana</button>
+  </div>
+
+  <div class="text-center">
+    <div class="header-title">ALCALDE LIQUOR BAR</div>
+    <div style="font-size: 11px;">Licorera y Barra — Sede Principal</div>
+    <div class="divider"></div>
+    <div class="text-bold" style="font-size: 13px;">
+      ${isPreCuenta ? `PRE-CUENTA · Mesa: ${data.reference}` : `FACTURA N°: ${data.invoice_number}`}
+    </div>
+    <div style="font-size: 11px;">${data.date}</div>
+    <div style="font-size: 11px;">Atendió: ${data.cashier} | ${data.reference}</div>
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- Detalle de Ítems -->
+  <div>
+    ${data.items
+      .map(
+        (it) => `
+      <div class="row">
+        <span class="item-col-name">${it.quantity}× ${it.name}</span>
+        <span class="item-col-price">${fmt(it.subtotal)}</span>
+      </div>
+    `
+      )
+      .join('')}
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- Totales -->
+  <div>
+    <div class="row">
+      <span>Subtotal:</span>
+      <span>${fmt(data.subtotal)}</span>
+    </div>
+    ${
+      data.discount > 0
+        ? `
+      <div class="row">
+        <span>Descuento:</span>
+        <span>-${fmt(data.discount)}</span>
+      </div>
+    `
+        : ''
+    }
+    ${
+      (data.tip ?? 0) > 0
+        ? `
+      <div class="row">
+        <span>Propina voluntaria:</span>
+        <span>+${fmt(data.tip)}</span>
+      </div>
+    `
+        : ''
+    }
+    <div class="divider"></div>
+    <div class="row total-row">
+      <span>TOTAL:</span>
+      <span>${fmt(data.total)}</span>
+    </div>
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- Información de Pago -->
+  <div>
+    ${
+      isPreCuenta
+        ? `
+      <div class="text-center text-bold" style="padding: 4px 0; font-size: 12px; border: 1px solid #000; margin: 3px 0;">
+        CUENTA ABIERTA — PENDIENTE DE COBRO
+      </div>
+    `
+        : `
+      <div class="row">
+        <span>Método de Pago:</span>
+        <span class="text-bold">${(data.payment_method || 'efectivo').toUpperCase()}</span>
+      </div>
+      ${
+        data.cash_received != null
+          ? `
+        <div class="row">
+          <span>Efectivo Recibido:</span>
+          <span>${fmt(data.cash_received)}</span>
+        </div>
+        <div class="row">
+          <span>Devuelta / Cambio:</span>
+          <span class="text-bold">${fmt(data.change_given ?? 0)}</span>
+        </div>
+      `
+          : ''
+      }
+    `
+    }
+  </div>
+
+  <div class="divider"></div>
+
+  <!-- Pie de página -->
+  <div class="text-center" style="font-size: 10.5px; margin-top: 6px;">
+    <div class="text-bold">¡Gracias por su compra!</div>
+    <div style="font-size: 9.5px; margin-top: 4px; line-height: 1.2;">
+      Prohibido el expendio de bebidas embriagantes a menores de edad — Ley 124 de 1994
+    </div>
+  </div>
+
+  <script>
+    window.addEventListener('load', function() {
+      setTimeout(function() {
+        window.focus();
+        window.print();
+      }, 300);
+    });
+  </script>
+</body>
+</html>`;
+}
+
+/**
+ * Abre el ticket en una VENTANA AISLADA EMERGENTE para que el POS nunca se congele ni se cierre.
+ * Si el navegador bloquea la ventana emergente, utiliza un iframe oculto como respaldo inmediato.
+ */
+export function openReceiptInDedicatedWindow(payload: ReceiptData): void {
+  if (typeof window === 'undefined') return;
+
+  const width = 360;
+  const height = 650;
+  const left = Math.max(0, Math.round((window.screen.width - width) / 2));
+  const top = Math.max(0, Math.round((window.screen.height - height) / 2));
+
+  const printWindow = window.open(
+    '',
+    '_blank',
+    `width=${width},height=${height},top=${top},left=${left},scrollbars=yes,resizable=yes,status=no,toolbar=no,menubar=no`
+  );
+
+  const html = generateThermalReceiptHtml(payload);
+
+  if (printWindow) {
+    printWindow.document.open();
+    printWindow.document.write(html);
+    printWindow.document.close();
+  } else {
+    // Respaldo en iframe invisible para que el sistema jamás se cierre
+    const iframeId = '__thermal_receipt_print_iframe__';
+    let iframe = document.getElementById(iframeId) as HTMLIFrameElement | null;
+    if (!iframe) {
+      iframe = document.createElement('iframe');
+      iframe.id = iframeId;
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0px';
+      iframe.style.height = '0px';
+      iframe.style.border = 'none';
+      document.body.appendChild(iframe);
+    }
+    const doc = iframe.contentWindow?.document;
+    if (doc) {
+      doc.open();
+      doc.write(html);
+      doc.close();
+      setTimeout(() => {
+        iframe?.contentWindow?.focus();
+        iframe?.contentWindow?.print();
+      }, 300);
+    }
+  }
+}
+
+/**
+ * Función principal de impresión:
+ * 1. Intenta enviar al agente local de red/USB si está configurado explícitamente.
+ * 2. Si no, abre directamente la tirilla en su ventana emergente independiente.
  */
 export async function printThermalReceipt(payload: ReceiptData): Promise<{
   printed: boolean;
-  method: 'escpos_local' | 'browser_fallback';
+  method: 'escpos_local' | 'dedicated_window';
 }> {
-  const agentUrl =
-    process.env.NEXT_PUBLIC_PRINT_AGENT_URL ?? 'http://127.0.0.1:5050';
+  const agentUrl = process.env.NEXT_PUBLIC_PRINT_AGENT_URL;
 
-  try {
-    const res = await fetch(`${agentUrl}/print-receipt`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(3000),
-    });
-
-    if (!res.ok) throw new Error(`Error agente: ${res.status}`);
-    return { printed: true, method: 'escpos_local' };
-  } catch {
-    if (typeof window !== 'undefined') {
-      window.print();
+  // Si hay un agente local explícito configurado (e.g. en entorno de red local)
+  if (agentUrl && agentUrl.trim() !== '') {
+    try {
+      const res = await fetch(`${agentUrl}/print-receipt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(1500),
+      });
+      if (res.ok) {
+        return { printed: true, method: 'escpos_local' };
+      }
+    } catch {
+      // Si falla el agente, usa la ventana emergente
     }
-    return { printed: true, method: 'browser_fallback' };
   }
+
+  // Apertura directa en ventana independiente
+  openReceiptInDedicatedWindow(payload);
+  return { printed: true, method: 'dedicated_window' };
 }

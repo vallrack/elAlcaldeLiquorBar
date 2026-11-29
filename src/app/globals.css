@@ -18,11 +18,30 @@
   display: none;
 }
 
-/* Estilos de impresión — solo muestra la tirilla térmica */
+/* Estilos de impresión para formato de Impresora Térmica */
 @media print {
-  body > * {
+  @page {
+    size: 80mm auto;
+    margin: 0mm !important;
+  }
+
+  html, body {
+    width: 80mm !important;
+    max-width: 80mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: 'Courier New', Courier, monospace !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Ocultar interfaz no imprimible */
+  .print\:hidden {
     display: none !important;
   }
+
   .print\:block {
     display: block !important;
   }
