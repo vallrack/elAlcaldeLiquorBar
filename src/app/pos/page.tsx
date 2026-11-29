@@ -330,8 +330,8 @@ export default function POSPage() {
   const fetchActiveSession = useCallback(async () => {
     const { data: sess } = await supabase
       .from('cash_sessions')
-      .select('id, initial_cash, expected_cash, opened_at')
-      .in('status', ['abierta', 'open'])
+      .select('id, initial_cash, expected_cash, opened_at, status')
+      .eq('status', 'abierta')
       .order('opened_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -804,7 +804,10 @@ export default function POSPage() {
       await Promise.all([fetchPending(), fetchProducts()]);
       setTimeout(() => printThermalReceipt(receipt), 150);
     } catch (err: unknown) {
-      setModalError(err instanceof Error ? err.message : 'Error cobrando comanda');
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const e = err as any;
+      const msg = e?.message || e?.details || (err instanceof Error ? err.message : 'Error cobrando comanda');
+      setModalError(msg);
     } finally {
       setProcessing(false);
     }
@@ -1056,12 +1059,14 @@ export default function POSPage() {
     const { data } = await supabase
       .from('sales')
       .select(
-        'id, invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, cash_received, change_given, completed_at, created_at'
+        'id, invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, cash_received, change_given, completed_at, created_at, status'
       )
-      .in('status', ['completada', 'paid'])
-      .order('completed_at', { ascending: false })
-      .limit(80);
-    setRecentInvoices((data ?? []) as CompletedInvoiceRow[]);
+      .order('created_at', { ascending: false })
+      .limit(120);
+    const completed = (data ?? []).filter((r) =>
+      ['completada', 'paid', 'completed'].includes(String(r.status))
+    );
+    setRecentInvoices(completed as CompletedInvoiceRow[]);
     setLoadingInvoices(false);
   }
 
@@ -2199,11 +2204,15 @@ function DailySummaryPanel({
   useEffect(() => {
     (async () => {
       const today = getBogotaToday();
-      const { data: sales } = await supabase
+      const { data: rawSales } = await supabase
         .from('sales')
-        .select('total, payment_method')
-        .eq('status', 'completada')
-        .gte('completed_at', `${today}T00:00:00-05:00`);
+        .select('total, subtotal, payment_method, status, completed_at, created_at')
+        .gte('created_at', `${today}T00:00:00-05:00`)
+        .limit(500);
+
+      const sales = (rawSales ?? []).filter((s) =>
+        ['completada', 'paid', 'completed'].includes(String(s.status))
+      );
 
       if (!sales) return;
 

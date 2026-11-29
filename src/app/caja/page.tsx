@@ -328,19 +328,22 @@ export default function CajaPage() {
         }
 
         // Ventas de este turno agrupadas por método de pago
-        const { data: salesRows } = await supabase
+        const { data: rawSalesRows } = await supabase
           .from('sales')
-          .select('payment_method, total')
-          .eq('cash_session_id', data.id)
-          .eq('status', 'completada');
+          .select('payment_method, total, subtotal, status')
+          .eq('cash_session_id', data.id);
+
+        const salesRows = (rawSalesRows ?? []).filter((s) =>
+          ['completada', 'paid', 'completed'].includes(String(s.status))
+        );
 
         const map = new Map<string, { count: number; total: number }>();
-        for (const s of salesRows ?? []) {
+        for (const s of salesRows) {
           const m = s.payment_method ?? 'efectivo';
           if (!map.has(m)) map.set(m, { count: 0, total: 0 });
           const cur = map.get(m)!;
           cur.count += 1;
-          cur.total += Number(s.total ?? 0);
+          cur.total += Number(s.total ?? s.subtotal ?? 0);
         }
         setShiftSales(
           Array.from(map.entries()).map(([method, v]) => ({ method, ...v }))

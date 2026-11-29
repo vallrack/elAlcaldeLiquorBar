@@ -277,7 +277,6 @@ export default function ReportesPage() {
       const { data: rawSales, error: salesErr } = await supabase
         .from('sales')
         .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, completed_at, paid_at, created_at')
-        .in('status', ['completada', 'paid', 'anulada', 'cancelled'])
         .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
         .order('created_at', { ascending: false })
         .limit(1000);
@@ -294,7 +293,7 @@ export default function ReportesPage() {
       });
 
       const completedRows = allSales
-        .filter((r) => r.status === 'completada' || r.status === 'paid')
+        .filter((r) => ['completada', 'paid', 'completed'].includes(String(r.status)))
         .sort(
           (a, b) =>
             new Date(b.completed_at ?? b.paid_at ?? b.created_at).getTime() -
@@ -302,10 +301,14 @@ export default function ReportesPage() {
         );
 
       const cancelledRows = allSales
-        .filter((r) => r.status === 'anulada' || r.status === 'cancelled')
+        .filter((r) => ['anulada', 'cancelled'].includes(String(r.status)))
         .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 
-      setPeriodSales(allSales.slice(0, 150));
+      setPeriodSales([...completedRows, ...cancelledRows].sort(
+        (a, b) =>
+          new Date(b.completed_at ?? b.paid_at ?? b.created_at).getTime() -
+          new Date(a.completed_at ?? a.paid_at ?? a.created_at).getTime()
+      ).slice(0, 150));
       setCancelledSales(cancelledRows);
 
       // Agrupar ventas por día (zona horaria Bogotá)
@@ -432,12 +435,12 @@ export default function ReportesPage() {
       const { data: salesRows } = await supabase
         .from('sales')
         .select('id, completed_at, paid_at, created_at, status')
-        .in('status', ['completada', 'paid'])
         .gte('created_at', `${from}T00:00:00-05:00`)
         .limit(500);
 
       const validIds = (salesRows ?? [])
         .filter((s) => {
+          if (!['completada', 'paid', 'completed'].includes(String(s.status))) return false;
           const ts = s.completed_at ?? s.paid_at ?? s.created_at;
           const d = toBogotaDateStr(new Date(ts));
           return d >= from && d <= to;
@@ -1056,7 +1059,7 @@ export default function ReportesPage() {
                   </thead>
                   <tbody className="divide-y divide-slate-800">
                     {periodSales.map((s) => {
-                      const isCompleted = s.status === 'completada' || s.status === 'paid';
+                      const isCompleted = ['completada', 'paid', 'completed'].includes(String(s.status));
                       return (
                         <tr
                           key={s.id}

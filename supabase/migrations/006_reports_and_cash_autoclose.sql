@@ -3,6 +3,172 @@
 -- Ejecutar en Supabase Dashboard → SQL Editor → Run
 -- ==============================================================================
 
+-- ── 0. Normalizar tipos ENUM -> VARCHAR(50) en sales y cash_sessions ──────────
+-- Si sales.status o cash_sessions.status seguían como ENUM (sale_status),
+-- eliminamos temporalmente sus políticas RLS para convertirlas a VARCHAR(50)
+-- sin error 0A000 ni 22P02 ("invalid input value for enum sale_status: completada").
+DO $$
+DECLARE
+    pol RECORD;
+BEGIN
+    FOR pol IN (
+        SELECT tablename, policyname
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND tablename IN ('sales', 'cash_sessions', 'sale_items', 'expenses', 'stock_movements')
+    ) LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol.policyname, pol.tablename);
+    END LOOP;
+END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.sales ALTER COLUMN status DROP DEFAULT;
+    ALTER TABLE public.sales ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+    ALTER TABLE public.sales ALTER COLUMN status SET DEFAULT 'pendiente';
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.sales ALTER COLUMN payment_method DROP DEFAULT;
+    ALTER TABLE public.sales ALTER COLUMN payment_method TYPE VARCHAR(50) USING payment_method::text;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.cash_sessions ALTER COLUMN status DROP DEFAULT;
+    ALTER TABLE public.cash_sessions ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+    ALTER TABLE public.cash_sessions ALTER COLUMN status SET DEFAULT 'abierta';
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.stock_movements ALTER COLUMN type DROP DEFAULT;
+    ALTER TABLE public.stock_movements ALTER COLUMN type TYPE VARCHAR(50) USING type::text;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.stock_movements ALTER COLUMN user_id DROP NOT NULL;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.stock_movements ALTER COLUMN created_by DROP NOT NULL;
+EXCEPTION WHEN others THEN null; END $$;
+
+-- Asegurar que enum sale_status también acepte todos los valores si alguna columna/vista aún lo usa
+DO $$ BEGIN
+    ALTER TYPE public.sale_status ADD VALUE IF NOT EXISTS 'completada';
+    ALTER TYPE public.sale_status ADD VALUE IF NOT EXISTS 'anulada';
+    ALTER TYPE public.sale_status ADD VALUE IF NOT EXISTS 'pendiente';
+    ALTER TYPE public.sale_status ADD VALUE IF NOT EXISTS 'paid';
+EXCEPTION WHEN others THEN null; END $$;
+
+-- Recrear políticas RLS limpias en sales, sale_items, cash_sessions, expenses y stock_movements
+ALTER TABLE public.sales ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sale_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cash_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Authenticated read sales" ON public.sales FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Operatives insert sales" ON public.sales FOR INSERT TO authenticated WITH CHECK (true);
+CREATE POLICY "Operatives update sales" ON public.sales FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Admin delete sales" ON public.sales FOR DELETE TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.profiles
+      WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin') AND active = true
+    )
+  );
+
+CREATE POLICY "Authenticated read sale_items" ON public.sale_items FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Operatives insert sale_items" ON public.sale_items FOR INSERT TO authenticated WITH CHECK (true);
+CREATE POLICY "Operatives update sale_items" ON public.sale_items FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Operatives delete sale_items" ON public.sale_items FOR DELETE TO authenticated USING (true);
+
+CREATE POLICY "Cashier manage sessions" ON public.cash_sessions FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Cashier manage expenses" ON public.expenses FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Authenticated manage stock_movements" ON public.stock_movements FOR ALL TO authenticated USING (true) WITH CHECK (true);
+
+-- ── 0. Normalizar tipos ENUM -> VARCHAR(50) en sales y cash_sessions ──────────
+-- Si sales.status o cash_sessions.status seguían como ENUM (sale_status),
+-- eliminamos temporalmente sus políticas RLS para convertirlas a VARCHAR(50)
+-- sin error 0A000 ni 22P02 ("invalid input value for enum sale_status: completada").
+DO $$
+DECLARE
+    pol RECORD;
+BEGIN
+    FOR pol IN (
+        SELECT tablename, policyname
+        FROM pg_policies
+        WHERE schemaname = 'public'
+          AND tablename IN ('sales', 'cash_sessions', 'sale_items', 'expenses', 'stock_movements')
+    ) LOOP
+        EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I', pol.policyname, pol.tablename);
+    END LOOP;
+END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.sales ALTER COLUMN status DROP DEFAULT;
+    ALTER TABLE public.sales ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+    ALTER TABLE public.sales ALTER COLUMN status SET DEFAULT 'pendiente';
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.sales ALTER COLUMN payment_method DROP DEFAULT;
+    ALTER TABLE public.sales ALTER COLUMN payment_method TYPE VARCHAR(50) USING payment_method::text;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.cash_sessions ALTER COLUMN status DROP DEFAULT;
+    ALTER TABLE public.cash_sessions ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
+    ALTER TABLE public.cash_sessions ALTER COLUMN status SET DEFAULT 'abierta';
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.stock_movements ALTER COLUMN type DROP DEFAULT;
+    ALTER TABLE public.stock_movements ALTER COLUMN type TYPE VARCHAR(50) USING type::text;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.stock_movements ALTER COLUMN user_id DROP NOT NULL;
+EXCEPTION WHEN others THEN null; END $$;
+
+DO $$ BEGIN
+    ALTER TABLE public.stock_movements ALTER COLUMN created_by DROP NOT NULL;
+EXCEPTION WHEN others THEN null; END $$;
+
+-- Asegurar que enum sale_status también acepte todos los valores si alguna columna/vista aún lo usa
+DO $$ BEGIN
+    ALTER TYPE public.sale_status ADD VALUE IF NOT EXISTS 'completada';
+    ALTER TYPE public.sale_status ADD VALUE IF NOT EXISTS 'anulada';
+    ALTER TYPE public.sale_status ADD VALUE IF NOT EXISTS 'pendiente';
+    ALTER TYPE public.sale_status ADD VALUE IF NOT EXISTS 'paid';
+EXCEPTION WHEN others THEN null; END $$;
+
+-- Recrear políticas RLS limpias en sales, sale_items, cash_sessions, expenses y stock_movements
+ALTER TABLE public.sales ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sale_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.cash_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Authenticated read sales" ON public.sales FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Operatives insert sales" ON public.sales FOR INSERT TO authenticated WITH CHECK (true);
+CREATE POLICY "Operatives update sales" ON public.sales FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Admin delete sales" ON public.sales FOR DELETE TO authenticated
+  USING (
+    EXISTS (
+      SELECT 1 FROM public.profiles
+      WHERE id = auth.uid() AND role::text IN ('super_admin', 'admin') AND active = true
+    )
+  );
+
+CREATE POLICY "Authenticated read sale_items" ON public.sale_items FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Operatives insert sale_items" ON public.sale_items FOR INSERT TO authenticated WITH CHECK (true);
+CREATE POLICY "Operatives update sale_items" ON public.sale_items FOR UPDATE TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Operatives delete sale_items" ON public.sale_items FOR DELETE TO authenticated USING (true);
+
+CREATE POLICY "Cashier manage sessions" ON public.cash_sessions FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Cashier manage expenses" ON public.expenses FOR ALL TO authenticated USING (true) WITH CHECK (true);
+CREATE POLICY "Authenticated manage stock_movements" ON public.stock_movements FOR ALL TO authenticated USING (true) WITH CHECK (true);
+
 -- ── 1. Garantizar columnas y FK en audit_logs ─────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.audit_logs (id UUID PRIMARY KEY DEFAULT gen_random_uuid());
 ALTER TABLE public.audit_logs ADD COLUMN IF NOT EXISTS user_id UUID;
@@ -511,6 +677,173 @@ BEGIN
 END;
 $$;
 
+-- ── 6. RPCs complete_sale y merge_and_complete_sales blindadas ────────────────
+DROP FUNCTION IF EXISTS public.complete_sale(UUID, UUID, TEXT, NUMERIC, NUMERIC);
+DROP FUNCTION IF EXISTS public.complete_sale(UUID, UUID, TEXT, NUMERIC, NUMERIC, NUMERIC);
+
+CREATE OR REPLACE FUNCTION public.complete_sale(
+    p_sale_id UUID,
+    p_cash_session_id UUID,
+    p_payment_method TEXT,
+    p_cash_received NUMERIC DEFAULT NULL,
+    p_discount NUMERIC DEFAULT 0,
+    p_tip NUMERIC DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_sale RECORD;
+    v_item RECORD;
+    v_comp RECORD;
+    v_tip NUMERIC(12, 2);
+    v_total NUMERIC(12, 2);
+    v_change NUMERIC(12, 2) := 0;
+    v_before NUMERIC(12, 2);
+    v_after NUMERIC(12, 2);
+    v_actor_id UUID := auth.uid();
+BEGIN
+    SELECT * INTO v_sale FROM public.sales WHERE id = p_sale_id FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Venta no encontrada'; END IF;
+    IF v_sale.status::text IN ('completada', 'paid', 'completed') THEN
+        RAISE EXCEPTION 'La orden ya fue cobrada previamente';
+    END IF;
+
+    v_tip := GREATEST(0, COALESCE(p_tip, v_sale.tip_amount, 0));
+    v_total := GREATEST(0, COALESCE(v_sale.subtotal, 0) - COALESCE(p_discount, 0)) + v_tip;
+
+    IF p_payment_method = 'efectivo' AND p_cash_received IS NOT NULL THEN
+        IF p_cash_received < v_total THEN
+            RAISE EXCEPTION 'Efectivo recibido insuficiente';
+        END IF;
+        v_change := p_cash_received - v_total;
+    END IF;
+
+    FOR v_item IN
+        SELECT si.*, p.is_combo, p.name AS product_name
+        FROM public.sale_items si
+        JOIN public.products p ON p.id = si.product_id
+        WHERE si.sale_id = p_sale_id
+    LOOP
+        IF COALESCE(v_item.is_combo, false) THEN
+            FOR v_comp IN
+                SELECT ci.component_product_id, ci.quantity_deducted, p2.stock
+                FROM public.combo_items ci
+                JOIN public.products p2 ON p2.id = ci.component_product_id
+                WHERE ci.parent_combo_id = v_item.product_id
+                FOR UPDATE OF p2
+            LOOP
+                v_before := COALESCE(v_comp.stock, 0);
+                v_after := v_before - (v_item.quantity * v_comp.quantity_deducted);
+                UPDATE public.products SET stock = v_after, updated_at = now() WHERE id = v_comp.component_product_id;
+
+                INSERT INTO public.stock_movements (product_id, type, quantity, stock_before, stock_after, reason, reference_id, user_id)
+                VALUES (v_comp.component_product_id, 'sale', -(v_item.quantity * v_comp.quantity_deducted), v_before, v_after,
+                        format('Combo %s (Factura #%s)', v_item.product_name, v_sale.invoice_number), p_sale_id, v_actor_id);
+            END LOOP;
+        ELSE
+            SELECT COALESCE(stock, 0) INTO v_before FROM public.products WHERE id = v_item.product_id FOR UPDATE;
+            v_after := v_before - v_item.quantity;
+            UPDATE public.products SET stock = v_after, updated_at = now() WHERE id = v_item.product_id;
+
+            INSERT INTO public.stock_movements (product_id, type, quantity, stock_before, stock_after, reason, reference_id, user_id)
+            VALUES (v_item.product_id, 'sale', -v_item.quantity, v_before, v_after,
+                    format('Venta directa (Factura #%s)', v_sale.invoice_number), p_sale_id, v_actor_id);
+        END IF;
+    END LOOP;
+
+    UPDATE public.sales
+    SET status = 'completada',
+        cashier_id = COALESCE(v_actor_id, cashier_id),
+        cash_session_id = p_cash_session_id,
+        discount = COALESCE(p_discount, 0),
+        tip_amount = v_tip,
+        total = v_total,
+        payment_method = p_payment_method,
+        cash_received = p_cash_received,
+        change_given = v_change,
+        completed_at = now()
+    WHERE id = p_sale_id;
+
+    IF p_payment_method = 'efectivo' AND p_cash_session_id IS NOT NULL THEN
+        UPDATE public.cash_sessions
+        SET expected_cash = COALESCE(expected_cash, initial_cash, 0) + v_total
+        WHERE id = p_cash_session_id;
+    END IF;
+
+    INSERT INTO public.audit_logs (user_id, action, target_entity, target_id, details)
+    VALUES (
+        v_actor_id,
+        'COMPLETE_SALE',
+        'sales',
+        p_sale_id,
+        jsonb_build_object(
+            'invoice', v_sale.invoice_number,
+            'table', v_sale.table_or_reference,
+            'total', v_total,
+            'tip', v_tip,
+            'method', p_payment_method
+        )
+    );
+
+    RETURN jsonb_build_object(
+        'invoice_number', v_sale.invoice_number,
+        'total', v_total,
+        'tip_amount', v_tip,
+        'change_given', v_change
+    );
+END;
+$$;
+
+DROP FUNCTION IF EXISTS public.merge_and_complete_sales(UUID[], UUID, TEXT, NUMERIC, NUMERIC);
+DROP FUNCTION IF EXISTS public.merge_and_complete_sales(UUID[], UUID, TEXT, NUMERIC, NUMERIC, NUMERIC);
+
+CREATE OR REPLACE FUNCTION public.merge_and_complete_sales(
+    p_sale_ids UUID[],
+    p_cash_session_id UUID,
+    p_payment_method TEXT,
+    p_cash_received NUMERIC DEFAULT NULL,
+    p_discount NUMERIC DEFAULT 0,
+    p_tip NUMERIC DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_primary_id UUID;
+    v_other_id UUID;
+    v_new_subtotal NUMERIC(12, 2);
+    v_sum_tips NUMERIC(12, 2) := 0;
+BEGIN
+    IF array_length(p_sale_ids, 1) IS NULL OR array_length(p_sale_ids, 1) = 0 THEN
+        RAISE EXCEPTION 'No hay comandas para cobrar';
+    END IF;
+
+    v_primary_id := p_sale_ids[1];
+    SELECT COALESCE(tip_amount, 0) INTO v_sum_tips FROM public.sales WHERE id = v_primary_id;
+
+    IF array_length(p_sale_ids, 1) > 1 THEN
+        FOREACH v_other_id IN ARRAY p_sale_ids[2:] LOOP
+            IF NOT EXISTS (SELECT 1 FROM public.sales WHERE id = v_other_id AND status::text = 'pendiente') THEN
+                RAISE EXCEPTION 'Una de las comandas ya fue cobrada o anulada';
+            END IF;
+            SELECT v_sum_tips + COALESCE(tip_amount, 0) INTO v_sum_tips FROM public.sales WHERE id = v_other_id;
+            UPDATE public.sale_items SET sale_id = v_primary_id WHERE sale_id = v_other_id;
+            UPDATE public.sales SET status = 'anulada', total = 0, subtotal = 0, tip_amount = 0 WHERE id = v_other_id;
+        END LOOP;
+
+        SELECT COALESCE(SUM(subtotal), 0) INTO v_new_subtotal FROM public.sale_items WHERE sale_id = v_primary_id;
+        UPDATE public.sales SET subtotal = v_new_subtotal, tip_amount = v_sum_tips, total = v_new_subtotal + v_sum_tips WHERE id = v_primary_id;
+    END IF;
+
+    RETURN public.complete_sale(v_primary_id, p_cash_session_id, p_payment_method, p_cash_received, p_discount, COALESCE(p_tip, v_sum_tips));
+END;
+$$;
+
 -- Permisos de ejecución explícitos
 GRANT EXECUTE ON FUNCTION public.get_sales_summary(DATE, DATE) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_top_products(DATE, DATE, INT) TO authenticated;
@@ -519,5 +852,7 @@ GRANT EXECUTE ON FUNCTION public.auto_close_expired_cash_sessions() TO authentic
 GRANT EXECUTE ON FUNCTION public.cancel_pending_order(UUID, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.void_sale(UUID, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.delete_order(UUID, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.complete_sale(UUID, UUID, TEXT, NUMERIC, NUMERIC, NUMERIC) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.merge_and_complete_sales(UUID[], UUID, TEXT, NUMERIC, NUMERIC, NUMERIC) TO authenticated;
 
 NOTIFY pgrst, 'reload schema';

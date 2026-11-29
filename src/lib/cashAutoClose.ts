@@ -136,8 +136,8 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
   const cutoffIso = getLatestBogotaCutoffIso(settings.auto_close_time);
   const { data: openSessions } = await supabase
     .from('cash_sessions')
-    .select('id, expected_cash, initial_cash, opened_at')
-    .in('status', ['abierta', 'open'])
+    .select('id, expected_cash, initial_cash, opened_at, status')
+    .eq('status', 'abierta')
     .lt('opened_at', cutoffIso);
 
   if (!openSessions || openSessions.length === 0) {
