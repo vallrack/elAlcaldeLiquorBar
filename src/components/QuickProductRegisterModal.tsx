@@ -393,7 +393,7 @@ export function QuickProductRegisterModal({
                 <input
                   type="number"
                   min="0"
-                  step="50"
+                  step="1"
                   value={costPrice}
                   onChange={(e) => setCostPrice(e.target.value)}
                   placeholder="0"
@@ -415,7 +415,7 @@ export function QuickProductRegisterModal({
                   required
                   type="number"
                   min="1"
-                  step="50"
+                  step="1"
                   value={salePrice}
                   onChange={(e) => setSalePrice(e.target.value)}
                   placeholder="0"
