@@ -1,56 +1,95 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { Camera, X, Keyboard, AlertCircle } from 'lucide-react';
+import {
+  Camera,
+  X,
+  Keyboard,
+  AlertCircle,
+  Flashlight,
+  ImagePlus,
+  Loader2,
+  PackagePlus,
+} from 'lucide-react';
 
 interface QrBarcodeScannerModalProps {
   open: boolean;
   onClose: () => void;
   onScan: (decodedText: string) => void;
+  onSkipToManual?: () => void;
+  skipLabel?: string;
   title?: string;
 }
 
 /**
- * Escáner universal de QR y Código de Barras (EAN-13, EAN-8, Code-128, UPC, QR)
- * usando cámara trasera del celular o webcam. Incluye campo manual de respaldo.
+ * Escáner universal de QR y Código de Barras (EAN-13, EAN-8, Code-128, UPC, QR).
+ * Incluye soporte nocturno:
+ * - Linterna / Flash en cámara en vivo
+ * - Detección de demora (>7s) con sugerencias
+ * - Respaldo mediante cámara nativa (foto con flash) o imagen subida desde PC/celular
+ * - Ingreso manual de código y salto directo a registro manual
  */
 export function QrBarcodeScannerModal({
   open,
   onClose,
   onScan,
+  onSkipToManual,
+  skipLabel = '¿Sin código o falla la cámara? Registrar producto manualmente',
   title = 'Escanear Código QR o de Barras',
 }: QrBarcodeScannerModalProps) {
-  // ID estable para el div del scanner — generado una sola vez por instancia
   const stableId = useId();
-  const regionId = `qr-reader-${stableId.replace(/:/g, '')}`;
+  const cleanId = stableId.replace(/:/g, '');
+  const regionId = `qr-reader-${cleanId}`;
+  const fileRegionId = `qr-file-reader-${cleanId}`;
 
   const [camError, setCamError] = useState<string | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
+  const [slowHint, setSlowHint] = useState(false);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [scanningFile, setScanningFile] = useState(false);
   const [manualCode, setManualCode] = useState('');
-  const scannedRef = useRef(false);
-  // Ref que siempre apunta a la última versión de onScan sin entrar en deps del effect
-  const onScanRef = useRef(onScan);
-  useEffect(() => { onScanRef.current = onScan; }, [onScan]);
 
-  // Solo se monta/desmonta al cambiar `open`. regionId es estable => nunca recrea
+  const scannedRef = useRef(false);
+  const scannerRef = useRef<{
+    isScanning: boolean;
+    stop: () => Promise<void>;
+    clear: () => void;
+  } | null>(null);
+  const videoTrackRef = useRef<MediaStreamTrack | null>(null);
+
+  const onScanRef = useRef(onScan);
+  useEffect(() => {
+    onScanRef.current = onScan;
+  }, [onScan]);
+
   useEffect(() => {
     if (!open) return;
     scannedRef.current = false;
     setCamError(null);
+    setScanNotice(null);
+    setSlowHint(false);
+    setTorchSupported(false);
+    setTorchOn(false);
+    setScanningFile(false);
     setManualCode('');
+    videoTrackRef.current = null;
 
-    let scannerInstance: {
-      isScanning: boolean;
-      stop: () => Promise<void>;
-      clear: () => void;
-    } | null = null;
     let cancelled = false;
+
+    // Si pasan 7s sin detectar código (típico en poca luz), resaltar alternativas
+    const slowTimer = setTimeout(() => {
+      if (!cancelled && !scannedRef.current) {
+        setSlowHint(true);
+      }
+    }, 7000);
 
     (async () => {
       try {
         const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
         if (cancelled) return;
 
-        // Limpiar cualquier instancia huérfana que haya quedado en el DOM
+        // Limpiar instancia previa huérfana
         try {
           const orphan = new Html5Qrcode(regionId, { verbose: false });
           if ((orphan as unknown as { _isScanning?: boolean })._isScanning) {
@@ -58,7 +97,7 @@ export function QrBarcodeScannerModal({
           }
           orphan.clear();
         } catch {
-          // noop — solo limpieza preventiva
+          // noop
         }
         if (cancelled) return;
 
@@ -74,13 +113,17 @@ export function QrBarcodeScannerModal({
           ],
           verbose: false,
         });
-        scannerInstance = scanner;
+        scannerRef.current = scanner;
 
         await scanner.start(
           { facingMode: 'environment' },
           {
-            fps: 10,
-            qrbox: { width: 250, height: 180 },
+            fps: 12,
+            qrbox: (viewfinderWidth, viewfinderHeight) => {
+              const w = Math.min(280, Math.max(180, Math.floor(viewfinderWidth * 0.82)));
+              const h = Math.min(180, Math.max(120, Math.floor(viewfinderHeight * 0.55)));
+              return { width: w, height: h };
+            },
             aspectRatio: 1.333,
           },
           (decodedText) => {
@@ -97,66 +140,237 @@ export function QrBarcodeScannerModal({
             // Ignorar frames sin lectura
           }
         );
+
+        // Detectar soporte de linterna (torch) en el track de video activo
+        if (!cancelled) {
+          setTimeout(() => {
+            try {
+              const container = document.getElementById(regionId);
+              const video = container?.querySelector('video');
+              const stream = video?.srcObject as MediaStream | null;
+              const track = stream?.getVideoTracks?.()[0] ?? null;
+              if (track) {
+                videoTrackRef.current = track;
+                const caps = track.getCapabilities?.() as MediaTrackCapabilities & { torch?: boolean };
+                if (caps && 'torch' in caps && caps.torch) {
+                  setTorchSupported(true);
+                }
+              }
+            } catch {
+              // noop
+            }
+          }, 500);
+        }
       } catch (err: unknown) {
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : 'No se pudo abrir la cámara';
           setCamError(
-            `No se pudo iniciar la cámara (${msg}). Revisa permisos o ingresa el código manualmente abajo.`
+            `No se pudo iniciar la cámara en vivo (${msg}). Usa la foto con cámara o escribe el código abajo.`
           );
+          setSlowHint(true);
         }
       }
     })();
 
     return () => {
       cancelled = true;
-      if (scannerInstance) {
+      clearTimeout(slowTimer);
+      videoTrackRef.current = null;
+      const inst = scannerRef.current;
+      scannerRef.current = null;
+      if (inst) {
         try {
-          if (scannerInstance.isScanning) {
-            scannerInstance.stop().catch(() => undefined);
+          if (inst.isScanning) {
+            inst.stop().catch(() => undefined);
           }
-          scannerInstance.clear();
+          inst.clear();
         } catch {
           // noop
         }
       }
     };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, regionId]); // onScan intencionalmente excluido — se lee via onScanRef
+  }, [open, regionId]);
+
+  async function toggleTorch() {
+    const track = videoTrackRef.current;
+    if (!track) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      setScanNotice('Este dispositivo no permite controlar el flash desde el visor en vivo. Prueba con "Foto con Flash".');
+    }
+  }
+
+  async function handleDecodeFromFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setScanningFile(true);
+    setScanNotice(null);
+
+    try {
+      const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
+      const fileScanner = new Html5Qrcode(fileRegionId, {
+        formatsToSupport: [
+          Html5QrcodeSupportedFormats.QR_CODE,
+          Html5QrcodeSupportedFormats.EAN_13,
+          Html5QrcodeSupportedFormats.EAN_8,
+          Html5QrcodeSupportedFormats.CODE_128,
+          Html5QrcodeSupportedFormats.CODE_39,
+          Html5QrcodeSupportedFormats.UPC_A,
+          Html5QrcodeSupportedFormats.UPC_E,
+        ],
+        verbose: false,
+      });
+
+      try {
+        const decodedText = await fileScanner.scanFile(file, false);
+        fileScanner.clear();
+        if (decodedText && !scannedRef.current) {
+          scannedRef.current = true;
+          if (scannerRef.current?.isScanning) {
+            await scannerRef.current.stop().catch(() => undefined);
+          }
+          onScanRef.current(decodedText);
+          return;
+        }
+      } catch {
+        fileScanner.clear();
+        setScanNotice(
+          'No se pudo leer un código de barras/QR claro en esa foto. Acércate con buena luz o escribe los números manualmente abajo.'
+        );
+      }
+    } catch {
+      setScanNotice('No se pudo procesar la imagen seleccionada.');
+    } finally {
+      setScanningFile(false);
+    }
+  }
 
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-slate-900 border border-slate-700 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden">
-        <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
-          <h3 className="font-bold text-sm text-amber-400 flex items-center gap-2">
-            <Camera className="w-4 h-4" />
-            {title}
+    <div className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+      <div className="bg-slate-900 border border-slate-700 w-full max-w-md rounded-2xl shadow-2xl overflow-hidden max-h-[94dvh] flex flex-col">
+        {/* Cabecera */}
+        <div className="px-4 sm:px-5 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
+          <h3 className="font-bold text-xs sm:text-sm text-amber-400 flex items-center gap-2 min-w-0 truncate">
+            <Camera className="w-4 h-4 shrink-0" />
+            <span className="truncate">{title}</span>
           </h3>
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-100 p-1"
+            className="text-slate-400 hover:text-slate-100 p-1 rounded-lg shrink-0"
+            aria-label="Cerrar escáner"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-4 space-y-4">
+        <div className="p-3.5 sm:p-4 space-y-3 overflow-y-auto flex-1">
           {/* Visor de cámara */}
-          <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-800 min-h-[240px] flex items-center justify-center">
+          <div className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-800 min-h-[200px] sm:min-h-[230px] flex items-center justify-center">
             <div id={regionId} className="w-full" />
+            <div id={fileRegionId} className="hidden" />
+
+            {/* Botón flotante de Linterna en cámara en vivo */}
+            {torchSupported && !camError && (
+              <button
+                type="button"
+                onClick={toggleTorch}
+                className={`absolute bottom-2.5 right-2.5 z-10 px-3 py-1.5 rounded-full text-[11px] font-black flex items-center gap-1.5 shadow-lg border transition-all ${
+                  torchOn
+                    ? 'bg-amber-400 text-slate-950 border-amber-300'
+                    : 'bg-slate-950/85 text-amber-300 border-slate-700 hover:bg-slate-900'
+                }`}
+              >
+                <Flashlight className="w-3.5 h-3.5" />
+                {torchOn ? 'Linterna ON' : 'Linterna'}
+              </button>
+            )}
+
             {camError && (
               <div className="p-4 text-center space-y-2">
                 <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
-                <p className="text-xs text-slate-300">{camError}</p>
+                <p className="text-xs text-slate-300 leading-relaxed">{camError}</p>
               </div>
             )}
           </div>
 
-          <p className="text-[11px] text-slate-400 text-center">
-            Apunta la cámara al código de barras de la botella o al código QR.
+          <p className="text-[11px] text-slate-400 text-center leading-snug">
+            Apunta al código de barras o QR. Si es de noche o hay poca luz, usa la cámara con flash o sube una foto:
           </p>
+
+          {/* Respaldo cuando hay poca luz, tarda o falla */}
+          {(slowHint || camError) && (
+            <div className="bg-amber-950/30 border border-amber-500/30 rounded-xl p-2.5 text-[11px] text-amber-200 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <span>
+                ¿Tarda en enfocar por poca luz? Toma una foto con el flash de tu cámara o registra el producto manualmente.
+              </span>
+            </div>
+          )}
+
+          {scanNotice && (
+            <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-2.5 text-[11px] text-rose-200 flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{scanNotice}</span>
+            </div>
+          )}
+
+          {/* Alternativas por foto: Cámara nativa con flash / Subir imagen desde PC o Celular */}
+          <div className="grid grid-cols-2 gap-2">
+            <label
+              className={`cursor-pointer px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                scanningFile
+                  ? 'opacity-60 bg-slate-800 border-slate-700 text-slate-400'
+                  : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+              }`}
+            >
+              {scanningFile ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Camera className="w-3.5 h-3.5" />
+              )}
+              <span>Foto con Flash</span>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                disabled={scanningFile}
+                onChange={handleDecodeFromFile}
+                className="hidden"
+              />
+            </label>
+
+            <label
+              className={`cursor-pointer px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                scanningFile
+                  ? 'opacity-60 bg-slate-800 border-slate-700 text-slate-400'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              {scanningFile ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <ImagePlus className="w-3.5 h-3.5 text-sky-400" />
+              )}
+              <span>Subir foto</span>
+              <input
+                type="file"
+                accept="image/*"
+                disabled={scanningFile}
+                onChange={handleDecodeFromFile}
+                className="hidden"
+              />
+            </label>
+          </div>
 
           {/* Ingreso manual / lector USB */}
           <form
@@ -168,7 +382,7 @@ export function QrBarcodeScannerModal({
             }}
             className="flex gap-2 border-t border-slate-800 pt-3"
           >
-            <div className="relative flex-1">
+            <div className="relative flex-1 min-w-0">
               <Keyboard className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
               <input
                 type="text"
@@ -181,11 +395,23 @@ export function QrBarcodeScannerModal({
             <button
               type="submit"
               disabled={!manualCode.trim()}
-              className="px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-400 text-slate-950 text-xs font-black disabled:opacity-40"
+              className="px-3.5 sm:px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-400 text-slate-950 text-xs font-black disabled:opacity-40 shrink-0"
             >
               Buscar
             </button>
           </form>
+
+          {/* Opción directa para registrar manualmente sin esperar al escáner */}
+          {onSkipToManual && (
+            <button
+              type="button"
+              onClick={onSkipToManual}
+              className="w-full py-2.5 px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-2 transition-all"
+            >
+              <PackagePlus className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="truncate">{skipLabel}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

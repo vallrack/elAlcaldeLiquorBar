@@ -22,6 +22,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
+  viewportFit: 'cover',
 };
 
 export default function RootLayout({
@@ -36,7 +37,7 @@ export default function RootLayout({
         <link rel="apple-touch-icon" href="/icon.svg" />
         <meta name="mobile-web-app-capable" content="yes" />
       </head>
-      <body className="bg-slate-950 text-slate-100 antialiased min-h-screen">
+      <body className="bg-slate-950 text-slate-100 antialiased min-h-dvh overflow-x-hidden">
         {children}
       </body>
     </html>

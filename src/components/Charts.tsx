@@ -26,11 +26,11 @@ export function BarChart({ items, formatValue, maxBars = 10 }: BarChartProps) {
       {visible.map((item, idx) => {
         const pct = (item.value / max) * 100;
         return (
-          <div key={idx} className="flex items-center gap-3 group">
-            <span className="text-xs text-slate-400 w-28 truncate shrink-0 text-right">
+          <div key={idx} className="flex items-center gap-2 sm:gap-3 group">
+            <span className="text-[11px] sm:text-xs text-slate-400 w-20 sm:w-28 truncate shrink-0 text-right">
               {item.label}
             </span>
-            <div className="flex-1 relative h-6 bg-slate-800 rounded-full overflow-hidden">
+            <div className="flex-1 min-w-0 relative h-5 sm:h-6 bg-slate-800 rounded-full overflow-hidden">
               <div
                 className="h-full rounded-full transition-all duration-700 ease-out"
                 style={{
@@ -39,7 +39,7 @@ export function BarChart({ items, formatValue, maxBars = 10 }: BarChartProps) {
                 }}
               />
             </div>
-            <span className="text-xs font-mono font-bold text-amber-400 w-24 text-right shrink-0">
+            <span className="text-[11px] sm:text-xs font-mono font-bold text-amber-400 w-16 sm:w-24 text-right shrink-0">
               {formatValue ? formatValue(item.value) : item.value.toLocaleString('es-CO')}
             </span>
           </div>
@@ -275,7 +275,7 @@ export function DonutChart({ segments, size = 140, formatValue }: DonutChartProp
       </div>
 
       {/* Legend */}
-      <div className="flex-1 space-y-2 min-w-0">
+      <div className="flex-1 space-y-2 min-w-0 w-full">
         {segments.map((seg, i) => {
           const pct = ((seg.value / total) * 100).toFixed(1);
           return (

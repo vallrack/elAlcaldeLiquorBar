@@ -970,10 +970,10 @@ export default function ReportesPage() {
         )}
 
         {/* Navigation Tabs within Reportes */}
-        <div className="flex flex-wrap gap-1.5 bg-slate-900 border border-slate-800 rounded-xl p-1.5">
+        <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl p-1.5 overflow-x-auto scrollbar-none">
           <button
             onClick={() => setActiveTab('resumen')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'resumen'
                 ? 'bg-amber-500 text-slate-950'
                 : 'text-slate-400 hover:text-slate-100'
@@ -984,7 +984,7 @@ export default function ReportesPage() {
           </button>
           <button
             onClick={() => setActiveTab('cierres')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'cierres'
                 ? 'bg-amber-500 text-slate-950'
                 : 'text-slate-400 hover:text-slate-100'
@@ -995,7 +995,7 @@ export default function ReportesPage() {
           </button>
           <button
             onClick={() => setActiveTab('facturas')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'facturas'
                 ? 'bg-amber-500 text-slate-950'
                 : 'text-slate-400 hover:text-slate-100'
@@ -1006,7 +1006,7 @@ export default function ReportesPage() {
           </button>
           <button
             onClick={() => setActiveTab('anulados')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeTab === 'anulados'
                 ? 'bg-rose-500 text-white'
                 : 'text-rose-300 hover:bg-rose-950/40'
@@ -1018,7 +1018,7 @@ export default function ReportesPage() {
           {isAdmin && (
             <button
               onClick={() => setActiveTab('auditoria')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                 activeTab === 'auditoria'
                   ? 'bg-purple-500 text-white'
                   : 'text-slate-400 hover:text-slate-100'

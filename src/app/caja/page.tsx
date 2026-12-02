@@ -646,18 +646,18 @@ export default function CajaPage() {
 
   return (
     <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
-      <div className="p-4 md:p-6 space-y-5 max-w-5xl w-full mx-auto">
+      <div className="p-3 sm:p-4 md:p-6 space-y-5 max-w-5xl w-full mx-auto">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <Coins className="w-6 h-6 text-orange-400" />
-            <h1 className="text-xl font-extrabold text-amber-400">Control de Caja</h1>
+            <Coins className="w-6 h-6 text-orange-400 shrink-0" />
+            <h1 className="text-lg sm:text-xl font-extrabold text-amber-400">Control de Caja</h1>
           </div>
           {session && (
             <button
               type="button"
               onClick={scrollToCloseForm}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black shadow-lg shadow-rose-700/30 transition-all"
+              className="flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black shadow-lg shadow-rose-700/30 transition-all"
             >
               <Lock className="w-3.5 h-3.5" />
               Cerrar Caja Ahora
@@ -740,7 +740,7 @@ export default function CajaPage() {
         )}
 
         {/* Tabs */}
-        <div className="flex gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1 w-fit">
+        <div className="flex gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1 w-full sm:w-fit overflow-x-auto scrollbar-none">
           {(
             [
               { key: 'turno', label: 'Turno Actual', Icon: Clock },

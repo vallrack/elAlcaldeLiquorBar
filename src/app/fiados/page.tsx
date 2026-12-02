@@ -437,19 +437,19 @@ export default function FiadosPage() {
     <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
       <div className="p-4 md:p-6 space-y-5 max-w-5xl w-full mx-auto">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <h1 className="text-xl font-extrabold text-rose-400 flex items-center gap-2">
-            <CreditCard className="w-6 h-6" />
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h1 className="text-lg sm:text-xl font-extrabold text-rose-400 flex items-center gap-2">
+            <CreditCard className="w-6 h-6 shrink-0" />
             Fiados — Cuentas Corrientes
           </h1>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="relative flex-1 sm:flex-initial">
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Buscar cliente o teléfono…"
-                className="bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 outline-none focus:border-rose-500 w-48 sm:w-56"
+                className="bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 outline-none focus:border-rose-500 w-full sm:w-56"
               />
             </div>
             <button
@@ -457,7 +457,7 @@ export default function FiadosPage() {
                 setNuevoForm({ customer_name: '', phone: '', notes: '', initial_amount: '', initial_desc: '' });
                 openModal('nuevo');
               }}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-rose-700/20"
+              className="w-full sm:w-auto justify-center flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-black shadow-lg shadow-rose-700/20"
             >
               <Plus className="w-4 h-4" />
               Nuevo Fiado

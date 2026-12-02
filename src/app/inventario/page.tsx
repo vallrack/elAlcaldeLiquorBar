@@ -25,6 +25,7 @@ import {
   Camera,
   Wine,
   Printer,
+  Upload,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
@@ -136,6 +137,7 @@ export default function InventarioPage() {
   const [quickRegisterBarcode, setQuickRegisterBarcode] = useState<string | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [modalImgError, setModalImgError] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -189,6 +191,7 @@ export default function InventarioPage() {
 
   async function openProductModal(prod?: Product) {
     setErrorMsg(null);
+    setModalImgError(false);
     if (prod) {
       setEditProduct({ ...prod });
       if (prod.is_combo) {
@@ -411,35 +414,44 @@ export default function InventarioPage() {
 
   return (
     <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
-      <div className="p-4 md:p-6 space-y-4 max-w-7xl w-full mx-auto">
+      <div className="p-3 sm:p-4 md:p-6 space-y-4 max-w-7xl w-full mx-auto">
 
         {/* Cabecera */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 overflow-x-auto scrollbar-none w-full lg:w-auto">
             <button
               onClick={() => setView('catalog')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 ${view === 'catalog' ? 'bg-brand-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}
+              className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${view === 'catalog' ? 'bg-brand-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}
             >
               <Package className="w-3.5 h-3.5" /> Productos ({products.filter((p) => p.active).length})
             </button>
             <button
               onClick={() => setView('categories')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 ${view === 'categories' ? 'bg-brand-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}
+              className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${view === 'categories' ? 'bg-brand-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}
             >
               <Tags className="w-3.5 h-3.5" /> Categorías ({categories.length})
             </button>
             <button
               onClick={() => setView('movements')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 ${view === 'movements' ? 'bg-brand-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}
+              className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${view === 'movements' ? 'bg-brand-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}
             >
               <History className="w-3.5 h-3.5" /> Kardex ({movements.length})
             </button>
           </div>
 
-          <div className="flex flex-wrap gap-2.5 items-center">
+          <div className="flex flex-wrap gap-2 items-center w-full lg:w-auto">
             {view === 'catalog' && (
               <>
-                <label className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer">
+                <div className="relative flex-1 min-w-[180px] sm:flex-initial sm:w-52">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Buscar producto o código…"
+                    className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 outline-none focus:border-brand-500"
+                  />
+                </div>
+                <label className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer px-1">
                   <input
                     type="checkbox"
                     checked={showInactive}
@@ -448,30 +460,23 @@ export default function InventarioPage() {
                   />
                   Ver inactivos
                 </label>
-                <div className="relative">
-                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                  <input
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder="Buscar producto o código…"
-                    className="bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-1.5 text-xs text-slate-100 outline-none focus:border-brand-500 w-44 sm:w-52"
-                  />
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setScannerOpen(true)}
+                    className="flex-1 sm:flex-initial justify-center px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold flex items-center gap-1.5"
+                    title="Escanear código de barras o QR"
+                  >
+                    <Camera className="w-4 h-4" />
+                    Escanear
+                  </button>
+                  <button
+                    onClick={() => openProductModal()}
+                    className="flex-1 sm:flex-initial justify-center px-4 py-2 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg shadow-brand-500/20"
+                  >
+                    <Plus className="w-4 h-4 stroke-[3]" /> Nuevo Producto
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setScannerOpen(true)}
-                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-bold flex items-center gap-1.5"
-                  title="Escanear código de barras o QR"
-                >
-                  <Camera className="w-4 h-4" />
-                  Escanear
-                </button>
-                <button
-                  onClick={() => openProductModal()}
-                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg shadow-brand-500/20"
-                >
-                  <Plus className="w-4 h-4 stroke-[3]" /> Nuevo Producto
-                </button>
               </>
             )}
             {view === 'categories' && (
@@ -481,7 +486,7 @@ export default function InventarioPage() {
                   setEditCategory({ name: '', display_order: categories.length + 1 });
                   setCatModal(true);
                 }}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg shadow-brand-500/20"
+                className="w-full sm:w-auto justify-center px-4 py-2 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg shadow-brand-500/20"
               >
                 <Plus className="w-4 h-4 stroke-[3]" /> Nueva Categoría
               </button>
@@ -489,122 +494,239 @@ export default function InventarioPage() {
           </div>
         </div>
 
-        {/* Tabla de Catálogo */}
+        {/* Catálogo: Tarjetas en móvil + Tabla en escritorio */}
         {view === 'catalog' && (
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
-                  <tr>
-                    <th className="py-3 px-4">Código</th>
-                    <th className="py-3 px-4">Producto</th>
-                    <th className="py-3 px-4">Categoría</th>
-                    <th className="py-3 px-4 text-right">Costo</th>
-                    <th className="py-3 px-4 text-right">Precio Venta</th>
-                    <th className="py-3 px-4 text-center">Stock</th>
-                    <th className="py-3 px-4 text-right">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {filtered.map((p) => {
-                    const low = !p.is_combo && p.stock <= p.min_stock_alert;
-                    const catName =
-                      p.categories?.name ??
-                      categories.find((c) => c.id === p.category_id)?.name ??
-                      '—';
-                    return (
-                      <tr key={p.id} className={`hover:bg-slate-800/50 ${!p.active ? 'opacity-50' : ''}`}>
-                        <td className="py-3 px-4 font-mono text-slate-500 text-[11px]">{p.barcode ?? '—'}</td>
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2.5">
-                            {p.image_url ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img
-                                src={p.image_url}
-                                alt={p.name}
-                                className="w-9 h-9 rounded-lg object-cover border border-slate-700 shrink-0 bg-slate-950"
-                              />
-                            ) : (
-                              <div className="w-9 h-9 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center shrink-0">
-                                <Wine className="w-4 h-4 text-slate-700" />
-                              </div>
-                            )}
-                            <div>
-                              <div className="font-bold text-slate-100 flex items-center gap-2">
-                                {p.name}
-                                {!p.active && (
-                                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
-                                    Inactivo
-                                  </span>
-                                )}
-                              </div>
-                              <div className="text-[10px] text-slate-500">{p.presentation}</div>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-4 text-slate-400">{catName}</td>
-                        <td className="py-3 px-4 text-right font-mono text-slate-400">${p.cost_price.toLocaleString('es-CO')}</td>
-                        <td className="py-3 px-4 text-right font-mono font-bold text-amber-400">${p.sale_price.toLocaleString('es-CO')}</td>
-                        <td className="py-3 px-4 text-center">
+          <>
+            {/* Vista tarjetas móvil */}
+            <div className="md:hidden space-y-2.5">
+              {filtered.map((p) => {
+                const low = !p.is_combo && p.stock <= p.min_stock_alert;
+                const catName =
+                  p.categories?.name ??
+                  categories.find((c) => c.id === p.category_id)?.name ??
+                  'Sin categoría';
+                return (
+                  <div
+                    key={p.id}
+                    className={`bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-3 ${!p.active ? 'opacity-55' : ''}`}
+                  >
+                    <div className="flex items-start gap-3">
+                      {p.image_url ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={p.image_url}
+                          alt={p.name}
+                          referrerPolicy="no-referrer"
+                          className="w-12 h-12 rounded-xl object-cover border border-slate-700 shrink-0 bg-slate-950"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-center shrink-0">
+                          <Wine className="w-5 h-5 text-slate-700" />
+                        </div>
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <p className="font-bold text-sm text-slate-100 leading-tight">{p.name}</p>
                           {p.is_combo ? (
-                            <span className="text-[11px] font-bold text-purple-300 bg-purple-950/50 border border-purple-500/30 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
-                              <Sparkles className="w-3 h-3" /> Combo
+                            <span className="text-[10px] font-bold text-purple-300 bg-purple-950/50 border border-purple-500/30 px-2 py-0.5 rounded-full shrink-0">
+                              Combo
                             </span>
                           ) : low ? (
-                            <span className="text-[11px] font-bold text-rose-400 bg-rose-950/60 border border-rose-500/30 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
-                              <AlertTriangle className="w-3 h-3" /> {p.stock} ¡Bajo!
+                            <span className="text-[10px] font-bold text-rose-400 bg-rose-950/60 border border-rose-500/30 px-2 py-0.5 rounded-full shrink-0">
+                              Stock: {p.stock}
                             </span>
                           ) : (
-                            <span className="text-[11px] font-bold text-slate-200 bg-slate-800 px-2.5 py-0.5 rounded-md border border-slate-700">
-                              {p.stock}
+                            <span className="text-[10px] font-bold text-slate-200 bg-slate-800 px-2 py-0.5 rounded-full border border-slate-700 shrink-0">
+                              Stock: {p.stock}
                             </span>
                           )}
-                        </td>
-                        <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
-                          {!p.is_combo && (
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                          {p.presentation || '—'} · {catName}
+                        </p>
+                        {p.barcode && (
+                          <p className="text-[10px] font-mono text-slate-500 mt-0.5 truncate">
+                            Cód: {p.barcode}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                      <div className="flex items-baseline gap-3">
+                        <div>
+                          <span className="text-[10px] text-slate-500 block">Venta</span>
+                          <span className="font-mono font-black text-sm text-amber-400">
+                            ${p.sale_price.toLocaleString('es-CO')}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-500 block">Costo</span>
+                          <span className="font-mono text-xs text-slate-400">
+                            ${p.cost_price.toLocaleString('es-CO')}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {!p.is_combo && (
+                          <button
+                            onClick={() => { setAdjustTarget(p); setAdjustOpen(true); }}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold border border-slate-700"
+                          >
+                            Stock
+                          </button>
+                        )}
+                        <button
+                          onClick={() => setQrProduct(p)}
+                          className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                          title="QR"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => openProductModal(p)}
+                          className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                          title="Editar"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => setDeleteTarget(p)}
+                          className="p-2 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30"
+                          title="Eliminar"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+              {filtered.length === 0 && (
+                <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-500">
+                  No hay productos registrados. Crea categorías y agrega tus primeros productos.
+                </div>
+              )}
+            </div>
+
+            {/* Vista tabla escritorio */}
+            <div className="hidden md:block bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+                    <tr>
+                      <th className="py-3 px-4">Código</th>
+                      <th className="py-3 px-4">Producto</th>
+                      <th className="py-3 px-4">Categoría</th>
+                      <th className="py-3 px-4 text-right">Costo</th>
+                      <th className="py-3 px-4 text-right">Precio Venta</th>
+                      <th className="py-3 px-4 text-center">Stock</th>
+                      <th className="py-3 px-4 text-right">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800">
+                    {filtered.map((p) => {
+                      const low = !p.is_combo && p.stock <= p.min_stock_alert;
+                      const catName =
+                        p.categories?.name ??
+                        categories.find((c) => c.id === p.category_id)?.name ??
+                        '—';
+                      return (
+                        <tr key={p.id} className={`hover:bg-slate-800/50 ${!p.active ? 'opacity-50' : ''}`}>
+                          <td className="py-3 px-4 font-mono text-slate-500 text-[11px]">{p.barcode ?? '—'}</td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center gap-2.5">
+                              {p.image_url ? (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img
+                                  src={p.image_url}
+                                  alt={p.name}
+                                  referrerPolicy="no-referrer"
+                                  className="w-9 h-9 rounded-lg object-cover border border-slate-700 shrink-0 bg-slate-950"
+                                />
+                              ) : (
+                                <div className="w-9 h-9 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center shrink-0">
+                                  <Wine className="w-4 h-4 text-slate-700" />
+                                </div>
+                              )}
+                              <div>
+                                <div className="font-bold text-slate-100 flex items-center gap-2">
+                                  {p.name}
+                                  {!p.active && (
+                                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                                      Inactivo
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-500">{p.presentation}</div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-slate-400">{catName}</td>
+                          <td className="py-3 px-4 text-right font-mono text-slate-400">${p.cost_price.toLocaleString('es-CO')}</td>
+                          <td className="py-3 px-4 text-right font-mono font-bold text-amber-400">${p.sale_price.toLocaleString('es-CO')}</td>
+                          <td className="py-3 px-4 text-center">
+                            {p.is_combo ? (
+                              <span className="text-[11px] font-bold text-purple-300 bg-purple-950/50 border border-purple-500/30 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                                <Sparkles className="w-3 h-3" /> Combo
+                              </span>
+                            ) : low ? (
+                              <span className="text-[11px] font-bold text-rose-400 bg-rose-950/60 border border-rose-500/30 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                                <AlertTriangle className="w-3 h-3" /> {p.stock} ¡Bajo!
+                              </span>
+                            ) : (
+                              <span className="text-[11px] font-bold text-slate-200 bg-slate-800 px-2.5 py-0.5 rounded-md border border-slate-700">
+                                {p.stock}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                            {!p.is_combo && (
+                              <button
+                                onClick={() => { setAdjustTarget(p); setAdjustOpen(true); }}
+                                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-semibold border border-slate-700"
+                              >
+                                Ajustar Stock
+                              </button>
+                            )}
                             <button
-                              onClick={() => { setAdjustTarget(p); setAdjustOpen(true); }}
-                              className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-semibold border border-slate-700"
+                              onClick={() => setQrProduct(p)}
+                              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                              title="Ver / Imprimir QR del producto"
                             >
-                              Ajustar Stock
+                              <QrCode className="w-3.5 h-3.5" />
                             </button>
-                          )}
-                          <button
-                            onClick={() => setQrProduct(p)}
-                            className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
-                            title="Ver / Imprimir QR del producto"
-                          >
-                            <QrCode className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => openProductModal(p)}
-                            className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
-                            title="Editar producto"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            onClick={() => setDeleteTarget(p)}
-                            className="p-1.5 rounded bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30"
-                            title="Eliminar producto"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                            <button
+                              onClick={() => openProductModal(p)}
+                              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+                              title="Editar producto"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => setDeleteTarget(p)}
+                              className="p-1.5 rounded bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30"
+                              title="Eliminar producto"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {filtered.length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-slate-500">
+                          No hay productos registrados. Crea categorías y agrega tus primeros productos.
                         </td>
                       </tr>
-                    );
-                  })}
-                  {filtered.length === 0 && (
-                    <tr>
-                      <td colSpan={7} className="py-10 text-center text-slate-500">
-                        No hay productos registrados. Crea categorías y agrega tus primeros productos.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
+          </>
         )}
 
         {/* Tabla de Categorías */}
@@ -714,16 +836,16 @@ export default function InventarioPage() {
 
       {/* Modal Producto */}
       {modalOpen && editProduct !== null && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto">
-            <div className="px-6 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center">
-              <h3 className="font-bold text-slate-100">{editProduct.id ? 'Editar Producto' : 'Nuevo Producto'}</h3>
-              <button onClick={() => { setModalOpen(false); setEditProduct(null); }} className="text-slate-400 hover:text-slate-100">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden max-h-[94dvh] flex flex-col">
+            <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center shrink-0">
+              <h3 className="font-bold text-sm sm:text-base text-slate-100">{editProduct.id ? 'Editar Producto' : 'Nuevo Producto'}</h3>
+              <button onClick={() => { setModalOpen(false); setEditProduct(null); }} className="text-slate-400 hover:text-slate-100 p-1">
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveProduct} className="p-6 space-y-4">
-              <div className="grid grid-cols-2 gap-3">
+            <form onSubmit={handleSaveProduct} className="p-4 sm:p-6 space-y-4 overflow-y-auto flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="text-xs font-bold text-slate-300 block mb-1">Código de Barras</label>
                   <div className="flex gap-1.5">
@@ -732,7 +854,7 @@ export default function InventarioPage() {
                       value={editProduct.barcode ?? ''}
                       onChange={(e) => setEditProduct((p) => ({ ...p!, barcode: e.target.value }))}
                       placeholder="Auto si vacío"
-                      className="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 outline-none focus:border-brand-500"
+                      className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-slate-100 outline-none focus:border-brand-500"
                     />
                     <button
                       type="button"
@@ -746,6 +868,7 @@ export default function InventarioPage() {
                           if (res.ok) {
                             const data = await res.json();
                             if (data.found) {
+                              setModalImgError(false);
                               setEditProduct((p) => ({
                                 ...p!,
                                 name: p?.name ? p.name : (data.name || ''),
@@ -793,8 +916,8 @@ export default function InventarioPage() {
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 outline-none focus:border-brand-500"
                 />
               </div>
-              <div className="grid grid-cols-3 gap-3">
-                <div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div className="col-span-2 sm:col-span-1">
                   <label className="text-xs font-bold text-slate-300 block mb-1">Presentación</label>
                   <input
                     type="text"
@@ -883,12 +1006,14 @@ export default function InventarioPage() {
                   <ImagePlus className="w-3.5 h-3.5 text-amber-400" />
                   Foto del Producto (Opcional)
                 </label>
-                <div className="flex items-center gap-3">
-                  {editProduct.image_url ? (
+                <div className="flex items-start gap-3">
+                  {editProduct.image_url && !modalImgError ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
                       src={editProduct.image_url}
                       alt="Vista previa"
+                      referrerPolicy="no-referrer"
+                      onError={() => setModalImgError(true)}
                       className="w-16 h-16 rounded-xl object-cover border border-slate-700 shrink-0 bg-slate-950"
                     />
                   ) : (
@@ -896,9 +1021,32 @@ export default function InventarioPage() {
                       <Wine className="w-6 h-6 text-slate-700" />
                     </div>
                   )}
-                  <div className="flex-1 space-y-1.5">
-                    <div className="flex flex-wrap gap-2 items-center">
-                      <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200">
+                  <div className="flex-1 space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap gap-1.5 sm:gap-2 items-center">
+                      <label className="cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] sm:text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                        <Camera className="w-3.5 h-3.5" />
+                        Tomar foto
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!file) return;
+                            setModalImgError(false);
+                            try {
+                              const compressed = await compressImageFile(file);
+                              setEditProduct((p) => ({ ...p!, image_url: compressed }));
+                            } catch (err) {
+                              alert(err instanceof Error ? err.message : 'Error cargando imagen');
+                            }
+                          }}
+                        />
+                      </label>
+                      <label className="cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] sm:text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                        <Upload className="w-3.5 h-3.5 text-amber-400" />
                         Subir imagen
                         <input
                           type="file"
@@ -906,7 +1054,9 @@ export default function InventarioPage() {
                           className="hidden"
                           onChange={async (e) => {
                             const file = e.target.files?.[0];
+                            e.target.value = '';
                             if (!file) return;
+                            setModalImgError(false);
                             try {
                               const compressed = await compressImageFile(file);
                               setEditProduct((p) => ({ ...p!, image_url: compressed }));
@@ -919,20 +1069,32 @@ export default function InventarioPage() {
                       {editProduct.image_url && (
                         <button
                           type="button"
-                          onClick={() => setEditProduct((p) => ({ ...p!, image_url: null }))}
-                          className="px-2.5 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-950/40 font-semibold"
+                          onClick={() => {
+                            setModalImgError(false);
+                            setEditProduct((p) => ({ ...p!, image_url: null }));
+                          }}
+                          className="px-2 py-1.5 rounded-lg text-[11px] sm:text-xs text-rose-400 hover:bg-rose-950/40 font-semibold"
                         >
-                          Quitar foto
+                          Quitar
                         </button>
                       )}
                     </div>
                     <input
-                      type="url"
+                      type="text"
+                      inputMode="url"
                       value={editProduct.image_url?.startsWith('data:') ? '' : (editProduct.image_url ?? '')}
-                      onChange={(e) => setEditProduct((p) => ({ ...p!, image_url: e.target.value || null }))}
-                      placeholder="O pega URL de imagen (opcional)…"
-                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 outline-none focus:border-brand-500"
+                      onChange={(e) => {
+                        setModalImgError(false);
+                        setEditProduct((p) => ({ ...p!, image_url: e.target.value.trim() || null }));
+                      }}
+                      placeholder="O pega URL directa de imagen (https://...)"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 outline-none focus:border-brand-500 font-mono"
                     />
+                    {modalImgError && editProduct.image_url && (
+                      <p className="text-[10px] text-rose-400 flex items-center gap-1">
+                        <AlertCircle className="w-3 h-3 shrink-0" /> URL no accesible o protegida. Usa &quot;Subir imagen&quot; o pega enlace directo.
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1260,6 +1422,11 @@ export default function InventarioPage() {
       <QrBarcodeScannerModal
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
+        onSkipToManual={() => {
+          setScannerOpen(false);
+          setQuickRegisterBarcode('__manual__');
+        }}
+        skipLabel="Registrar producto manualmente (sin escáner)"
         onScan={(decoded) => {
           setScannerOpen(false);
           const parsed = parseScannedCode(decoded, products);
@@ -1276,7 +1443,7 @@ export default function InventarioPage() {
       {quickRegisterBarcode && (
         <QuickProductRegisterModal
           open={Boolean(quickRegisterBarcode)}
-          initialBarcode={quickRegisterBarcode}
+          initialBarcode={quickRegisterBarcode === '__manual__' ? '' : quickRegisterBarcode}
           onClose={() => setQuickRegisterBarcode(null)}
           profile={profile ? { id: '', full_name: profile.full_name, role: profile.role } : null}
           onSuccess={async (newProduct) => {

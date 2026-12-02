@@ -1169,7 +1169,7 @@ export default function POSPage() {
     <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
       <ThermalReceipt data={lastReceipt} />
 
-      <div className="print:hidden min-h-[calc(100vh-56px)] lg:h-screen flex flex-col lg:overflow-hidden p-3 gap-3">
+      <div className="print:hidden min-h-[calc(100dvh-57px)] lg:h-dvh flex flex-col lg:overflow-hidden p-2.5 sm:p-3 gap-3">
 
         {/* ── Barra de estado y alerta visual no sonora ── */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2">
@@ -1351,6 +1351,7 @@ export default function POSPage() {
                       <img
                         src={prod.image_url}
                         alt={prod.name}
+                        referrerPolicy="no-referrer"
                         className="w-10 h-10 rounded-lg object-cover bg-slate-950 shrink-0 border border-slate-800"
                       />
                     ) : (
@@ -2286,6 +2287,11 @@ export default function POSPage() {
         <QrBarcodeScannerModal
           open={scannerOpen}
           onClose={() => setScannerOpen(false)}
+          onSkipToManual={() => {
+            setScannerOpen(false);
+            setQuickRegisterBarcode('__manual__');
+          }}
+          skipLabel="Registrar producto manualmente (sin escáner)"
           onScan={(decoded) => {
             setScannerOpen(false);
             handleScannedCode(decoded);
@@ -2297,7 +2303,7 @@ export default function POSPage() {
       {quickRegisterBarcode && (
         <QuickProductRegisterModal
           open={Boolean(quickRegisterBarcode)}
-          initialBarcode={quickRegisterBarcode}
+          initialBarcode={quickRegisterBarcode === '__manual__' ? '' : quickRegisterBarcode}
           onClose={() => setQuickRegisterBarcode(null)}
           profile={profile}
           onSuccess={async (newProduct) => {

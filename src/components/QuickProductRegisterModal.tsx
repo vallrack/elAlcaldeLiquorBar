@@ -12,6 +12,7 @@ import {
   AlertCircle,
   Upload,
   Trash2,
+  Camera,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 
@@ -259,46 +260,62 @@ export function QuickProductRegisterModal({
     }
   }
 
+  async function handleImageFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCompressingImg(true);
+    setImgError(false);
+    try {
+      const compressed = await compressImageFile(file);
+      setImageUrl(compressed);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Error cargando imagen');
+    } finally {
+      setCompressingImg(false);
+    }
+  }
+
   return (
-    <div className="fixed inset-0 z-[80] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+    <div className="fixed inset-0 z-[80] bg-black/85 backdrop-blur-sm flex items-center justify-center p-2.5 sm:p-4">
+      <div className="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden max-h-[94dvh] flex flex-col">
         {/* Cabecera */}
-        <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <PackagePlus className="w-5 h-5 text-amber-400" />
-            <h3 className="font-bold text-sm text-slate-100">{title}</h3>
+        <div className="px-4 sm:px-5 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <PackagePlus className="w-5 h-5 text-amber-400 shrink-0" />
+            <h3 className="font-bold text-xs sm:text-sm text-slate-100 truncate">{title}</h3>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-100 p-1 rounded-lg"
+            className="text-slate-400 hover:text-slate-100 p-1 rounded-lg shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Indicador de estado de búsqueda comercial */}
-        <div className="px-5 py-2.5 bg-slate-950/70 border-b border-slate-800/80 flex items-center justify-between text-xs">
+        <div className="px-4 sm:px-5 py-2.5 bg-slate-950/70 border-b border-slate-800/80 flex items-center justify-between text-xs shrink-0">
           {searchingOnline ? (
             <div className="flex items-center gap-2 text-amber-400 font-semibold animate-pulse">
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
               <span>Buscando información comercial del código en internet…</span>
             </div>
           ) : onlineStatus === 'found' ? (
             <div className="flex items-center gap-2 text-emerald-400 font-semibold">
-              <CheckCircle2 className="w-4 h-4" />
-              <span>¡Producto encontrado! Datos autocompletados desde internet.</span>
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>¡Producto encontrado! Datos autocompletados.</span>
             </div>
           ) : (
             <div className="flex items-center gap-2 text-slate-400">
-              <AlertCircle className="w-4 h-4 text-amber-400/80" />
-              <span>Código escaneado. Ajusta precios y cantidad para ingresar al inventario:</span>
+              <AlertCircle className="w-4 h-4 text-amber-400/80 shrink-0" />
+              <span>Completa los datos, precios e imagen para ingresar al inventario:</span>
             </div>
           )}
         </div>
 
-        {/* Formulario con scroll si la pantalla es pequeña */}
-        <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto flex-1">
+        {/* Formulario con scroll */}
+        <form onSubmit={handleSave} className="p-4 sm:p-5 space-y-3.5 sm:space-y-4 overflow-y-auto flex-1">
           {errorMsg && (
             <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
@@ -309,29 +326,29 @@ export function QuickProductRegisterModal({
           {/* Código de barras y botón buscar */}
           <div>
             <label className="text-xs font-bold text-slate-300 block mb-1">
-              Código de Barras Escaneado
+              Código de Barras (opcional)
             </label>
             <div className="flex gap-2">
               <input
                 type="text"
                 value={barcode}
                 onChange={(e) => setBarcode(e.target.value)}
-                placeholder="Ej: 7702004001234"
-                className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-amber-300 outline-none focus:border-brand-500 font-bold"
+                placeholder="Ej: 7702004001234 (auto si vacío)"
+                className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs font-mono text-amber-300 outline-none focus:border-brand-500 font-bold"
               />
               <button
                 type="button"
                 disabled={searchingOnline || !barcode.trim()}
                 onClick={() => queryBarcodeOnline(barcode)}
                 className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1.5 shrink-0"
-                title="Volver a consultar en base de datos abierta"
+                title="Consultar datos del código en internet"
               >
                 {searchingOnline ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Search className="w-3.5 h-3.5 text-amber-400" />
                 )}
-                Buscar online
+                <span className="hidden xs:inline sm:inline">Buscar online</span>
               </button>
             </div>
           </div>
@@ -352,7 +369,7 @@ export function QuickProductRegisterModal({
           </div>
 
           {/* Presentación y Categoría */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-bold text-slate-300 block mb-1">Presentación</label>
               <input
@@ -456,19 +473,20 @@ export function QuickProductRegisterModal({
             </div>
           </div>
 
-          {/* Foto del Producto (Subir archivo o URL) */}
-          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2">
+          {/* Foto del Producto (Cámara, PC/Celular o URL) */}
+          <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-3 space-y-2.5">
             <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
               <ImagePlus className="w-3.5 h-3.5 text-amber-400" />
               Foto del Producto (Opcional)
             </label>
-            <div className="flex items-center gap-3">
+            <div className="flex items-start gap-3">
               {/* Preview */}
               {imageUrl && !imgError ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={imageUrl}
                   alt="Vista previa"
+                  referrerPolicy="no-referrer"
                   onError={() => setImgError(true)}
                   className="w-16 h-16 rounded-xl object-cover border border-slate-700 bg-slate-950 shrink-0"
                 />
@@ -478,62 +496,62 @@ export function QuickProductRegisterModal({
                 </div>
               )}
 
-              <div className="flex-1 space-y-1.5">
-                {/* Botones: Subir archivo / Quitar */}
-                <div className="flex flex-wrap gap-2 items-center">
-                  <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 flex items-center gap-1.5">
+              <div className="flex-1 space-y-2 min-w-0">
+                <div className="flex flex-wrap gap-1.5 sm:gap-2 items-center">
+                  <label className="cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] sm:text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <Camera className="w-3.5 h-3.5 shrink-0" />
+                    <span>Tomar foto</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      className="hidden"
+                      disabled={compressingImg}
+                      onChange={handleImageFileChange}
+                    />
+                  </label>
+                  <label className="cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] sm:text-xs font-bold text-slate-200 flex items-center gap-1.5">
                     {compressingImg ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
                     ) : (
-                      <Upload className="w-3.5 h-3.5 text-amber-400" />
+                      <Upload className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                     )}
-                    {compressingImg ? 'Procesando…' : 'Subir imagen'}
+                    <span>{compressingImg ? 'Cargando…' : 'Subir imagen'}</span>
                     <input
                       type="file"
                       accept="image/*"
                       className="hidden"
                       disabled={compressingImg}
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        setCompressingImg(true);
-                        setImgError(false);
-                        try {
-                          const compressed = await compressImageFile(file);
-                          setImageUrl(compressed);
-                        } catch (err) {
-                          setErrorMsg(err instanceof Error ? err.message : 'Error cargando imagen');
-                        } finally {
-                          setCompressingImg(false);
-                          e.target.value = '';
-                        }
-                      }}
+                      onChange={handleImageFileChange}
                     />
                   </label>
                   {imageUrl && (
                     <button
                       type="button"
                       onClick={() => { setImageUrl(null); setImgError(false); }}
-                      className="px-2.5 py-1.5 rounded-lg text-xs text-rose-400 hover:bg-rose-950/40 font-semibold flex items-center gap-1"
+                      className="px-2 py-1.5 rounded-lg text-[11px] sm:text-xs text-rose-400 hover:bg-rose-950/40 font-semibold flex items-center gap-1"
                     >
                       <Trash2 className="w-3 h-3" /> Quitar
                     </button>
                   )}
                 </div>
+
                 {/* Campo URL alternativo */}
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
                   value={imageUrl?.startsWith('data:') ? '' : (imageUrl ?? '')}
                   onChange={(e) => {
                     setImgError(false);
-                    setImageUrl(e.target.value || null);
+                    const val = e.target.value.trim();
+                    setImageUrl(val || null);
                   }}
-                  placeholder="O pega URL de imagen (opcional)…"
-                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 outline-none focus:border-brand-500 font-mono"
+                  placeholder="O pega URL directa de la imagen (https://...)"
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-[11px] text-slate-200 outline-none focus:border-brand-500 font-mono"
                 />
                 {imgError && imageUrl && (
                   <p className="text-[10px] text-rose-400 flex items-center gap-1">
-                    <AlertCircle className="w-3 h-3" /> URL de imagen no válida o no accesible
+                    <AlertCircle className="w-3 h-3 shrink-0" /> URL no accesible o protegida. Usa &quot;Subir imagen&quot; o pega enlace directo a .jpg/.png.
                   </p>
                 )}
               </div>
