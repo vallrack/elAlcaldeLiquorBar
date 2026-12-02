@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabaseClient';
 import { SidebarLayout } from '@/components/SidebarLayout';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
 import { QuickProductRegisterModal } from '@/components/QuickProductRegisterModal';
+import { CameraPhotoCaptureModal } from '@/components/CameraPhotoCaptureModal';
 import { buildProductQrValue, parseScannedCode } from '@/lib/qrPayload';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -138,6 +139,7 @@ export default function InventarioPage() {
   const [lookupLoading, setLookupLoading] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [modalImgError, setModalImgError] = useState(false);
+  const [photoCamOpen, setPhotoCamOpen] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -1023,28 +1025,14 @@ export default function InventarioPage() {
                   )}
                   <div className="flex-1 space-y-1.5 min-w-0">
                     <div className="flex flex-wrap gap-1.5 sm:gap-2 items-center">
-                      <label className="cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] sm:text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPhotoCamOpen(true)}
+                        className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] sm:text-xs font-bold text-amber-300 flex items-center gap-1.5"
+                      >
                         <Camera className="w-3.5 h-3.5" />
                         Tomar foto
-                        <input
-                          type="file"
-                          accept="image/*"
-                          capture="environment"
-                          className="hidden"
-                          onChange={async (e) => {
-                            const file = e.target.files?.[0];
-                            e.target.value = '';
-                            if (!file) return;
-                            setModalImgError(false);
-                            try {
-                              const compressed = await compressImageFile(file);
-                              setEditProduct((p) => ({ ...p!, image_url: compressed }));
-                            } catch (err) {
-                              alert(err instanceof Error ? err.message : 'Error cargando imagen');
-                            }
-                          }}
-                        />
-                      </label>
+                      </button>
                       <label className="cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] sm:text-xs font-bold text-slate-200 flex items-center gap-1.5">
                         <Upload className="w-3.5 h-3.5 text-amber-400" />
                         Subir imagen
@@ -1454,6 +1442,16 @@ export default function InventarioPage() {
           }}
         />
       )}
+
+      {/* Cámara en vivo para foto del producto */}
+      <CameraPhotoCaptureModal
+        open={photoCamOpen}
+        onClose={() => setPhotoCamOpen(false)}
+        onCapture={(dataUrl) => {
+          setModalImgError(false);
+          setEditProduct((p) => (p ? { ...p, image_url: dataUrl } : p));
+        }}
+      />
 
       {/* Toast flotante */}
       {toastMsg && (

@@ -338,7 +338,7 @@ export function QrBarcodeScannerModal({
               ) : (
                 <Camera className="w-3.5 h-3.5" />
               )}
-              <span>Foto con Flash</span>
+              <span>Cámara móvil (Flash)</span>
               <input
                 type="file"
                 accept="image/*"
@@ -355,6 +355,7 @@ export function QrBarcodeScannerModal({
                   ? 'opacity-60 bg-slate-800 border-slate-700 text-slate-400'
                   : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
               }`}
+              title="Seleccionar foto desde PC o galería"
             >
               {scanningFile ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -15,6 +15,7 @@ import {
   Camera,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+import { CameraPhotoCaptureModal } from '@/components/CameraPhotoCaptureModal';
 
 // Comprimir imagen seleccionada a JPEG base64 (máx 400px, calidad 78%)
 async function compressImageFile(file: File): Promise<string> {
@@ -97,6 +98,7 @@ export function QuickProductRegisterModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [imgError, setImgError] = useState(false);
   const [compressingImg, setCompressingImg] = useState(false);
+  const [photoCamOpen, setPhotoCamOpen] = useState(false);
 
   // Cargar categorías disponibles
   useEffect(() => {
@@ -498,18 +500,15 @@ export function QuickProductRegisterModal({
 
               <div className="flex-1 space-y-2 min-w-0">
                 <div className="flex flex-wrap gap-1.5 sm:gap-2 items-center">
-                  <label className="cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] sm:text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPhotoCamOpen(true)}
+                    disabled={compressingImg}
+                    className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-[11px] sm:text-xs font-bold text-amber-300 flex items-center gap-1.5"
+                  >
                     <Camera className="w-3.5 h-3.5 shrink-0" />
                     <span>Tomar foto</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      className="hidden"
-                      disabled={compressingImg}
-                      onChange={handleImageFileChange}
-                    />
-                  </label>
+                  </button>
                   <label className="cursor-pointer px-2.5 sm:px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] sm:text-xs font-bold text-slate-200 flex items-center gap-1.5">
                     {compressingImg ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />
@@ -588,6 +587,15 @@ export function QuickProductRegisterModal({
           </div>
         </form>
       </div>
+
+      <CameraPhotoCaptureModal
+        open={photoCamOpen}
+        onClose={() => setPhotoCamOpen(false)}
+        onCapture={(dataUrl) => {
+          setImgError(false);
+          setImageUrl(dataUrl);
+        }}
+      />
     </div>
   );
 }
