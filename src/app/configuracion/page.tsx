@@ -116,6 +116,19 @@ const RESETTABLE_TABLE_LIST: ResetTableOption[] = [
     description: 'Horario de cierre automático de caja.',
     group: 'sistema',
   },
+  {
+    key: 'role_permissions',
+    label: 'Permisos por Rol (role_permissions)',
+    description: 'Restaura los permisos de módulos y funciones a los valores iniciales de fábrica.',
+    group: 'sistema',
+  },
+  {
+    key: 'profiles',
+    label: 'Usuarios del Sistema (profiles)',
+    description: 'Elimina usuarios Admin, Cajero y Toma Pedidos (y sus accesos). Conserva siempre al Super Admin.',
+    group: 'sistema',
+    dependenciesNote: 'Tu cuenta Super Admin nunca se borra para garantizar el acceso.',
+  },
 ];
 
 const OPERATIVE_KEYS = RESETTABLE_TABLE_LIST.filter((t) => t.group === 'operativo').map((t) => t.key);
@@ -140,6 +153,7 @@ export default function ConfiguracionPage() {
 
   // Reinicio BD
   const [tableCounts, setTableCounts] = useState<Record<string, number | null>>({});
+  const [discoveredTables, setDiscoveredTables] = useState<string[]>([]);
   const [loadingCounts, setLoadingCounts] = useState(false);
   const [selectedTables, setSelectedTables] = useState<string[]>([]);
   const [resetInvoiceSeq, setResetInvoiceSeq] = useState(true);
@@ -158,6 +172,9 @@ export default function ConfiguracionPage() {
       if (res.ok) {
         const data = await res.json();
         setTableCounts(data.counts ?? {});
+        if (Array.isArray(data.discovered)) {
+          setDiscoveredTables(data.discovered);
+        }
       }
     } finally {
       setLoadingCounts(false);
@@ -240,6 +257,17 @@ export default function ConfiguracionPage() {
     );
   }
 
+  const extraTables: ResetTableOption[] = discoveredTables
+    .filter((name) => !RESETTABLE_TABLE_LIST.some((t) => t.key === name))
+    .map((name) => ({
+      key: name,
+      label: `Tabla adicional (${name})`,
+      description: 'Tabla detectada en el esquema público de la base de datos.',
+      group: 'sistema',
+    }));
+
+  const allTableOptions = [...RESETTABLE_TABLE_LIST, ...extraTables];
+
   async function handleConfirmReset(e: React.FormEvent) {
     e.preventDefault();
     if (confirmText.trim() !== 'REINICIAR' || selectedTables.length === 0) return;
@@ -271,6 +299,11 @@ export default function ConfiguracionPage() {
         text: `✓ Reinicio completado en: ${(data.cleared ?? []).join(', ')}.${data.note ? ' ' + data.note : ''}`,
       });
       await loadCounts();
+      if (Array.isArray(data.cleared) && data.cleared.includes('role_permissions')) {
+        const { map, tableExists: exists } = await loadRolePermissionsMap();
+        setPerms(map);
+        setTableExists(exists);
+      }
     } catch (err: unknown) {
       setResetResult({
         type: 'err',
@@ -481,8 +514,8 @@ export default function ConfiguracionPage() {
               <div className="space-y-1">
                 <p className="font-bold text-rose-300">Zona de Reinicio Selectivo (Solo Super Admin)</p>
                 <p>
-                  Elige exactamente qué tablas deseas vaciar. Los <strong>usuarios del sistema (`profiles`)</strong> y los{' '}
-                  <strong>permisos por rol (`role_permissions`)</strong> siempre se conservan intactos para que nunca pierdas acceso.
+                  Elige exactamente qué tablas deseas vaciar. Puedes seleccionar tablas operativas, catálogo, permisos o usuarios; tu cuenta{' '}
+                  <strong>Super Admin</strong> siempre se conserva protegida para que nunca pierdas acceso.
                 </p>
               </div>
             </div>
@@ -512,7 +545,7 @@ export default function ConfiguracionPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedTables(RESETTABLE_TABLE_LIST.map((t) => t.key))}
+                    onClick={() => setSelectedTables(allTableOptions.map((t) => t.key))}
                     className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-bold"
                   >
                     Seleccionar todas
@@ -538,7 +571,7 @@ export default function ConfiguracionPage() {
               </div>
 
               <div className="p-4 grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {RESETTABLE_TABLE_LIST.map((tbl) => {
+                {allTableOptions.map((tbl) => {
                   const checked = selectedTables.includes(tbl.key);
                   const count = tableCounts[tbl.key];
                   return (
@@ -626,7 +659,7 @@ export default function ConfiguracionPage() {
                   ))}
                 </div>
                 <p className="text-slate-400">
-                  Los usuarios (<code>profiles</code>) y permisos se mantendrán intactos.
+                  Tu cuenta <code>Super Admin</code> se mantendrá protegida en todo momento.
                 </p>
               </div>
 

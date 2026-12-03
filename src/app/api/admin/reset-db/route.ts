@@ -17,9 +17,11 @@ const RESETTABLE_TABLES = [
   'categories',
   'tables',
   'cash_settings',
+  'role_permissions',
+  'profiles',
 ] as const;
 
-type ResettableTable = (typeof RESETTABLE_TABLES)[number];
+type ResettableTable = string;
 
 function getAdminClient() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
@@ -76,6 +78,17 @@ export async function GET(req: NextRequest) {
     const { supabaseAdmin } = ctx;
 
     const counts: Record<string, number | null> = {};
+
+    // 1. Intentar descubrimiento dinámico de TODAS las tablas del schema `public`
+    const { data: dynTables, error: dynErr } = await supabaseAdmin.rpc('admin_list_public_tables');
+    if (!dynErr && Array.isArray(dynTables)) {
+      for (const row of dynTables as { table_name: string; row_count: number }[]) {
+        counts[row.table_name] = Number(row.row_count ?? 0);
+      }
+      return NextResponse.json({ counts, discovered: Object.keys(counts) });
+    }
+
+    // 2. Fallback: contar todas las tablas conocidas si aún no se ejecuta migración 011
     await Promise.all(
       RESETTABLE_TABLES.map(async (tbl) => {
         const { count, error } = await supabaseAdmin
@@ -85,7 +98,7 @@ export async function GET(req: NextRequest) {
       })
     );
 
-    return NextResponse.json({ counts });
+    return NextResponse.json({ counts, discovered: [...RESETTABLE_TABLES] });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Error leyendo tablas' },
@@ -122,10 +135,26 @@ export async function POST(req: NextRequest) {
     }
 
     const allowedSet = new Set<string>(RESETTABLE_TABLES);
+    const { data: dynTables } = await supabaseAdmin.rpc('admin_list_public_tables');
+    if (Array.isArray(dynTables)) {
+      for (const row of dynTables as { table_name: string }[]) {
+        allowedSet.add(row.table_name);
+      }
+    }
     const tables = Array.from(new Set(rawTables.map(String).filter((t) => allowedSet.has(t)))) as ResettableTable[];
 
     if (tables.length === 0) {
       return NextResponse.json({ error: 'Ninguna tabla válida seleccionada.' }, { status: 400 });
+    }
+
+    // Si se pidió reiniciar `profiles`, capturar IDs no-super_admin antes para eliminar también su Auth
+    let nonSuperIdsToDeleteFromAuth: string[] = [];
+    if (tables.includes('profiles')) {
+      const { data: nonSuperProfiles } = await supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .neq('role', 'super_admin');
+      nonSuperIdsToDeleteFromAuth = (nonSuperProfiles ?? []).map((p: { id: string }) => p.id);
     }
 
     // 1. Intentar RPC atómico admin_reset_tables (soporta reinicio de secuencia de facturas)
@@ -135,6 +164,11 @@ export async function POST(req: NextRequest) {
     });
 
     if (!rpcErr) {
+      if (nonSuperIdsToDeleteFromAuth.length > 0) {
+        await Promise.allSettled(
+          nonSuperIdsToDeleteFromAuth.map((uid) => supabaseAdmin.auth.admin.deleteUser(uid))
+        );
+      }
       return NextResponse.json({
         ok: true,
         cleared: rpcData?.cleared ?? tables,
@@ -197,7 +231,7 @@ export async function POST(req: NextRequest) {
         await supabaseAdmin.from('sales').update({ cash_session_id: null }).not('cash_session_id', 'is', null);
       }
       if (!selected.has('expenses')) {
-        await supabaseAdmin.from('expenses').update({ cash_session_id: null }).not('cash_session_id', 'is', null);
+        await supabaseAdmin.from('expenses').update({ session_id: null }).not('session_id', 'is', null);
       }
       await deleteAllRows('cash_sessions');
       cleared.push('cash_sessions');
@@ -229,6 +263,48 @@ export async function POST(req: NextRequest) {
     if (selected.has('cash_settings')) {
       await deleteAllRows('cash_settings');
       cleared.push('cash_settings');
+    }
+
+    if (selected.has('role_permissions')) {
+      await supabaseAdmin
+        .from('role_permissions')
+        .delete()
+        .neq('role', '__none__');
+      cleared.push('role_permissions');
+    }
+
+    if (selected.has('profiles')) {
+      if (nonSuperIdsToDeleteFromAuth.length > 0) {
+        if (!selected.has('sales')) {
+          await supabaseAdmin.from('sales').update({ cashier_id: null }).in('cashier_id', nonSuperIdsToDeleteFromAuth);
+          await supabaseAdmin.from('sales').update({ waiter_id: null }).in('waiter_id', nonSuperIdsToDeleteFromAuth);
+          await supabaseAdmin.from('sales').update({ created_by: null }).in('created_by', nonSuperIdsToDeleteFromAuth);
+        }
+        if (!selected.has('cash_sessions')) {
+          await supabaseAdmin.from('cash_sessions').update({ cashier_id: null }).in('cashier_id', nonSuperIdsToDeleteFromAuth);
+          await supabaseAdmin.from('cash_sessions').update({ user_id: null }).in('user_id', nonSuperIdsToDeleteFromAuth);
+        }
+        if (!selected.has('expenses')) {
+          await supabaseAdmin.from('expenses').update({ cashier_id: null }).in('cashier_id', nonSuperIdsToDeleteFromAuth);
+        }
+        if (!selected.has('fiados')) {
+          await supabaseAdmin.from('fiados').update({ created_by: null }).in('created_by', nonSuperIdsToDeleteFromAuth);
+        }
+        if (!selected.has('fiado_transactions')) {
+          await supabaseAdmin.from('fiado_transactions').update({ created_by: null }).in('created_by', nonSuperIdsToDeleteFromAuth);
+        }
+        if (!selected.has('stock_movements')) {
+          await supabaseAdmin.from('stock_movements').update({ user_id: null }).in('user_id', nonSuperIdsToDeleteFromAuth);
+        }
+        if (!selected.has('audit_logs')) {
+          await supabaseAdmin.from('audit_logs').update({ user_id: null }).in('user_id', nonSuperIdsToDeleteFromAuth);
+        }
+        await supabaseAdmin.from('profiles').delete().neq('role', 'super_admin');
+        await Promise.allSettled(
+          nonSuperIdsToDeleteFromAuth.map((uid) => supabaseAdmin.auth.admin.deleteUser(uid))
+        );
+      }
+      cleared.push('profiles');
     }
 
     if (!(selected.has('audit_logs') && selected.size === 1)) {
