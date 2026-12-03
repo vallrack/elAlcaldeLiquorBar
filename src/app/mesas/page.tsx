@@ -62,7 +62,7 @@ export default function MesasPage() {
         .select('id, role, full_name')
         .eq('id', user.id)
         .single();
-      if (!data || !['super_admin', 'admin'].includes(data.role)) {
+      if (!data || !['super_admin', 'admin', 'cajero'].includes(data.role)) {
         router.replace('/pos'); return;
       }
       setProfile(data);

@@ -265,6 +265,7 @@ export default function POSPage() {
   const [registeredTables, setRegisteredTables] = useState<string[]>([]);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
+  const canVoidSale = isAdmin || profile?.role === 'cajero';
   const subtotal = cart.reduce((acc, it) => acc + it.price * it.quantity, 0);
   const netTotal = Math.max(0, subtotal - Number(discount || 0)) + Number(tipAmount || 0);
   const changePreview =
@@ -1155,6 +1156,28 @@ export default function POSPage() {
         const res = await printThermalReceipt(receipt);
         setPrintMethod(res.method);
       }, 100);
+    } finally {
+      setProcessing(false);
+    }
+  }
+
+  async function handleVoidCompletedInvoice(inv: CompletedInvoiceRow) {
+    if (!canVoidSale) return;
+    const reason = prompt(`Motivo para anular Factura #${inv.invoice_number} (${fmt(inv.total ?? inv.subtotal ?? 0)}):`);
+    if (!reason || !reason.trim()) return;
+    setProcessing(true);
+    try {
+      const { error } = await supabase.rpc('void_sale', {
+        p_sale_id: inv.id,
+        p_reason: reason.trim(),
+      });
+      if (error) {
+        alert(error.message);
+        return;
+      }
+      setRecentInvoices((prev) => prev.filter((r) => r.id !== inv.id));
+      await Promise.all([fetchProducts(), fetchActiveSession()]);
+      setSummaryTick((t) => t + 1);
     } finally {
       setProcessing(false);
     }
@@ -2249,7 +2272,7 @@ export default function POSPage() {
                           <span className="capitalize">{inv.payment_method ?? 'efectivo'}</span>
                         </p>
                       </div>
-                      <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
                         <span className="font-mono font-black text-sm text-emerald-400">
                           {fmt(inv.total ?? inv.subtotal ?? 0)}
                         </span>
@@ -2262,6 +2285,18 @@ export default function POSPage() {
                           <Printer className="w-3.5 h-3.5" />
                           Imprimir
                         </button>
+                        {canVoidSale && (
+                          <button
+                            type="button"
+                            disabled={processing}
+                            onClick={() => handleVoidCompletedInvoice(inv)}
+                            className="px-2.5 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900 text-rose-300 border border-rose-500/40 font-bold text-xs flex items-center gap-1 disabled:opacity-50"
+                            title="Anular factura y reintegrar inventario"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            Anular
+                          </button>
+                        )}
                       </div>
                     </div>
                   ));

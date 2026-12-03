@@ -56,7 +56,7 @@ export function AppNav({ role, fullName }: AppNavProps) {
       href: '/inventario',
       label: 'Inventario',
       icon: Package,
-      roles: ['super_admin', 'admin'],
+      roles: ['super_admin', 'admin', 'cajero'],
       color: 'text-emerald-400',
     },
     {
@@ -70,7 +70,7 @@ export function AppNav({ role, fullName }: AppNavProps) {
       href: '/mesas',
       label: 'Mesas / Zonas',
       icon: LayoutGrid,
-      roles: ['super_admin', 'admin'],
+      roles: ['super_admin', 'admin', 'cajero'],
       color: 'text-teal-400',
     },
     {

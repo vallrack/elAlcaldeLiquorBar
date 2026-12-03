@@ -260,6 +260,7 @@ export default function ReportesPage() {
   const [voidingId, setVoidingId] = useState<string | null>(null);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
+  const canVoidSale = isAdmin || profile?.role === 'cajero';
 
   // ─── Auth ────────────────────────────────────────────────────────────────
 
@@ -725,7 +726,7 @@ export default function ReportesPage() {
   }
 
   async function handleVoidSale(sale: SaleRow) {
-    if (!isAdmin) return;
+    if (!canVoidSale) return;
     const reason = prompt(`Motivo para anular Factura #${sale.invoice_number} (${fmt(sale.total)}):`);
     if (!reason || !reason.trim()) return;
     setVoidingId(sale.id);
@@ -1411,7 +1412,7 @@ export default function ReportesPage() {
                       <th className="py-2 px-4 text-left">Pago</th>
                       <th className="py-2 px-4 text-right">Total</th>
                       <th className="py-2 px-4 text-center">Estado</th>
-                      {isAdmin && <th className="py-2 px-4 text-right">Acción</th>}
+                      {canVoidSale && <th className="py-2 px-4 text-right">Acción</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
@@ -1446,7 +1447,7 @@ export default function ReportesPage() {
                               {isCompleted ? 'Cobrada' : 'Anulada'}
                             </span>
                           </td>
-                          {isAdmin && (
+                          {canVoidSale && (
                             <td className="py-2.5 px-4 text-right">
                               <div className="inline-flex items-center gap-1.5 justify-end">
                                 {isCompleted && (
@@ -1460,14 +1461,16 @@ export default function ReportesPage() {
                                     Anular
                                   </button>
                                 )}
-                                <button
-                                  disabled={voidingId === s.id}
-                                  onClick={() => handleDeleteSale(s)}
-                                  className="inline-flex items-center gap-1 p-1 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold disabled:opacity-50"
-                                  title="Eliminar factura permanentemente (Solo Admin)"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
+                                {isAdmin && (
+                                  <button
+                                    disabled={voidingId === s.id}
+                                    onClick={() => handleDeleteSale(s)}
+                                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold disabled:opacity-50"
+                                    title="Eliminar factura permanentemente (Solo Admin)"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           )}
