@@ -45,6 +45,89 @@ async function verifyRequester(req: NextRequest) {
 }
 
 /**
+ * GET /api/users — Listar usuarios ocultando PIN según rol:
+ *   - super_admin: ve todos los PINs
+ *   - admin: ve PINs de todos EXCEPTO de usuarios super_admin
+ *   - otros roles (si tienen acceso por permiso): NO ven ningún PIN
+ */
+export async function GET(req: NextRequest) {
+  try {
+    const supabaseAdmin = getAdminClient();
+    if (!supabaseAdmin) {
+      return NextResponse.json(
+        { error: 'Variables de entorno de Supabase no configuradas en el servidor' },
+        { status: 500 }
+      );
+    }
+
+    const authHeader = req.headers.get('Authorization');
+    if (!authHeader) {
+      return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
+    }
+
+    const token = authHeader.replace('Bearer ', '');
+    const {
+      data: { user },
+      error: authErr,
+    } = await supabaseAdmin.auth.getUser(token);
+
+    if (authErr || !user) {
+      return NextResponse.json({ error: 'Token inválido' }, { status: 401 });
+    }
+
+    const { data: requester } = await supabaseAdmin
+      .from('profiles')
+      .select('id, role, active')
+      .eq('id', user.id)
+      .single();
+
+    if (!requester?.active) {
+      return NextResponse.json({ error: 'Sin permisos suficientes' }, { status: 403 });
+    }
+
+    const isSuperAdmin = requester.role === 'super_admin';
+    const isAdmin = requester.role === 'admin';
+
+    if (!isSuperAdmin && !isAdmin) {
+      // Verificar si el rol tiene permiso 'usuarios' configurado por Super Admin
+      const { data: perm } = await supabaseAdmin
+        .from('role_permissions')
+        .select('enabled')
+        .eq('role', requester.role)
+        .eq('permission_key', 'usuarios')
+        .maybeSingle();
+
+      if (!perm?.enabled) {
+        return NextResponse.json({ error: 'Sin permisos suficientes' }, { status: 403 });
+      }
+    }
+
+    const { data: users, error: listErr } = await supabaseAdmin
+      .from('profiles')
+      .select('id, full_name, username, pin_code, pin_email, role, active, created_at')
+      .order('created_at', { ascending: true });
+
+    if (listErr) {
+      return NextResponse.json({ error: listErr.message }, { status: 400 });
+    }
+
+    const sanitized = (users ?? []).map((u) => {
+      const canSeeThisPin = isSuperAdmin || (isAdmin && u.role !== 'super_admin');
+      return {
+        ...u,
+        pin_code: canSeeThisPin ? u.pin_code : null,
+        pin_hidden: !canSeeThisPin,
+      };
+    });
+
+    return NextResponse.json({ users: sanitized });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'Error interno del servidor';
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+/**
  * POST /api/users — Crear nuevo usuario (super_admin o admin)
  */
 export async function POST(req: NextRequest) {
@@ -172,13 +255,18 @@ export async function PATCH(req: NextRequest) {
     }
 
     // Actualizar Auth si cambió email o password o metadata
+    const metaPayload: Record<string, unknown> = { full_name, username, role };
+    if (pin_code !== undefined) {
+      metaPayload.pin_code = pin_code;
+    }
+
     const authUpdate: {
       email?: string;
       password?: string;
       email_confirm?: boolean;
       user_metadata?: Record<string, unknown>;
     } = {
-      user_metadata: { full_name, username, pin_code, role },
+      user_metadata: metaPayload,
     };
 
     if (email && String(email).trim()) {
@@ -197,11 +285,13 @@ export async function PATCH(req: NextRequest) {
     const profileUpdate: Record<string, unknown> = {
       full_name,
       username,
-      pin_code: pin_code || null,
       role,
       active,
       updated_at: new Date().toISOString(),
     };
+    if (pin_code !== undefined) {
+      profileUpdate.pin_code = pin_code || null;
+    }
     if (email && String(email).trim()) {
       profileUpdate.pin_email = String(email).trim().toLowerCase();
     }

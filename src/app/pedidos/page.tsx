@@ -683,7 +683,7 @@ export default function PedidosPage() {
 
         if (error) throw error;
         showToast(`✓ Comanda enviada a Caja — ${tableRef}`);
-        await Promise.all([fetchPending(), fetchProducts()]);
+        await Promise.all([fetchPending(), fetchProducts(), fetchWaiterShiftData()]);
       }
 
       await clearActiveCart();
@@ -896,7 +896,7 @@ export default function PedidosPage() {
                 ${waiterShiftMetrics.totalCompletedSold.toLocaleString('es-CO')}
               </span>
               {waiterShiftMetrics.pendingOrdersForWaiter.length > 0 && (
-                <span className="hidden md:inline text-[10px] px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
                   +${waiterShiftMetrics.totalPendingSold.toLocaleString('es-CO')} pend.
                 </span>
               )}

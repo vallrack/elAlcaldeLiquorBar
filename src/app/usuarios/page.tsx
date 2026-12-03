@@ -16,6 +16,7 @@ import {
   UserCheck,
   UserX,
   Search,
+  Lock,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
@@ -25,6 +26,7 @@ interface Profile {
   full_name: string;
   username: string | null;
   pin_code: string | null;
+  pin_hidden?: boolean;
   pin_email: string | null;
   role: string;
   active: boolean;
@@ -102,18 +104,58 @@ export default function UsuariosPage() {
         router.replace('/pos'); return;
       }
       setProfile(data);
-      await fetchUsers();
+      await fetchUsers(data.role);
       setLoading(false);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function fetchUsers() {
+  async function fetchUsers(requesterRole?: string) {
+    const activeRole = requesterRole ?? profile?.role;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        const res = await fetch('/api/users', {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        if (res.ok) {
+          const payload = await res.json();
+          if (Array.isArray(payload.users)) {
+            setUsers(payload.users);
+            return;
+          }
+        }
+      }
+    } catch {
+      // Fallback directo seguro si el endpoint no responde
+    }
+
+    // Fallback: nunca solicitar pin_code si no es admin/super_admin,
+    // y si es admin ocultar el pin de super_admin en cliente.
+    const canQueryPins = activeRole === 'super_admin' || activeRole === 'admin';
     const { data } = await supabase
       .from('profiles')
-      .select('id, full_name, username, pin_code, pin_email, role, active, created_at')
+      .select(
+        canQueryPins
+          ? 'id, full_name, username, pin_code, pin_email, role, active, created_at'
+          : 'id, full_name, username, pin_email, role, active, created_at'
+      )
       .order('created_at', { ascending: true });
-    if (data) setUsers(data);
+
+    if (data) {
+      setUsers(
+        (data as unknown as Profile[]).map((u) => {
+          const canSee =
+            activeRole === 'super_admin' ||
+            (activeRole === 'admin' && u.role !== 'super_admin');
+          return {
+            ...u,
+            pin_code: canSee ? (u.pin_code ?? null) : null,
+            pin_hidden: !canSee,
+          };
+        })
+      );
+    }
   }
 
   function openCreate() {
@@ -218,7 +260,7 @@ export default function UsuariosPage() {
         id: u.id,
         full_name: u.full_name,
         username: u.username,
-        pin_code: u.pin_code,
+        ...(u.pin_hidden ? {} : { pin_code: u.pin_code }),
         role: u.role,
         active: !u.active,
       }),
@@ -257,6 +299,16 @@ export default function UsuariosPage() {
   }
 
   // Qué roles puede asignar este usuario
+  const isAdminOrSuper = profile?.role === 'super_admin' || profile?.role === 'admin';
+  const canViewPin = (u: Profile) => {
+    if (u.pin_hidden) return false;
+    if (profile?.role === 'super_admin') return true;
+    if (profile?.role === 'admin') return u.role !== 'super_admin';
+    return false;
+  };
+  const canManageUser = (u: Profile) =>
+    profile?.role === 'super_admin' || (profile?.role === 'admin' && u.role !== 'super_admin');
+
   const allowedRoles: UserRole[] =
     profile?.role === 'super_admin'
       ? ['super_admin', 'admin', 'cajero', 'toma_pedidos']
@@ -301,13 +353,15 @@ export default function UsuariosPage() {
                 className="bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 outline-none focus:border-brand-500 w-full sm:w-52"
               />
             </div>
-            <button
-              onClick={openCreate}
-              className="w-full sm:w-auto justify-center px-4 py-2 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg shadow-brand-500/20 hover:from-brand-400 hover:to-amber-400 transition-all"
-            >
-              <Plus className="w-4 h-4 stroke-[3]" />
-              Nuevo Usuario
-            </button>
+            {isAdminOrSuper && (
+              <button
+                onClick={openCreate}
+                className="w-full sm:w-auto justify-center px-4 py-2 rounded-xl bg-gradient-to-r from-brand-500 to-amber-500 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg shadow-brand-500/20 hover:from-brand-400 hover:to-amber-400 transition-all"
+              >
+                <Plus className="w-4 h-4 stroke-[3]" />
+                Nuevo Usuario
+              </button>
+            )}
           </div>
         </div>
 
@@ -320,8 +374,7 @@ export default function UsuariosPage() {
         {/* Tarjetas en móvil */}
         <div className="md:hidden space-y-2.5">
           {filteredUsers.map((u) => {
-            const canManageTarget =
-              profile?.role === 'super_admin' || u.role !== 'super_admin';
+            const canManageTarget = canManageUser(u);
             return (
               <div
                 key={u.id}
@@ -332,7 +385,15 @@ export default function UsuariosPage() {
                     <p className="font-bold text-sm text-slate-100 truncate">{u.full_name}</p>
                     <p className="text-[11px] font-mono text-slate-400 truncate">{u.pin_email ?? '—'}</p>
                     <p className="text-[10px] text-slate-500 mt-0.5">
-                      Usuario: <span className="font-mono text-slate-300">{u.username ?? '—'}</span> · PIN: <span className="font-mono text-amber-300">{u.pin_code ?? '—'}</span>
+                      Usuario: <span className="font-mono text-slate-300">{u.username ?? '—'}</span> · PIN:{' '}
+                      {canViewPin(u) ? (
+                        <span className="font-mono text-amber-300">{u.pin_code ?? '—'}</span>
+                      ) : (
+                        <span className="inline-flex items-center gap-0.5 font-mono text-slate-500">
+                          <Lock className="w-2.5 h-2.5" />
+                          {u.role === 'super_admin' ? 'Protegido' : 'Oculto'}
+                        </span>
+                      )}
                     </p>
                   </div>
                   <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${ROLE_COLORS[u.role as UserRole] ?? 'bg-slate-800 text-slate-300 border-slate-700'}`}>
@@ -401,14 +462,30 @@ export default function UsuariosPage() {
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {filteredUsers.map((u) => {
-                  const canManageTarget =
-                    profile?.role === 'super_admin' || u.role !== 'super_admin';
+                  const canManageTarget = canManageUser(u);
                   return (
                     <tr key={u.id} className={`hover:bg-slate-800/50 transition-colors ${!u.active ? 'opacity-50' : ''}`}>
                       <td className="py-3 px-4 font-bold text-slate-100">{u.full_name}</td>
                       <td className="py-3 px-4">
                         <div className="text-slate-300 text-[11px] font-mono">{u.pin_email ?? '—'}</div>
-                        <div className="text-slate-500 text-[10px]">PIN: {u.pin_code ?? '—'}</div>
+                        <div className="text-slate-500 text-[10px]">
+                          PIN:{' '}
+                          {canViewPin(u) ? (
+                            <span className="font-mono text-amber-300">{u.pin_code ?? '—'}</span>
+                          ) : (
+                            <span
+                              className="inline-flex items-center gap-1 text-slate-500"
+                              title={
+                                u.role === 'super_admin'
+                                  ? 'Solo otro Super Admin puede ver este PIN'
+                                  : 'Solo administradores pueden ver el PIN'
+                              }
+                            >
+                              <Lock className="w-2.5 h-2.5" />
+                              {u.role === 'super_admin' ? 'Protegido (Super Admin)' : 'Oculto'}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-3 px-4 text-slate-400 font-mono text-[11px]">{u.username ?? '—'}</td>
                       <td className="py-3 px-4 text-center">
