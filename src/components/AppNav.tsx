@@ -18,7 +18,9 @@ import {
   Menu,
   X,
   LayoutGrid,
+  Sliders,
 } from 'lucide-react';
+import { PermissionKey, useRolePermissions } from '@/lib/permissions';
 
 interface AppNavProps {
   role?: string | null;
@@ -36,13 +38,23 @@ export function AppNav({ role, fullName }: AppNavProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const { can } = useRolePermissions(role);
 
-  const links = [
+  const links: Array<{
+    href: string;
+    label: string;
+    icon: typeof ShoppingCart;
+    roles: string[];
+    permission?: PermissionKey;
+    superAdminOnly?: boolean;
+    color: string;
+  }> = [
     {
       href: '/pos',
       label: 'Caja POS',
       icon: ShoppingCart,
       roles: ['super_admin', 'admin', 'cajero'],
+      permission: 'pos',
       color: 'text-amber-400',
     },
     {
@@ -50,6 +62,7 @@ export function AppNav({ role, fullName }: AppNavProps) {
       label: 'Pedidos',
       icon: Smartphone,
       roles: ['super_admin', 'admin', 'cajero', 'toma_pedidos'],
+      permission: 'pedidos',
       color: 'text-sky-400',
     },
     {
@@ -57,6 +70,7 @@ export function AppNav({ role, fullName }: AppNavProps) {
       label: 'Inventario',
       icon: Package,
       roles: ['super_admin', 'admin', 'cajero'],
+      permission: 'inventario',
       color: 'text-emerald-400',
     },
     {
@@ -64,6 +78,7 @@ export function AppNav({ role, fullName }: AppNavProps) {
       label: 'Usuarios',
       icon: Users,
       roles: ['super_admin', 'admin'],
+      permission: 'usuarios',
       color: 'text-purple-400',
     },
     {
@@ -71,6 +86,7 @@ export function AppNav({ role, fullName }: AppNavProps) {
       label: 'Mesas / Zonas',
       icon: LayoutGrid,
       roles: ['super_admin', 'admin', 'cajero'],
+      permission: 'mesas',
       color: 'text-teal-400',
     },
     {
@@ -78,6 +94,7 @@ export function AppNav({ role, fullName }: AppNavProps) {
       label: 'Control Caja',
       icon: Coins,
       roles: ['super_admin', 'admin', 'cajero'],
+      permission: 'caja',
       color: 'text-orange-400',
     },
     {
@@ -85,6 +102,7 @@ export function AppNav({ role, fullName }: AppNavProps) {
       label: 'Fiados',
       icon: CreditCard,
       roles: ['super_admin', 'admin', 'cajero'],
+      permission: 'fiados',
       color: 'text-rose-400',
     },
     {
@@ -92,7 +110,16 @@ export function AppNav({ role, fullName }: AppNavProps) {
       label: 'Reportes',
       icon: BarChart3,
       roles: ['super_admin', 'admin', 'cajero'],
+      permission: 'reportes',
       color: 'text-brand-400',
+    },
+    {
+      href: '/configuracion',
+      label: 'Configuración',
+      icon: Sliders,
+      roles: ['super_admin'],
+      superAdminOnly: true,
+      color: 'text-amber-300',
     },
   ];
 
@@ -101,7 +128,12 @@ export function AppNav({ role, fullName }: AppNavProps) {
     router.replace('/login');
   }
 
-  const visibleLinks = links.filter((l) => !role || l.roles.includes(role));
+  const visibleLinks = links.filter((l) => {
+    if (!role) return !l.superAdminOnly;
+    if (l.superAdminOnly) return role === 'super_admin';
+    if (l.permission) return can(l.permission);
+    return l.roles.includes(role);
+  });
   const currentLink = visibleLinks.find(
     (l) => pathname === l.href || pathname.startsWith(l.href + '/')
   );

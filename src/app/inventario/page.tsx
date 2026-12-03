@@ -29,6 +29,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
 
 interface Category {
   id: string;
@@ -152,7 +153,8 @@ export default function InventarioPage() {
         .select('role, full_name')
         .eq('id', user.id)
         .single();
-      if (!data || !['super_admin', 'admin', 'cajero'].includes(data.role)) {
+      const { map: permMap } = await loadRolePermissionsMap();
+      if (!data || !hasPermission(permMap, data.role, 'inventario')) {
         router.replace('/pos'); return;
       }
       setProfile(data);

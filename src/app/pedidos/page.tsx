@@ -57,6 +57,8 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { openWaiterShiftInDedicatedWindow } from '@/lib/printer';
+import { extractWaiterContributions, WaiterSaleInput } from '@/lib/waiterSales';
+import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
 
 interface WaiterSaleItem {
   id: string;
@@ -75,6 +77,7 @@ interface WaiterSaleRecord {
   tip_amount: number;
   status: string;
   created_at: string;
+  is_shared_table?: boolean;
   sale_items?: WaiterSaleItem[];
 }
 
@@ -287,27 +290,82 @@ export default function PedidosPage() {
           table_or_reference,
           total,
           subtotal,
+          discount,
           tip_amount,
           status,
           created_at,
+          completed_at,
           waiter_id,
           created_by,
+          merged_into_sale_id,
           sale_items (
             id,
             quantity,
             unit_price,
             subtotal,
+            waiter_id,
             products (
               name
             )
           )
         `)
-        .or(`waiter_id.eq.${profile.id},created_by.eq.${profile.id}`)
         .gte('created_at', since)
+        .in('status', ['pendiente', 'completada', 'paid', 'completed'])
         .order('created_at', { ascending: false });
 
       if (!error && data) {
-        setWaiterSales(data as unknown as WaiterSaleRecord[]);
+        const contributions = extractWaiterContributions(data as unknown as WaiterSaleInput[])
+          .filter((c) => c.waiterId === profile.id);
+        const mapped: WaiterSaleRecord[] = contributions.map((c) => ({
+          id: `${c.saleId}::${c.waiterId}`,
+          invoice_number: c.invoiceNumber,
+          table_or_reference: c.tableRef,
+          total: c.totalWithTip,
+          subtotal: c.itemsSubtotal,
+          tip_amount: c.tipShare,
+          status: c.status === 'completed' ? 'completada' : 'pendiente',
+          created_at: c.createdAt,
+          is_shared_table: c.isSharedTable,
+          sale_items: c.items.map((it, idx) => ({
+            id: it.id ?? `${c.saleId}-item-${idx}`,
+            quantity: Number(it.quantity ?? 0),
+            unit_price: Number(it.unit_price ?? 0),
+            subtotal: Number(it.subtotal ?? 0),
+            products: it.products ?? null,
+          })),
+        }));
+        setWaiterSales(mapped);
+      } else {
+        // Fallback previo a migración 010 (si aún no existen sale_items.waiter_id / merged_into_sale_id)
+        const { data: fallbackData } = await supabase
+          .from('sales')
+          .select(`
+            id,
+            invoice_number,
+            table_or_reference,
+            total,
+            subtotal,
+            tip_amount,
+            status,
+            created_at,
+            waiter_id,
+            created_by,
+            sale_items (
+              id,
+              quantity,
+              unit_price,
+              subtotal,
+              products (
+                name
+              )
+            )
+          `)
+          .or(`waiter_id.eq.${profile.id},created_by.eq.${profile.id}`)
+          .gte('created_at', since)
+          .order('created_at', { ascending: false });
+        if (fallbackData) {
+          setWaiterSales(fallbackData as unknown as WaiterSaleRecord[]);
+        }
       }
     } catch {
       // ignore
@@ -496,6 +554,11 @@ export default function PedidosPage() {
         .single();
       if (prof) {
         setProfile(prof);
+      }
+      const { map: permMap } = await loadRolePermissionsMap();
+      if (!hasPermission(permMap, prof?.role, 'pedidos')) {
+        router.replace('/pos');
+        return;
       }
 
       const saved = await loadActiveCart();
@@ -1648,6 +1711,11 @@ export default function PedidosPage() {
                                       >
                                         {isPaid ? 'Cobrada' : 'En mesa'}
                                       </span>
+                                      {sale.is_shared_table && (
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded-full font-semibold bg-cyan-950/60 text-cyan-300 border border-cyan-500/30">
+                                          Mesa compartida
+                                        </span>
+                                      )}
                                     </div>
                                     <p className="text-[10px] text-slate-500 mt-0.5">
                                       {new Date(sale.created_at).toLocaleTimeString('es-CO', {

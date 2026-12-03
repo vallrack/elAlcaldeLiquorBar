@@ -27,9 +27,23 @@ import {
   Lock,
   History,
   Loader2,
+  Users,
+  ChevronDown,
+  ChevronRight,
+  Clock,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { printFullCashSessionClose } from '@/lib/printer';
+import {
+  buildWaiterLeaderboard,
+  WaiterLeaderboardRow,
+  WaiterSaleInput,
+} from '@/lib/waiterSales';
+import {
+  hasPermission,
+  loadRolePermissionsMap,
+  useRolePermissions,
+} from '@/lib/permissions';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -219,7 +233,7 @@ function Skeleton({ className = '' }: { className?: string }) {
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
 type Preset = 'hoy' | 'semana' | 'mes' | 'custom';
-type ReportTab = 'resumen' | 'cierres' | 'facturas' | 'anulados' | 'auditoria';
+type ReportTab = 'resumen' | 'tomadores' | 'cierres' | 'facturas' | 'anulados' | 'auditoria';
 
 export default function ReportesPage() {
   const router = useRouter();
@@ -258,9 +272,16 @@ export default function ReportesPage() {
   const [loadingStock, setLoadingStock] = useState(true);
   const [loadingAudit, setLoadingAudit] = useState(true);
   const [voidingId, setVoidingId] = useState<string | null>(null);
+  const [waiterLeaderboard, setWaiterLeaderboard] = useState<WaiterLeaderboardRow[]>([]);
+  const [loadingWaiters, setLoadingWaiters] = useState(true);
+  const [expandedWaiterId, setExpandedWaiterId] = useState<string | null>(null);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
-  const canVoidSale = isAdmin || profile?.role === 'cajero';
+  const { can } = useRolePermissions(profile?.role);
+  const canFinancial = can('reportes_financieros');
+  const canVoidSale = can('anular_facturas');
+  const canDeleteSale = can('eliminar_facturas');
+  const canViewWaiters = can('ver_ventas_meseros');
 
   // ─── Auth ────────────────────────────────────────────────────────────────
 
@@ -278,13 +299,14 @@ export default function ReportesPage() {
         .select('id, full_name, role')
         .eq('id', user.id)
         .single();
-      if (!data || !['super_admin', 'admin', 'cajero'].includes(data.role)) {
+      const { map: permMap } = await loadRolePermissionsMap();
+      if (!data || !hasPermission(permMap, data.role, 'reportes')) {
         router.replace('/pedidos');
         return;
       }
       setProfile(data);
       if (data.role === 'cajero') {
-        setActiveTab('cierres');
+        setActiveTab(hasPermission(permMap, data.role, 'ver_ventas_meseros') ? 'tomadores' : 'cierres');
       }
       setAuthLoading(false);
 
@@ -665,6 +687,100 @@ export default function ReportesPage() {
     }
   }
 
+  const loadWaiterSalesBreakdown = useCallback(async (from: string, to: string) => {
+    setLoadingWaiters(true);
+    try {
+      const bufferDate = new Date(from + 'T00:00:00-05:00');
+      bufferDate.setDate(bufferDate.getDate() - 3);
+      const bufferIso = bufferDate.toISOString();
+
+      const [{ data: profs }, primaryRes] = await Promise.all([
+        supabase.from('profiles').select('id, full_name, role'),
+        supabase
+          .from('sales')
+          .select(`
+            id,
+            invoice_number,
+            table_or_reference,
+            subtotal,
+            discount,
+            tip_amount,
+            total,
+            status,
+            created_at,
+            completed_at,
+            paid_at,
+            waiter_id,
+            created_by,
+            merged_into_sale_id,
+            sale_items (
+              id,
+              quantity,
+              unit_price,
+              subtotal,
+              waiter_id,
+              products ( name )
+            )
+          `)
+          .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
+          .in('status', ['pendiente', 'completada', 'paid', 'completed'])
+          .limit(1200),
+      ]);
+
+      let rawSales = primaryRes.data;
+      if (primaryRes.error) {
+        const fallbackRes = await supabase
+          .from('sales')
+          .select(`
+            id,
+            invoice_number,
+            table_or_reference,
+            subtotal,
+            discount,
+            tip_amount,
+            total,
+            status,
+            created_at,
+            completed_at,
+            paid_at,
+            waiter_id,
+            created_by,
+            sale_items (
+              id,
+              quantity,
+              unit_price,
+              subtotal,
+              products ( name )
+            )
+          `)
+          .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
+          .in('status', ['pendiente', 'completada', 'paid', 'completed'])
+          .limit(1200);
+        rawSales = fallbackRes.data as typeof primaryRes.data;
+      }
+
+      const filtered = ((rawSales ?? []) as unknown as WaiterSaleInput[]).filter((row) => {
+        const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+        if (!ts) return false;
+        const dStr = toBogotaDateStr(new Date(ts));
+        return dStr >= from && dStr <= to;
+      });
+
+      const profMap = new Map<string, { full_name: string; role: string }>(
+        (profs ?? []).map((p: { id: string; full_name: string; role: string }) => [
+          p.id,
+          { full_name: p.full_name, role: p.role },
+        ])
+      );
+
+      setWaiterLeaderboard(buildWaiterLeaderboard(filtered, profMap));
+    } catch {
+      setWaiterLeaderboard([]);
+    } finally {
+      setLoadingWaiters(false);
+    }
+  }, []);
+
   const loadAll = useCallback(
     (from: string, to: string) => {
       void loadSalesAndSummary(from, to);
@@ -672,8 +788,16 @@ export default function ReportesPage() {
       void loadLowStock();
       void loadAudit();
       void loadCashSessions(from, to);
+      void loadWaiterSalesBreakdown(from, to);
     },
-    [loadSalesAndSummary, loadTopProducts, loadLowStock, loadAudit, loadCashSessions]
+    [
+      loadSalesAndSummary,
+      loadTopProducts,
+      loadLowStock,
+      loadAudit,
+      loadCashSessions,
+      loadWaiterSalesBreakdown,
+    ]
   );
 
   useEffect(() => {
@@ -743,7 +867,7 @@ export default function ReportesPage() {
   }
 
   async function handleDeleteSale(sale: SaleRow) {
-    if (!isAdmin) return;
+    if (!canDeleteSale) return;
     if (
       !confirm(
         `¿ELIMINAR DEFINITIVAMENTE la Factura #${sale.invoice_number} de ${sale.table_or_reference} (${fmt(
@@ -923,7 +1047,7 @@ export default function ReportesPage() {
               value={fmt(summary?.total_revenue ?? 0)}
               accent="bg-emerald-500/10"
             />
-            {isAdmin && (
+            {canFinancial && (
               <>
                 <StatCard
                   icon={<Layers className="w-4 h-4 text-sky-400" />}
@@ -951,7 +1075,7 @@ export default function ReportesPage() {
               value={fmt(summary?.net_cash ?? 0)}
               accent="bg-amber-500/10"
             />
-            {!isAdmin && (
+            {!canFinancial && (
               <>
                 <StatCard
                   icon={<Ban className="w-4 h-4 text-rose-400" />}
@@ -983,6 +1107,19 @@ export default function ReportesPage() {
             <BarChart3 className="w-3.5 h-3.5" />
             Resumen y Gráficas
           </button>
+          {canViewWaiters && (
+            <button
+              onClick={() => setActiveTab('tomadores')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                activeTab === 'tomadores'
+                  ? 'bg-cyan-500 text-slate-950'
+                  : 'text-cyan-300 hover:bg-cyan-950/40'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Tomadores de Pedidos ({waiterLeaderboard.length})
+            </button>
+          )}
           <button
             onClick={() => setActiveTab('cierres')}
             className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
@@ -1016,7 +1153,7 @@ export default function ReportesPage() {
             <FileX2 className="w-3.5 h-3.5" />
             Anulados y Eliminados ({cancelledPlusDeletedCount})
           </button>
-          {isAdmin && (
+          {canFinancial && (
             <button
               onClick={() => setActiveTab('auditoria')}
               className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
@@ -1030,6 +1167,167 @@ export default function ReportesPage() {
             </button>
           )}
         </div>
+
+        {/* ── TAB: TOMADORES DE PEDIDOS (Admin y Cajero) ── */}
+        {activeTab === 'tomadores' && canViewWaiters && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              <StatCard
+                icon={<Users className="w-4 h-4 text-cyan-400" />}
+                label="Tomadores activos"
+                value={String(waiterLeaderboard.length)}
+                accent="bg-cyan-500/10"
+              />
+              <StatCard
+                icon={<DollarSign className="w-4 h-4 text-emerald-400" />}
+                label="Total vendido (cobrado)"
+                value={fmt(waiterLeaderboard.reduce((s, w) => s + w.completedTotal, 0))}
+                accent="bg-emerald-500/10"
+              />
+              <StatCard
+                icon={<Clock className="w-4 h-4 text-amber-400" />}
+                label="Pendiente en mesas"
+                value={fmt(waiterLeaderboard.reduce((s, w) => s + w.pendingTotal, 0))}
+                accent="bg-amber-500/10"
+              />
+              <StatCard
+                icon={<Coins className="w-4 h-4 text-sky-400" />}
+                label="Propinas cobradas"
+                value={fmt(waiterLeaderboard.reduce((s, w) => s + w.completedTips, 0))}
+                accent="bg-sky-500/10"
+              />
+            </div>
+
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-cyan-400" />
+                  <div>
+                    <h2 className="font-bold text-sm text-slate-200">
+                      Ventas por Tomador de Pedidos ({dateFrom} → {dateTo})
+                    </h2>
+                    <p className="text-[11px] text-slate-400">
+                      Cuando varios tomadores atienden la misma mesa, cada uno recibe el valor exacto de sus productos y propina proporcional.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {loadingWaiters ? (
+                <div className="p-4 space-y-2">
+                  {Array.from({ length: 4 }).map((_, i) => (
+                    <Skeleton key={i} className="h-12" />
+                  ))}
+                </div>
+              ) : waiterLeaderboard.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  No hay pedidos registrados en este período.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-800">
+                  {waiterLeaderboard.map((w, idx) => {
+                    const expanded = expandedWaiterId === w.waiterId;
+                    return (
+                      <div key={w.waiterId} className="bg-slate-900/60">
+                        <button
+                          type="button"
+                          onClick={() => setExpandedWaiterId(expanded ? null : w.waiterId)}
+                          className="w-full px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-800/40 text-left transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <span className="w-6 h-6 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-xs font-black flex items-center justify-center shrink-0">
+                              {idx + 1}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="font-bold text-sm text-slate-100">{w.waiterName}</span>
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400 uppercase font-bold">
+                                  {w.role === 'toma_pedidos' ? 'Tomador' : w.role}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-400 mt-0.5">
+                                {w.completedCount} cobrada(s) · {w.pendingCount} abierta(s) · {w.itemsSoldCount} prod. ·{' '}
+                                {w.tablesServed.length} mesa(s)
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-4 ml-auto">
+                            {w.pendingTotal > 0 && (
+                              <div className="text-right">
+                                <p className="text-[10px] text-amber-400/80 uppercase font-bold">En mesa</p>
+                                <p className="text-xs font-mono font-bold text-amber-300">{fmt(w.pendingTotal)}</p>
+                              </div>
+                            )}
+                            {w.completedTips > 0 && (
+                              <div className="text-right hidden sm:block">
+                                <p className="text-[10px] text-sky-400/80 uppercase font-bold">Propinas</p>
+                                <p className="text-xs font-mono font-bold text-sky-300">{fmt(w.completedTips)}</p>
+                              </div>
+                            )}
+                            <div className="text-right">
+                              <p className="text-[10px] text-emerald-400/80 uppercase font-bold">Total Cobrado</p>
+                              <p className="text-base font-mono font-black text-emerald-400">{fmt(w.completedTotal)}</p>
+                            </div>
+                            {expanded ? (
+                              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                            )}
+                          </div>
+                        </button>
+
+                        {expanded && (
+                          <div className="px-4 pb-4 pt-1 bg-slate-950/60 border-t border-slate-800/70 space-y-2">
+                            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider pt-2">
+                              Detalle de órdenes ({w.contributions.length})
+                            </p>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-72 overflow-y-auto">
+                              {w.contributions.map((c) => (
+                                <div
+                                  key={`${c.saleId}-${c.waiterId}`}
+                                  className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs flex items-start justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-mono font-bold text-amber-400">#{c.invoiceNumber}</span>
+                                      <span className="text-slate-200 font-semibold truncate">{c.tableRef}</span>
+                                      <span
+                                        className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${
+                                          c.status === 'completed'
+                                            ? 'bg-emerald-500/15 text-emerald-300'
+                                            : 'bg-amber-500/15 text-amber-300'
+                                        }`}
+                                      >
+                                        {c.status === 'completed' ? 'Cobrada' : 'Pendiente'}
+                                      </span>
+                                      {c.isSharedTable && (
+                                        <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold">
+                                          Mesa compartida
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] text-slate-500 mt-0.5">
+                                      {new Date(c.completedAt ?? c.createdAt).toLocaleString('es-CO')}
+                                      {c.tipShare > 0 ? ` · Propina: ${fmt(c.tipShare)}` : ''}
+                                    </p>
+                                  </div>
+                                  <span className="font-mono font-black text-slate-100 shrink-0">
+                                    {fmt(c.totalWithTip)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* ── TAB 1: RESUMEN Y GRÁFICAS ── */}
         {activeTab === 'resumen' && (
@@ -1412,7 +1710,9 @@ export default function ReportesPage() {
                       <th className="py-2 px-4 text-left">Pago</th>
                       <th className="py-2 px-4 text-right">Total</th>
                       <th className="py-2 px-4 text-center">Estado</th>
-                      {canVoidSale && <th className="py-2 px-4 text-right">Acción</th>}
+                      {(canVoidSale || canDeleteSale) && (
+                        <th className="py-2 px-4 text-right">Acción</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
@@ -1447,10 +1747,10 @@ export default function ReportesPage() {
                               {isCompleted ? 'Cobrada' : 'Anulada'}
                             </span>
                           </td>
-                          {canVoidSale && (
+                          {(canVoidSale || canDeleteSale) && (
                             <td className="py-2.5 px-4 text-right">
                               <div className="inline-flex items-center gap-1.5 justify-end">
-                                {isCompleted && (
+                                {canVoidSale && isCompleted && (
                                   <button
                                     disabled={voidingId === s.id}
                                     onClick={() => handleVoidSale(s)}
@@ -1461,12 +1761,12 @@ export default function ReportesPage() {
                                     Anular
                                   </button>
                                 )}
-                                {isAdmin && (
+                                {canDeleteSale && (
                                   <button
                                     disabled={voidingId === s.id}
                                     onClick={() => handleDeleteSale(s)}
                                     className="inline-flex items-center gap-1 p-1 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold disabled:opacity-50"
-                                    title="Eliminar factura permanentemente (Solo Admin)"
+                                    title="Eliminar factura permanentemente"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1619,8 +1919,8 @@ export default function ReportesPage() {
           </div>
         )}
 
-        {/* ── TAB 4: AUDITORÍA COMPLETA (Super Admin y Admin) ── */}
-        {activeTab === 'auditoria' && isAdmin && (
+        {/* ── TAB 4: AUDITORÍA COMPLETA ── */}
+        {activeTab === 'auditoria' && canFinancial && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-800 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 text-purple-400" />

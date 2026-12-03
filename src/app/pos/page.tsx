@@ -58,12 +58,14 @@ import {
   Lock,
   Timer,
   Receipt,
+  User,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
 import { ScannedProductModal } from '@/components/ScannedProductModal';
 import { QuickProductRegisterModal } from '@/components/QuickProductRegisterModal';
 import { parseScannedCode, ScannableProduct } from '@/lib/qrPayload';
+import { hasPermission, loadRolePermissionsMap, useRolePermissions } from '@/lib/permissions';
 
 /* ── Types ───────────────────────────────────────────────────────────────── */
 interface Product extends ScannableProduct {
@@ -85,6 +87,9 @@ interface PendingOrder {
   subtotal: number;
   tip_amount?: number;
   created_at: string;
+  waiter_id?: string | null;
+  created_by?: string | null;
+  waiter_name?: string | null;
   items?: PendingItem[];
   loadingItems?: boolean;
 }
@@ -103,6 +108,7 @@ interface TableGroup {
   totalOrders: number;
   oldestAt: string;
   isNew: boolean;
+  waiterNames: string[];
 }
 
 interface FiadoCustomer {
@@ -169,16 +175,25 @@ function groupByTable(orders: PendingOrder[], newIds: Set<string>): TableGroup[]
     map.get(key)!.push(ord);
   }
   return Array.from(map.entries())
-    .map(([tableRef, grpOrders]) => ({
-      tableRef,
-      orders: grpOrders.sort(
-        (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-      ),
-      totalAmount: grpOrders.reduce((s, o) => s + Number(o.subtotal ?? 0), 0),
-      totalOrders: grpOrders.length,
-      oldestAt: grpOrders[0].created_at,
-      isNew: grpOrders.some((o) => newIds.has(o.id)),
-    }))
+    .map(([tableRef, grpOrders]) => {
+      const waiterSet = new Set<string>();
+      for (const o of grpOrders) {
+        if (o.waiter_name && o.waiter_name.trim()) {
+          waiterSet.add(o.waiter_name.trim());
+        }
+      }
+      return {
+        tableRef,
+        orders: grpOrders.sort(
+          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+        ),
+        totalAmount: grpOrders.reduce((s, o) => s + Number(o.subtotal ?? 0), 0),
+        totalOrders: grpOrders.length,
+        oldestAt: grpOrders[0].created_at,
+        isNew: grpOrders.some((o) => newIds.has(o.id)),
+        waiterNames: Array.from(waiterSet),
+      };
+    })
     .sort((a, b) => {
       // Mesas nuevas primero, luego las más antiguas
       if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
@@ -265,7 +280,9 @@ export default function POSPage() {
   const [registeredTables, setRegisteredTables] = useState<string[]>([]);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
-  const canVoidSale = isAdmin || profile?.role === 'cajero';
+  const { can } = useRolePermissions(profile?.role);
+  const canVoidSale = can('anular_facturas');
+  const canDeleteSale = can('eliminar_facturas');
   const subtotal = cart.reduce((acc, it) => acc + it.price * it.quantity, 0);
   const netTotal = Math.max(0, subtotal - Number(discount || 0)) + Number(tipAmount || 0);
   const changePreview =
@@ -289,18 +306,28 @@ export default function POSPage() {
   }, []);
 
   const fetchPending = useCallback(async () => {
-    const { data } = await supabase
-      .from('sales')
-      .select('id, invoice_number, table_or_reference, subtotal, tip_amount, created_at')
-      .eq('status', 'pendiente')
-      .order('created_at', { ascending: true });
+    const [{ data }, { data: profs }] = await Promise.all([
+      supabase
+        .from('sales')
+        .select('id, invoice_number, table_or_reference, subtotal, tip_amount, created_at, waiter_id, created_by')
+        .eq('status', 'pendiente')
+        .order('created_at', { ascending: true }),
+      supabase.from('profiles').select('id, full_name'),
+    ]);
     if (data) {
+      const nameMap = new Map<string, string>(
+        (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
+      );
       setPendingOrders((prev) => {
         const itemsMap = new Map(prev.map((p) => [p.id, p.items]));
-        return data.map((d) => ({
-          ...d,
-          items: itemsMap.get(d.id),
-        }));
+        return data.map((d) => {
+          const ownerId = d.waiter_id || d.created_by || null;
+          return {
+            ...d,
+            waiter_name: ownerId ? nameMap.get(ownerId) ?? 'Mesero' : null,
+            items: itemsMap.get(d.id),
+          };
+        });
       });
     }
   }, []);
@@ -414,7 +441,8 @@ export default function POSPage() {
         .single();
       if (prof) setProfile(prof);
 
-      if (!['super_admin', 'admin', 'cajero'].includes(prof?.role ?? '')) {
+      const { map: permMap } = await loadRolePermissionsMap();
+      if (!hasPermission(permMap, prof?.role, 'pos')) {
         router.replace('/pedidos');
         return;
       }
@@ -902,10 +930,10 @@ export default function POSPage() {
     }
   }
 
-  /* ── Eliminar definitivamente una comanda (Solo Super Admin y Admin) ───────── */
+  /* ── Eliminar definitivamente una comanda (configurable por Super Admin) ──── */
   async function handleDeletePending(order: PendingOrder) {
-    if (!isAdmin) {
-      alert('Solo Super Admin y Admin tienen permisos para eliminar pedidos permanentemente.');
+    if (!canDeleteSale) {
+      alert('No tienes permisos para eliminar pedidos permanentemente.');
       return;
     }
     if (!confirm(`¿ELIMINAR DEFINITIVAMENTE la comanda #${order.invoice_number} de ${order.table_or_reference}?\n\nEsta acción borrará el registro de la base de datos y no se puede deshacer.`)) return;
@@ -1683,6 +1711,24 @@ export default function POSPage() {
                             <span className="font-bold text-slate-300">{group.totalOrders}</span> pedido(s) realizado(s) · Desde{' '}
                             {new Date(group.oldestAt).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}
                           </p>
+                          {group.waiterNames.length > 0 && (
+                            <div className="mt-1 flex items-center gap-1 flex-wrap">
+                              {group.waiterNames.map((wName) => (
+                                <span
+                                  key={wName}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 text-[10px] font-semibold"
+                                >
+                                  <User className="w-2.5 h-2.5" />
+                                  {wName}
+                                </span>
+                              ))}
+                              {group.waiterNames.length > 1 && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[9px] font-bold">
+                                  {group.waiterNames.length} tomadores
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1729,9 +1775,15 @@ export default function POSPage() {
                             <div key={ord.id} className="bg-slate-900 border border-slate-800 rounded-lg p-2.5 space-y-2">
                               <div className="flex items-center justify-between gap-2">
                                 <div>
-                                  <p className="text-xs font-bold text-slate-200">
-                                    Comanda #{ord.invoice_number}
-                                  </p>
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <p className="text-xs font-bold text-slate-200">
+                                      Comanda #{ord.invoice_number}
+                                    </p>
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-cyan-300 text-[10px] font-semibold">
+                                      <User className="w-2.5 h-2.5" />
+                                      {ord.waiter_name || 'Sin asignar'}
+                                    </span>
+                                  </div>
                                   <p className="text-[10px] text-slate-500">
                                     {new Date(ord.created_at).toLocaleTimeString('es-CO', {
                                       hour: '2-digit', minute: '2-digit', second: '2-digit',
@@ -1748,20 +1800,22 @@ export default function POSPage() {
                                   >
                                     <Printer className="w-3.5 h-3.5" />
                                   </button>
-                                  <button
-                                    onClick={() => handleCancelPending(ord)}
-                                    disabled={processing}
-                                    className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30"
-                                    title="Anular comanda"
-                                  >
-                                    <Ban className="w-3.5 h-3.5" />
-                                  </button>
-                                  {isAdmin && (
+                                  {canVoidSale && (
+                                    <button
+                                      onClick={() => handleCancelPending(ord)}
+                                      disabled={processing}
+                                      className="p-1.5 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30"
+                                      title="Anular comanda"
+                                    >
+                                      <Ban className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                  {canDeleteSale && (
                                     <button
                                       onClick={() => handleDeletePending(ord)}
                                       disabled={processing}
                                       className="p-1.5 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40"
-                                      title="Eliminar comanda definitivamente (Solo Admin)"
+                                      title="Eliminar comanda definitivamente"
                                     >
                                       <Trash2 className="w-3.5 h-3.5" />
                                     </button>

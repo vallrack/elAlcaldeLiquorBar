@@ -18,6 +18,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
 
 interface Profile {
   id: string;
@@ -96,7 +97,8 @@ export default function UsuariosPage() {
         .select('id, role, full_name')
         .eq('id', user.id)
         .single();
-      if (!data || !['super_admin', 'admin'].includes(data.role)) {
+      const { map: permMap } = await loadRolePermissionsMap();
+      if (!data || !hasPermission(permMap, data.role, 'usuarios')) {
         router.replace('/pos'); return;
       }
       setProfile(data);
@@ -343,11 +345,10 @@ export default function UsuariosPage() {
                   <button
                     disabled={!canManageTarget || u.id === profile?.id}
                     onClick={() => handleToggleActive(u)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all disabled:cursor-not-allowed ${
-                      u.active
-                        ? 'bg-emerald-950/50 text-emerald-300 border-emerald-500/30'
-                        : 'bg-slate-800 text-slate-500 border-slate-700'
-                    }`}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all disabled:cursor-not-allowed ${u.active
+                      ? 'bg-emerald-950/50 text-emerald-300 border-emerald-500/30'
+                      : 'bg-slate-800 text-slate-500 border-slate-700'
+                      }`}
                   >
                     {u.active ? <UserCheck className="w-3 h-3" /> : <UserX className="w-3 h-3" />}
                     {u.active ? 'Activo' : 'Inactivo'}
@@ -420,11 +421,10 @@ export default function UsuariosPage() {
                         <button
                           disabled={!canManageTarget || u.id === profile?.id}
                           onClick={() => handleToggleActive(u)}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border transition-all disabled:cursor-not-allowed ${
-                            u.active
-                              ? 'bg-emerald-950/50 text-emerald-300 border-emerald-500/30 hover:bg-emerald-950'
-                              : 'bg-slate-800 text-slate-500 border-slate-700 hover:bg-slate-700'
-                          }`}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border transition-all disabled:cursor-not-allowed ${u.active
+                            ? 'bg-emerald-950/50 text-emerald-300 border-emerald-500/30 hover:bg-emerald-950'
+                            : 'bg-slate-800 text-slate-500 border-slate-700 hover:bg-slate-700'
+                            }`}
                           title={u.active ? 'Desactivar usuario' : 'Activar usuario'}
                         >
                           {u.active ? <UserCheck className="w-3 h-3" /> : <UserX className="w-3 h-3" />}

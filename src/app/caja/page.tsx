@@ -23,9 +23,20 @@ import {
   Printer,
   Lock,
   Timer,
+  Users,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { openCashCloseInDedicatedWindow, printFullCashSessionClose } from '@/lib/printer';
+import {
+  buildWaiterLeaderboard,
+  WaiterLeaderboardRow,
+  WaiterSaleInput,
+} from '@/lib/waiterSales';
+import {
+  hasPermission,
+  loadRolePermissionsMap,
+  useRolePermissions,
+} from '@/lib/permissions';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -265,12 +276,14 @@ export default function CajaPage() {
   const [session, setSession] = useState<CashSession | null>(null);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [shiftSales, setShiftSales] = useState<{ method: string; count: number; total: number }[]>([]);
+  const [shiftWaiters, setShiftWaiters] = useState<WaiterLeaderboardRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // After close
   const [closedResult, setClosedResult] = useState<CashSession | null>(null);
   const [closedShiftSales, setClosedShiftSales] = useState<{ method: string; count: number; total: number }[]>([]);
+  const [closedShiftWaiters, setClosedShiftWaiters] = useState<WaiterLeaderboardRow[]>([]);
 
   // Forms
   const [initialCash, setInitialCash] = useState('');
@@ -305,6 +318,8 @@ export default function CajaPage() {
   const actualCashInputRef = useRef<HTMLInputElement>(null);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
+  const { can } = useRolePermissions(profile?.role);
+  const canViewWaiters = can('ver_ventas_meseros');
 
   // ─── Auth ────────────────────────────────────────────────────────────────
 
@@ -323,7 +338,8 @@ export default function CajaPage() {
         .eq('id', user.id)
         .single();
       if (!data) return;
-      if (!['super_admin', 'admin', 'cajero'].includes(data.role)) {
+      const { map: permMap } = await loadRolePermissionsMap();
+      if (!hasPermission(permMap, data.role, 'caja')) {
         router.replace('/pedidos');
         return;
       }
@@ -382,13 +398,49 @@ export default function CajaPage() {
           setExpenses((expRes.data ?? []) as Expense[]);
         }
 
-        // Ventas de este turno agrupadas por método de pago
-        const { data: rawSalesRows } = await supabase
-          .from('sales')
-          .select('payment_method, total, subtotal, status')
-          .eq('cash_session_id', data.id);
+        // Ventas de este turno agrupadas por método de pago + por tomador de pedidos
+        const [{ data: rawSalesRows, error: salesWaiterErr }, { data: profs }] = await Promise.all([
+          supabase
+            .from('sales')
+            .select(`
+              id,
+              invoice_number,
+              table_or_reference,
+              payment_method,
+              subtotal,
+              discount,
+              tip_amount,
+              total,
+              status,
+              created_at,
+              completed_at,
+              paid_at,
+              waiter_id,
+              created_by,
+              merged_into_sale_id,
+              sale_items (
+                id,
+                quantity,
+                unit_price,
+                subtotal,
+                waiter_id,
+                products ( name )
+              )
+            `)
+            .eq('cash_session_id', data.id),
+          supabase.from('profiles').select('id, full_name, role'),
+        ]);
 
-        const salesRows = (rawSalesRows ?? []).filter((s) =>
+        let effectiveSales = rawSalesRows;
+        if (salesWaiterErr) {
+          const { data: fallbackSales } = await supabase
+            .from('sales')
+            .select('id, invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, status, created_at, completed_at, paid_at, waiter_id, created_by')
+            .eq('cash_session_id', data.id);
+          effectiveSales = fallbackSales as typeof rawSalesRows;
+        }
+
+        const salesRows = (effectiveSales ?? []).filter((s) =>
           ['completada', 'paid', 'completed'].includes(String(s.status))
         );
 
@@ -403,9 +455,23 @@ export default function CajaPage() {
         setShiftSales(
           Array.from(map.entries()).map(([method, v]) => ({ method, ...v }))
         );
+
+        const profMap = new Map<string, { full_name: string; role: string }>(
+          (profs ?? []).map((p: { id: string; full_name: string; role: string }) => [
+            p.id,
+            { full_name: p.full_name, role: p.role },
+          ])
+        );
+        setShiftWaiters(
+          buildWaiterLeaderboard(
+            salesRows as unknown as WaiterSaleInput[],
+            profMap
+          )
+        );
       } else {
         setExpenses([]);
         setShiftSales([]);
+        setShiftWaiters([]);
       }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Error cargando sesión');
@@ -583,6 +649,7 @@ export default function CajaPage() {
       notes: closeNotes,
     });
     setClosedShiftSales([...shiftSales]);
+    setClosedShiftWaiters([...shiftWaiters]);
     setSession(null);
     setExpenses([]);
     setActualCash('');
@@ -840,6 +907,32 @@ export default function CajaPage() {
                       </div>
                     )}
 
+                    {/* Desglose por tomador de pedidos al cerrar */}
+                    {canViewWaiters && closedShiftWaiters.length > 0 && (
+                      <div className="mt-4 pt-3 border-t border-slate-800">
+                        <p className="text-xs font-bold text-cyan-300 uppercase tracking-wider mb-2 flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5" />
+                          Ventas por Tomador de Pedidos en este Cierre
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                          {closedShiftWaiters.map((w) => (
+                            <div key={w.waiterId} className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-100 truncate">{w.waiterName}</p>
+                                <p className="text-[10px] text-slate-400">
+                                  {w.completedCount} pedido(s) · {w.itemsSoldCount} prod.
+                                  {w.completedTips > 0 ? ` · Prop: ${fmt(w.completedTips)}` : ''}
+                                </p>
+                              </div>
+                              <span className="text-xs font-mono font-black text-emerald-400 shrink-0">
+                                {fmt(w.completedTotal)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div className="mt-4 flex items-center gap-3 print:hidden">
                       <button
                         onClick={() =>
@@ -982,6 +1075,32 @@ export default function CajaPage() {
                               </p>
                               <p className="text-sm font-black font-mono text-amber-400 mt-0.5">
                                 {fmt(s.total)}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Ventas por tomador de pedidos en el turno activo */}
+                    {canViewWaiters && shiftWaiters.length > 0 && (
+                      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
+                        <h3 className="font-bold text-xs text-cyan-300 uppercase tracking-wider mb-3 flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5" />
+                          Ventas por Tomador de Pedidos (Turno Actual)
+                        </h3>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                          {shiftWaiters.map((w) => (
+                            <div key={w.waiterId} className="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-slate-100 truncate">{w.waiterName}</p>
+                                <p className="text-[10px] text-slate-400">
+                                  {w.completedCount} pedido(s) · {w.tablesServed.length} mesa(s)
+                                  {w.completedTips > 0 ? ` · Prop: ${fmt(w.completedTips)}` : ''}
+                                </p>
+                              </div>
+                              <p className="text-sm font-black font-mono text-emerald-400 shrink-0">
+                                {fmt(w.completedTotal)}
                               </p>
                             </div>
                           ))}

@@ -16,6 +16,7 @@ import {
   UtensilsCrossed,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
 
 export interface BarTable {
   id: string;
@@ -62,7 +63,8 @@ export default function MesasPage() {
         .select('id, role, full_name')
         .eq('id', user.id)
         .single();
-      if (!data || !['super_admin', 'admin', 'cajero'].includes(data.role)) {
+      const { map: permMap } = await loadRolePermissionsMap();
+      if (!data || !hasPermission(permMap, data.role, 'mesas')) {
         router.replace('/pos'); return;
       }
       setProfile(data);

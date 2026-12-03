@@ -21,6 +21,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
+import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -178,7 +179,8 @@ export default function FiadosPage() {
         .eq('id', user.id)
         .single();
       if (!data) return;
-      if (!['super_admin', 'admin', 'cajero'].includes(data.role)) {
+      const { map: permMap } = await loadRolePermissionsMap();
+      if (!hasPermission(permMap, data.role, 'fiados')) {
         router.replace('/pedidos');
         return;
       }
@@ -504,88 +506,87 @@ export default function FiadosPage() {
                   (f.phone && f.phone.includes(search))
               )
               .map((fiado) => (
-              <div
-                key={fiado.id}
-                className="bg-slate-900 border border-slate-800 rounded-2xl p-4 hover:border-slate-700 transition-colors"
-              >
-                {/* Customer info */}
-                <div className="flex items-start justify-between gap-2 mb-3">
-                  <div className="min-w-0">
-                    <p className="font-black text-slate-100 truncate">{fiado.customer_name}</p>
-                    {fiado.phone && (
-                      <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
-                        <Phone className="w-3 h-3" />
-                        {fiado.phone}
+                <div
+                  key={fiado.id}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl p-4 hover:border-slate-700 transition-colors"
+                >
+                  {/* Customer info */}
+                  <div className="flex items-start justify-between gap-2 mb-3">
+                    <div className="min-w-0">
+                      <p className="font-black text-slate-100 truncate">{fiado.customer_name}</p>
+                      {fiado.phone && (
+                        <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
+                          <Phone className="w-3 h-3" />
+                          {fiado.phone}
+                        </p>
+                      )}
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p
+                        className={`text-xl font-black font-mono ${fiado.total_debt > 0 ? 'text-rose-400' : 'text-emerald-400'
+                          }`}
+                      >
+                        {fmt(fiado.total_debt)}
                       </p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        {fiado.total_debt > 0 ? 'debe' : 'al día'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {fiado.notes && (
+                    <p className="text-xs text-slate-500 italic mb-3 truncate">{fiado.notes}</p>
+                  )}
+
+                  <div className="flex items-center gap-1 text-[10px] text-slate-600 mb-3">
+                    <Clock className="w-3 h-3" />
+                    <span>Actualizado: {fmtDate(fiado.updated_at)}</span>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => openModal('cargo', fiado)}
+                      className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-400 text-xs font-bold border border-rose-800/40 transition-colors"
+                    >
+                      <TrendingDown className="w-3.5 h-3.5" />
+                      Cargo
+                    </button>
+                    <button
+                      onClick={() => openModal('abono', fiado)}
+                      className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 text-xs font-bold border border-emerald-800/40 transition-colors"
+                    >
+                      <TrendingUp className="w-3.5 h-3.5" />
+                      Abonar
+                    </button>
+                    <button
+                      onClick={() => openModal('historial', fiado)}
+                      className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs font-bold transition-colors"
+                      title="Ver historial"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                    </button>
+                    {profile && ['super_admin', 'admin'].includes(profile.role) && (
+                      <>
+                        <button
+                          onClick={() => openModal('editar', fiado)}
+                          className="flex items-center justify-center px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition-colors"
+                          title="Editar cliente"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteFiado(fiado)}
+                          className="flex items-center justify-center px-2.5 py-2 rounded-xl bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-800/40 text-xs font-bold transition-colors"
+                          title="Eliminar cliente"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
                     )}
                   </div>
-                  <div className="text-right shrink-0">
-                    <p
-                      className={`text-xl font-black font-mono ${
-                        fiado.total_debt > 0 ? 'text-rose-400' : 'text-emerald-400'
-                      }`}
-                    >
-                      {fmt(fiado.total_debt)}
-                    </p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">
-                      {fiado.total_debt > 0 ? 'debe' : 'al día'}
-                    </p>
-                  </div>
                 </div>
-
-                {fiado.notes && (
-                  <p className="text-xs text-slate-500 italic mb-3 truncate">{fiado.notes}</p>
-                )}
-
-                <div className="flex items-center gap-1 text-[10px] text-slate-600 mb-3">
-                  <Clock className="w-3 h-3" />
-                  <span>Actualizado: {fmtDate(fiado.updated_at)}</span>
-                </div>
-
-                {/* Actions */}
-                <div className="flex gap-2">
-                  <button
-                    onClick={() => openModal('cargo', fiado)}
-                    className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 text-rose-400 text-xs font-bold border border-rose-800/40 transition-colors"
-                  >
-                    <TrendingDown className="w-3.5 h-3.5" />
-                    Cargo
-                  </button>
-                  <button
-                    onClick={() => openModal('abono', fiado)}
-                    className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 text-xs font-bold border border-emerald-800/40 transition-colors"
-                  >
-                    <TrendingUp className="w-3.5 h-3.5" />
-                    Abonar
-                  </button>
-                  <button
-                    onClick={() => openModal('historial', fiado)}
-                    className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs font-bold transition-colors"
-                    title="Ver historial"
-                  >
-                    <History className="w-3.5 h-3.5" />
-                  </button>
-                  {profile && ['super_admin', 'admin'].includes(profile.role) && (
-                    <>
-                      <button
-                        onClick={() => openModal('editar', fiado)}
-                        className="flex items-center justify-center px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition-colors"
-                        title="Editar cliente"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDeleteFiado(fiado)}
-                        className="flex items-center justify-center px-2.5 py-2 rounded-xl bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-800/40 text-xs font-bold transition-colors"
-                        title="Eliminar cliente"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))}
+              ))}
           </div>
         )}
       </div>
@@ -929,9 +930,8 @@ export default function FiadosPage() {
                 <p className="text-xs text-slate-500 mt-0.5">
                   Deuda actual:{' '}
                   <span
-                    className={`font-bold ${
-                      selectedFiado.total_debt > 0 ? 'text-rose-400' : 'text-emerald-400'
-                    }`}
+                    className={`font-bold ${selectedFiado.total_debt > 0 ? 'text-rose-400' : 'text-emerald-400'
+                      }`}
                   >
                     {fmt(selectedFiado.total_debt)}
                   </span>
@@ -957,18 +957,16 @@ export default function FiadosPage() {
                   {transactions.map((tx) => (
                     <div
                       key={tx.id}
-                      className={`flex items-start gap-3 rounded-xl px-4 py-3 ${
-                        tx.type === 'cargo'
-                          ? 'bg-rose-950/15 border border-rose-900/30'
-                          : 'bg-emerald-950/15 border border-emerald-900/30'
-                      }`}
+                      className={`flex items-start gap-3 rounded-xl px-4 py-3 ${tx.type === 'cargo'
+                        ? 'bg-rose-950/15 border border-rose-900/30'
+                        : 'bg-emerald-950/15 border border-emerald-900/30'
+                        }`}
                     >
                       <span
-                        className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 mt-0.5 ${
-                          tx.type === 'cargo'
-                            ? 'bg-rose-500/20 text-rose-400'
-                            : 'bg-emerald-500/20 text-emerald-400'
-                        }`}
+                        className={`text-[10px] font-black px-2 py-0.5 rounded-full shrink-0 mt-0.5 ${tx.type === 'cargo'
+                          ? 'bg-rose-500/20 text-rose-400'
+                          : 'bg-emerald-500/20 text-emerald-400'
+                          }`}
                       >
                         {tx.type === 'cargo' ? 'CARGO' : 'ABONO'}
                       </span>
@@ -982,9 +980,8 @@ export default function FiadosPage() {
                         </p>
                       </div>
                       <span
-                        className={`font-black font-mono text-sm shrink-0 ${
-                          tx.type === 'cargo' ? 'text-rose-400' : 'text-emerald-400'
-                        }`}
+                        className={`font-black font-mono text-sm shrink-0 ${tx.type === 'cargo' ? 'text-rose-400' : 'text-emerald-400'
+                          }`}
                       >
                         {tx.type === 'cargo' ? '+' : '-'}
                         {fmt(tx.amount)}
