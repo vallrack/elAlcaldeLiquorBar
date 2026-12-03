@@ -61,6 +61,13 @@ public class MainActivity extends BridgeActivity {
 
         super.onCreate(savedInstanceState);
 
+        if (savedInstanceState != null) {
+            String savedUri = savedInstanceState.getString("cameraImageUri");
+            if (savedUri != null) {
+                cameraImageUri = Uri.parse(savedUri);
+            }
+        }
+
         // Evitar que la barra de estado/notificaciones del celular tape el menú superior (Android 15/16 edge-to-edge)
         try {
             WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
@@ -166,9 +173,19 @@ public class MainActivity extends BridgeActivity {
                     }
                 });
 
-                webView.loadUrl(APP_URL);
+                if (savedInstanceState == null || webView.getUrl() == null) {
+                    webView.loadUrl(APP_URL);
+                }
             }
         } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (cameraImageUri != null) {
+            outState.putString("cameraImageUri", cameraImageUri.toString());
         }
     }
 

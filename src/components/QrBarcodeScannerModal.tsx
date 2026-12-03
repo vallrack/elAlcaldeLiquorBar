@@ -21,8 +21,8 @@ interface QrBarcodeScannerModalProps {
   title?: string;
 }
 
-/** Carga un File en un HTMLImageElement usando ObjectURL */
-function loadImageElement(file: File): Promise<HTMLImageElement> {
+/** Carga un Blob o File en un HTMLImageElement usando ObjectURL */
+function loadImageElement(file: Blob): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
@@ -283,17 +283,14 @@ export function QrBarcodeScannerModal({
     }
   }
 
-  async function handleDecodeFromFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  async function processImageBlobOrFile(blobOrFile: Blob) {
     setScanningFile(true);
     setScanNotice(null);
 
     let capturedThumb: string | undefined;
 
     try {
-      const img = await loadImageElement(file);
+      const img = await loadImageElement(blobOrFile);
       capturedThumb = createProductThumbnail(img);
 
       // 1. Intentar BarcodeDetector nativo del navegador/Android WebView (muy preciso en fotos de celular)
@@ -334,7 +331,11 @@ export function QrBarcodeScannerModal({
           verbose: false,
         });
 
-        const normalFile = (await createResizedScanFile(img, 1280, false)) ?? file;
+        const normalFile =
+          (await createResizedScanFile(img, 1280, false)) ??
+          (blobOrFile instanceof File
+            ? blobOrFile
+            : new File([blobOrFile], 'capture.jpg', { type: 'image/jpeg' }));
         try {
           decodedText = await fileScanner.scanFile(normalFile, false);
         } catch {
@@ -387,6 +388,61 @@ export function QrBarcodeScannerModal({
       setScanNotice('No se pudo procesar la imagen seleccionada.');
     } finally {
       setScanningFile(false);
+    }
+  }
+
+  /** Captura directa desde la cámara activa dentro de la app (sin salir al sistema ni perder la sesión) */
+  async function handleCaptureFromLiveCamera() {
+    setScanNotice(null);
+    const track = videoTrackRef.current;
+
+    // Intentar primero ImageCapture (resolución completa del sensor en Android/Chrome)
+    if (track) {
+      try {
+        const win = window as unknown as {
+          ImageCapture?: new (t: MediaStreamTrack) => { takePhoto: () => Promise<Blob> };
+        };
+        if (typeof win.ImageCapture === 'function') {
+          const ic = new win.ImageCapture(track);
+          const photoBlob = await ic.takePhoto();
+          if (photoBlob && photoBlob.size > 0) {
+            await processImageBlobOrFile(photoBlob);
+            return;
+          }
+        }
+      } catch {
+        // Fallback a captura del elemento <video>
+      }
+    }
+
+    const container = document.getElementById(regionId);
+    const video = container?.querySelector('video');
+    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.92)
+        );
+        if (blob) {
+          await processImageBlobOrFile(blob);
+          return;
+        }
+      }
+    }
+
+    setScanNotice('La cámara aún está iniciando o no está disponible. Puedes usar "Subir foto" o registrar manualmente.');
+  }
+
+  async function handleDecodeFromFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      await processImageBlobOrFile(file);
+    } finally {
       e.target.value = '';
     }
   }
@@ -463,30 +519,50 @@ export function QrBarcodeScannerModal({
             </div>
           )}
 
-          {/* Alternativas por foto: Cámara nativa con flash / Subir imagen desde PC o Celular */}
+          {/* Alternativas por foto: Captura directa dentro de la app / Subir foto desde galería o PC */}
           <div className="grid grid-cols-2 gap-2">
-            <label
-              className={`cursor-pointer px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
-                scanningFile
-                  ? 'opacity-60 bg-slate-800 border-slate-700 text-slate-400'
-                  : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
-              }`}
-            >
-              {scanningFile ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Camera className="w-3.5 h-3.5" />
-              )}
-              <span>Cámara móvil (Flash)</span>
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
+            {!camError ? (
+              <button
+                type="button"
                 disabled={scanningFile}
-                onChange={handleDecodeFromFile}
-                className="hidden"
-              />
-            </label>
+                onClick={handleCaptureFromLiveCamera}
+                className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                  scanningFile
+                    ? 'opacity-60 bg-slate-800 border-slate-700 text-slate-400'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+                }`}
+              >
+                {scanningFile ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5" />
+                )}
+                <span>{scanningFile ? 'Procesando…' : 'Tomar foto'}</span>
+              </button>
+            ) : (
+              <label
+                className={`cursor-pointer px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
+                  scanningFile
+                    ? 'opacity-60 bg-slate-800 border-slate-700 text-slate-400'
+                    : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-300'
+                }`}
+              >
+                {scanningFile ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5" />
+                )}
+                <span>Cámara móvil</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  disabled={scanningFile}
+                  onChange={handleDecodeFromFile}
+                  className="hidden"
+                />
+              </label>
+            )}
 
             <label
               className={`cursor-pointer px-3 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${
