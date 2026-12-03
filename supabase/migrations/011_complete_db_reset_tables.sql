@@ -124,6 +124,12 @@ BEGIN
         IF to_regclass('public.fiado_transactions') IS NOT NULL THEN
             UPDATE public.fiado_transactions SET sale_id = NULL WHERE sale_id IS NOT NULL;
         END IF;
+        IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'sales' AND column_name = 'merged_into_sale_id'
+        ) THEN
+            EXECUTE 'UPDATE public.sales SET merged_into_sale_id = NULL WHERE merged_into_sale_id IS NOT NULL';
+        END IF;
         DELETE FROM public.sales;
         v_cleared := array_append(v_cleared, 'sales');
     END IF;

@@ -157,6 +157,29 @@ export async function POST(req: NextRequest) {
       nonSuperIdsToDeleteFromAuth = (nonSuperProfiles ?? []).map((p: { id: string }) => p.id);
     }
 
+    // Helper para verificar conteos reales posteriores al reinicio
+    async function verifyClearedTables(targets: string[]) {
+      const remainingCounts: Record<string, number | null> = {};
+      const nonEmptyFailures: string[] = [];
+      await Promise.all(
+        targets.map(async (tbl) => {
+          const { count, error } = await supabaseAdmin
+            .from(tbl)
+            .select('*', { count: 'exact', head: true });
+          remainingCounts[tbl] = error ? null : (count ?? 0);
+          if (
+            tbl !== 'profiles' &&
+            tbl !== 'role_permissions' &&
+            typeof count === 'number' &&
+            count > 0
+          ) {
+            nonEmptyFailures.push(`${tbl} (${count} reg.)`);
+          }
+        })
+      );
+      return { remainingCounts, nonEmptyFailures };
+    }
+
     // 1. Intentar RPC atómico admin_reset_tables (soporta reinicio de secuencia de facturas)
     const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc('admin_reset_tables', {
       p_tables: tables,
@@ -169,9 +192,21 @@ export async function POST(req: NextRequest) {
           nonSuperIdsToDeleteFromAuth.map((uid) => supabaseAdmin.auth.admin.deleteUser(uid))
         );
       }
+      const clearedList: string[] = rpcData?.cleared ?? tables;
+      const { remainingCounts, nonEmptyFailures } = await verifyClearedTables(clearedList);
+      if (nonEmptyFailures.length > 0) {
+        return NextResponse.json(
+          {
+            error: `Algunas tablas aún conservan registros tras el reinicio: ${nonEmptyFailures.join(', ')}`,
+            remainingCounts,
+          },
+          { status: 500 }
+        );
+      }
       return NextResponse.json({
         ok: true,
-        cleared: rpcData?.cleared ?? tables,
+        cleared: clearedList,
+        remainingCounts,
         method: 'rpc',
       });
     }
@@ -212,6 +247,11 @@ export async function POST(req: NextRequest) {
 
     if (selected.has('sales')) {
       await supabaseAdmin.from('fiado_transactions').update({ sale_id: null }).not('sale_id', 'is', null);
+      // Desvincular auto-referencia si existe merged_into_sale_id
+      await supabaseAdmin
+        .from('sales')
+        .update({ merged_into_sale_id: null })
+        .not('merged_into_sale_id', 'is', null);
       await deleteAllRows('sales');
       cleared.push('sales');
     }
@@ -307,6 +347,17 @@ export async function POST(req: NextRequest) {
       cleared.push('profiles');
     }
 
+    const { remainingCounts, nonEmptyFailures } = await verifyClearedTables(cleared);
+    if (nonEmptyFailures.length > 0) {
+      return NextResponse.json(
+        {
+          error: `Algunas tablas aún conservan registros tras el reinicio: ${nonEmptyFailures.join(', ')}`,
+          remainingCounts,
+        },
+        { status: 500 }
+      );
+    }
+
     if (!(selected.has('audit_logs') && selected.size === 1)) {
       try {
         await supabaseAdmin.from('audit_logs').insert({
@@ -325,9 +376,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       cleared,
+      remainingCounts,
       method: 'fallback',
       note: resetInvoiceSeq && selected.has('sales')
-        ? 'Tablas reiniciadas. Para reiniciar la numeración de facturas a #1, ejecuta la migración 010.'
+        ? 'Tablas reiniciadas. Para reiniciar la numeración de facturas a #1, ejecuta las migraciones 010 y 011.'
         : undefined,
     });
   } catch (err) {

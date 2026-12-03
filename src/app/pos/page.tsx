@@ -478,6 +478,10 @@ export default function POSPage() {
         fetchPending();
         setSummaryTick((t) => t + 1);
       })
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'sales' }, () => {
+        fetchPending();
+        setSummaryTick((t) => t + 1);
+      })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_sessions' }, () => {
         void fetchActiveSession();
       })

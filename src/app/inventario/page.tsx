@@ -103,7 +103,7 @@ interface Movement {
 
 export default function InventarioPage() {
   const router = useRouter();
-  const [profile, setProfile] = useState<{ role: string; full_name: string } | null>(null);
+  const [profile, setProfile] = useState<{ id?: string; role: string; full_name: string } | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [movements, setMovements] = useState<Movement[]>([]);
@@ -150,7 +150,7 @@ export default function InventarioPage() {
       if (!user) { router.replace('/login'); return; }
       const { data } = await supabase
         .from('profiles')
-        .select('role, full_name')
+        .select('id, role, full_name')
         .eq('id', user.id)
         .single();
       const { map: permMap } = await loadRolePermissionsMap();
@@ -187,12 +187,48 @@ export default function InventarioPage() {
   }
 
   async function fetchMovements() {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('stock_movements')
       .select('*, products(name), profiles(full_name)')
       .order('created_at', { ascending: false })
       .limit(200);
-    if (data) setMovements(data as Movement[]);
+
+    if (!error && data) {
+      setMovements(data as Movement[]);
+      return;
+    }
+
+    // Fallback sin relaciones FK (si falta FK entre stock_movements y profiles/products en PostgREST)
+    const { data: plain } = await supabase
+      .from('stock_movements')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(200);
+
+    if (!plain) return;
+
+    const [{ data: prods }, { data: profs }] = await Promise.all([
+      supabase.from('products').select('id, name'),
+      supabase.from('profiles').select('id, full_name'),
+    ]);
+
+    const prodMap = new Map<string, string>(
+      (prods ?? []).map((p: { id: string; name: string }) => [p.id, p.name])
+    );
+    const profMap = new Map<string, string>(
+      (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
+    );
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mapped: Movement[] = (plain as any[]).map((m) => {
+      const uid = m.user_id || m.created_by;
+      return {
+        ...m,
+        products: m.product_id && prodMap.has(m.product_id) ? { name: prodMap.get(m.product_id)! } : null,
+        profiles: uid && profMap.has(uid) ? { full_name: profMap.get(uid)! } : null,
+      };
+    });
+    setMovements(mapped);
   }
 
   async function openProductModal(prod?: Product) {
@@ -232,6 +268,10 @@ export default function InventarioPage() {
 
     try {
       let productId = editProduct.id;
+      const newStock = Number(editProduct.stock ?? 0);
+      const prevStock = productId
+        ? Number(products.find((p) => p.id === productId)?.stock ?? 0)
+        : 0;
 
       if (productId) {
         const { error } = await supabase.from('products').update({
@@ -240,8 +280,8 @@ export default function InventarioPage() {
           presentation: editProduct.presentation ?? '750ml',
           cost_price: Number(editProduct.cost_price ?? 0),
           sale_price: Number(editProduct.sale_price ?? 0),
-          stock: Number(editProduct.stock ?? 0),
-          stock_current: Number(editProduct.stock ?? 0),
+          stock: newStock,
+          stock_current: newStock,
           min_stock_alert: Number(editProduct.min_stock_alert ?? 5),
           is_combo: Boolean(editProduct.is_combo),
           active: editProduct.active ?? true,
@@ -251,6 +291,19 @@ export default function InventarioPage() {
           updated_at: new Date().toISOString(),
         }).eq('id', productId);
         if (error) throw error;
+
+        if (!editProduct.is_combo && newStock !== prevStock) {
+          const diff = newStock - prevStock;
+          await supabase.from('stock_movements').insert({
+            product_id: productId,
+            type: diff > 0 ? 'purchase' : 'adjustment',
+            quantity: diff,
+            stock_before: prevStock,
+            stock_after: newStock,
+            reason: 'Actualización de stock al editar producto',
+            user_id: profile?.id ?? null,
+          });
+        }
       } else {
         const { data: inserted, error } = await supabase.from('products').insert({
           barcode: editProduct.barcode?.trim() || String(Date.now()).slice(-8),
@@ -258,8 +311,8 @@ export default function InventarioPage() {
           presentation: editProduct.presentation ?? '750ml',
           cost_price: Number(editProduct.cost_price ?? 0),
           sale_price: Number(editProduct.sale_price ?? 0),
-          stock: Number(editProduct.stock ?? 0),
-          stock_current: Number(editProduct.stock ?? 0),
+          stock: newStock,
+          stock_current: newStock,
           min_stock_alert: Number(editProduct.min_stock_alert ?? 5),
           is_combo: Boolean(editProduct.is_combo),
           active: editProduct.active ?? true,
@@ -269,6 +322,18 @@ export default function InventarioPage() {
         }).select('id').single();
         if (error) throw error;
         productId = inserted.id;
+
+        if (!editProduct.is_combo && newStock > 0) {
+          await supabase.from('stock_movements').insert({
+            product_id: productId,
+            type: 'purchase',
+            quantity: newStock,
+            stock_before: 0,
+            stock_after: newStock,
+            reason: 'Stock inicial al crear producto',
+            user_id: profile?.id ?? null,
+          });
+        }
       }
 
       // Guardar componentes si es combo
@@ -291,7 +356,7 @@ export default function InventarioPage() {
 
       setModalOpen(false);
       setEditProduct(null);
-      await fetchProducts();
+      await Promise.all([fetchProducts(), fetchMovements()]);
     } catch (err: unknown) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const e = err as any;
@@ -438,7 +503,10 @@ export default function InventarioPage() {
               <Tags className="w-3.5 h-3.5" /> Categorías ({categories.length})
             </button>
             <button
-              onClick={() => setView('movements')}
+              onClick={() => {
+                setView('movements');
+                void fetchMovements();
+              }}
               className={`px-3 sm:px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 ${view === 'movements' ? 'bg-brand-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}`}
             >
               <History className="w-3.5 h-3.5" /> Kardex ({movements.length})
@@ -810,22 +878,40 @@ export default function InventarioPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {movements.map((m) => (
-                    <tr key={m.id} className="hover:bg-slate-800/50">
-                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                        {new Date(m.created_at).toLocaleString('es-CO')}
-                      </td>
-                      <td className="py-2.5 px-4 font-bold text-slate-100">{m.products?.name ?? '—'}</td>
-                      <td className="py-2.5 px-4 capitalize text-slate-300">{m.type}</td>
-                      <td className={`py-2.5 px-4 text-center font-mono font-bold ${m.quantity > 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {m.quantity > 0 ? `+${m.quantity}` : m.quantity}
-                      </td>
-                      <td className="py-2.5 px-4 text-center font-mono text-slate-400">{m.stock_before}</td>
-                      <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-200">{m.stock_after}</td>
-                      <td className="py-2.5 px-4 text-slate-400 max-w-xs truncate">{m.reason}</td>
-                      <td className="py-2.5 px-4 text-slate-500">{m.profiles?.full_name ?? '—'}</td>
-                    </tr>
-                  ))}
+                  {movements.map((m) => {
+                    const delta = Number(m.stock_after ?? 0) - Number(m.stock_before ?? 0);
+                    const signedQty = delta !== 0 ? delta : Number(m.quantity ?? 0);
+                    const typeLabels: Record<string, string> = {
+                      sale: 'Venta',
+                      purchase: 'Entrada / Compra',
+                      entry: 'Entrada',
+                      cancellation: 'Anulación / Reintegro',
+                      adjustment: 'Ajuste',
+                      loss: 'Merma / Pérdida',
+                      merma: 'Merma / Pérdida',
+                    };
+                    const typeLabel = typeLabels[String(m.type).toLowerCase()] ?? m.type;
+                    return (
+                      <tr key={m.id} className="hover:bg-slate-800/50">
+                        <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                          {new Date(m.created_at).toLocaleString('es-CO')}
+                        </td>
+                        <td className="py-2.5 px-4 font-bold text-slate-100">{m.products?.name ?? '—'}</td>
+                        <td className="py-2.5 px-4 text-slate-300">
+                          <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-semibold">
+                            {typeLabel}
+                          </span>
+                        </td>
+                        <td className={`py-2.5 px-4 text-center font-mono font-bold ${signedQty >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                          {signedQty > 0 ? `+${signedQty}` : signedQty}
+                        </td>
+                        <td className="py-2.5 px-4 text-center font-mono text-slate-400">{m.stock_before}</td>
+                        <td className="py-2.5 px-4 text-center font-mono font-bold text-slate-200">{m.stock_after}</td>
+                        <td className="py-2.5 px-4 text-slate-400 max-w-xs truncate">{m.reason}</td>
+                        <td className="py-2.5 px-4 text-slate-500">{m.profiles?.full_name ?? '—'}</td>
+                      </tr>
+                    );
+                  })}
                   {movements.length === 0 && (
                     <tr>
                       <td colSpan={8} className="py-10 text-center text-slate-500">

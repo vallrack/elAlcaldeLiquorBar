@@ -219,6 +219,23 @@ export function QuickProductRegisterModal({
 
       if (insertErr) throw insertErr;
 
+      // Registrar movimiento inicial en Kardex si tiene stock inicial
+      if (nStock > 0) {
+        try {
+          await supabase.from('stock_movements').insert({
+            product_id: inserted.id,
+            type: 'purchase',
+            quantity: nStock,
+            stock_before: 0,
+            stock_after: nStock,
+            reason: 'Stock inicial (alta rápida en inventario)',
+            user_id: profile?.id ?? null,
+          });
+        } catch {
+          // No bloquear si el kardex falla
+        }
+      }
+
       // Auditoría de creación
       try {
         await supabase.from('audit_logs').insert({

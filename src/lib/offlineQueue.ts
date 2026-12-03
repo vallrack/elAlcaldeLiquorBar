@@ -43,6 +43,10 @@ export async function getOfflineQueue(): Promise<PendingOrderPayload[]> {
   return (await get<PendingOrderPayload[]>(QUEUE_KEY)) ?? [];
 }
 
+export async function clearOfflineQueue() {
+  await del(QUEUE_KEY);
+}
+
 /** Reintenta enviar todos los pedidos encolados al recuperar red. */
 export async function flushOfflineOrders(): Promise<{ synced: number; remaining: number }> {
   const queue = await getOfflineQueue();

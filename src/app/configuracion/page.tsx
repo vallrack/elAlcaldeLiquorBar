@@ -5,6 +5,10 @@ import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
 import { SidebarLayout } from '@/components/SidebarLayout';
 import {
+  clearActiveCart,
+  clearOfflineQueue,
+} from '@/lib/offlineQueue';
+import {
   ConfigurableRole,
   PERMISSION_DEFINITIONS,
   PermissionKey,
@@ -294,6 +298,12 @@ export default function ConfiguracionPage() {
       setConfirmOpen(false);
       setConfirmText('');
       setSelectedTables([]);
+      if (Array.isArray(data.cleared) && data.cleared.includes('sales')) {
+        await Promise.allSettled([clearOfflineQueue(), clearActiveCart()]);
+      }
+      if (data.remainingCounts) {
+        setTableCounts((prev) => ({ ...prev, ...data.remainingCounts }));
+      }
       setResetResult({
         type: 'ok',
         text: `✓ Reinicio completado en: ${(data.cleared ?? []).join(', ')}.${data.note ? ' ' + data.note : ''}`,
@@ -593,7 +603,11 @@ export default function ConfiguracionPage() {
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-xs text-slate-100 truncate">{tbl.label}</span>
                           <span className="px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 font-mono text-[10px] font-bold text-amber-300 shrink-0">
-                            {count === undefined ? '…' : count === null ? '—' : `${count} reg.`}
+                            {count === undefined
+                              ? (loadingCounts ? '…' : '—')
+                              : count === null
+                                ? '—'
+                                : `${count} reg.`}
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-400 mt-0.5">{tbl.description}</p>
