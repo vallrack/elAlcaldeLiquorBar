@@ -255,6 +255,8 @@ export default function POSPage() {
   const [tipAmount, setTipAmount]           = useState('');
   const [scannerOpen, setScannerOpen]       = useState(false);
   const [quickRegisterBarcode, setQuickRegisterBarcode] = useState<string | null>(null);
+  const [quickRegisterPhoto, setQuickRegisterPhoto] = useState<string | null>(null);
+  const [quickRegisterNotice, setQuickRegisterNotice] = useState<string | null>(null);
   const [scannedInfo, setScannedInfo]       = useState<{
     product: Product;
     qrPrice?: number;
@@ -508,10 +510,12 @@ export default function POSPage() {
     );
   }
 
-  function handleScannedCode(rawText: string) {
+  function handleScannedCode(rawText: string, capturedPhoto?: string) {
     const parsed = parseScannedCode(rawText, products);
     if (!parsed.product) {
       // Código comercial o nuevo no registrado: abrir alta rápida
+      setQuickRegisterPhoto(capturedPhoto ?? null);
+      setQuickRegisterNotice(null);
       setQuickRegisterBarcode(rawText);
       return;
     }
@@ -2287,14 +2291,20 @@ export default function POSPage() {
         <QrBarcodeScannerModal
           open={scannerOpen}
           onClose={() => setScannerOpen(false)}
-          onSkipToManual={() => {
+          onSkipToManual={(capturedPhoto) => {
             setScannerOpen(false);
+            setQuickRegisterPhoto(capturedPhoto ?? null);
+            setQuickRegisterNotice(
+              capturedPhoto
+                ? 'Foto capturada. Completa los datos del producto para ingresarlo al inventario:'
+                : null
+            );
             setQuickRegisterBarcode('__manual__');
           }}
           skipLabel="Registrar producto manualmente (sin escáner)"
-          onScan={(decoded) => {
+          onScan={(decoded, capturedPhoto) => {
             setScannerOpen(false);
-            handleScannedCode(decoded);
+            handleScannedCode(decoded, capturedPhoto);
           }}
         />
       )}
@@ -2304,7 +2314,13 @@ export default function POSPage() {
         <QuickProductRegisterModal
           open={Boolean(quickRegisterBarcode)}
           initialBarcode={quickRegisterBarcode === '__manual__' ? '' : quickRegisterBarcode}
-          onClose={() => setQuickRegisterBarcode(null)}
+          initialImageUrl={quickRegisterPhoto}
+          initialNotice={quickRegisterNotice}
+          onClose={() => {
+            setQuickRegisterBarcode(null);
+            setQuickRegisterPhoto(null);
+            setQuickRegisterNotice(null);
+          }}
           profile={profile}
           onSuccess={async (newProduct) => {
             await fetchProducts();
@@ -2320,6 +2336,8 @@ export default function POSPage() {
               image_url: newProduct.image_url,
             }, 1);
             setQuickRegisterBarcode(null);
+            setQuickRegisterPhoto(null);
+            setQuickRegisterNotice(null);
           }}
         />
       )}

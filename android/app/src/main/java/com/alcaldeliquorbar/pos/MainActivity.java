@@ -4,9 +4,11 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.MediaStore;
+import android.view.View;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -17,6 +19,11 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.File;
 import java.io.IOException;
@@ -41,7 +48,8 @@ public class MainActivity extends BridgeActivity {
                     Intent data = result.getData();
                     if (data != null && (data.getData() != null || data.getClipData() != null)) {
                         results = WebChromeClient.FileChooserParams.parseResult(result.getResultCode(), data);
-                    } else if (cameraImageUri != null) {
+                    }
+                    if (results == null && cameraImageUri != null) {
                         results = new Uri[]{cameraImageUri};
                     }
                 }
@@ -52,6 +60,33 @@ public class MainActivity extends BridgeActivity {
         );
 
         super.onCreate(savedInstanceState);
+
+        // Evitar que la barra de estado/notificaciones del celular tape el menú superior (Android 15/16 edge-to-edge)
+        try {
+            WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+            getWindow().setStatusBarColor(Color.parseColor("#0f172a"));
+            getWindow().setNavigationBarColor(Color.parseColor("#020617"));
+            WindowInsetsControllerCompat insetsController = WindowCompat.getInsetsController(
+                getWindow(),
+                getWindow().getDecorView()
+            );
+            if (insetsController != null) {
+                insetsController.setAppearanceLightStatusBars(false);
+                insetsController.setAppearanceLightNavigationBars(false);
+            }
+            View rootView = findViewById(android.R.id.content);
+            if (rootView != null) {
+                rootView.setBackgroundColor(Color.parseColor("#0f172a"));
+                ViewCompat.setOnApplyWindowInsetsListener(rootView, (v, windowInsets) -> {
+                    Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.ime()
+                    );
+                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                    return WindowInsetsCompat.CONSUMED;
+                });
+            }
+        } catch (Exception ignored) {
+        }
 
         // Solicitar permisos de cámara en Android de forma nativa
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {

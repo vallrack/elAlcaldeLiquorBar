@@ -201,13 +201,6 @@ export function CameraPhotoCaptureModal({
                   <input type="file" accept="image/*" onChange={handleFallbackFile} className="hidden" />
                 </label>
               </div>
-            ) : previewUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={previewUrl}
-                alt="Foto capturada"
-                className="w-full max-h-[320px] object-contain bg-black"
-              />
             ) : (
               <>
                 <video
@@ -215,9 +208,17 @@ export function CameraPhotoCaptureModal({
                   playsInline
                   muted
                   autoPlay
-                  className="w-full max-h-[320px] object-cover bg-black"
+                  className={previewUrl ? 'hidden' : 'w-full max-h-[320px] object-cover bg-black'}
                 />
-                <div className="absolute bottom-2.5 right-2.5 flex gap-1.5">
+                {previewUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={previewUrl}
+                    alt="Foto capturada"
+                    className="w-full max-h-[320px] object-contain bg-black"
+                  />
+                ) : (
+                  <div className="absolute bottom-2.5 right-2.5 flex gap-1.5">
                   {torchSupported && (
                     <button
                       type="button"
@@ -241,7 +242,8 @@ export function CameraPhotoCaptureModal({
                     <RefreshCw className="w-3.5 h-3.5" />
                     Girar
                   </button>
-                </div>
+                  </div>
+                )}
               </>
             )}
           </div>

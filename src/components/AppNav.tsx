@@ -187,7 +187,10 @@ export function AppNav({ role, fullName }: AppNavProps) {
   return (
     <>
       {/* ── Barra superior compacta solo en móvil (< md) ── */}
-      <div className="print:hidden md:hidden sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-3 py-2.5 flex items-center justify-between gap-3">
+      <div
+        className="print:hidden md:hidden sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800 px-3 pb-2.5 flex items-center justify-between gap-3"
+        style={{ paddingTop: 'max(0.625rem, env(safe-area-inset-top))' }}
+      >
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
@@ -222,7 +225,10 @@ export function AppNav({ role, fullName }: AppNavProps) {
             className="fixed inset-0 bg-black/75 backdrop-blur-sm"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative w-64 max-w-[80vw] bg-slate-900 border-r border-slate-800 h-full z-10 shadow-2xl">
+          <aside
+            className="relative w-64 max-w-[80vw] bg-slate-900 border-r border-slate-800 h-full z-10 shadow-2xl"
+            style={{ paddingTop: 'env(safe-area-inset-top)' }}
+          >
             {navContent}
           </aside>
         </div>

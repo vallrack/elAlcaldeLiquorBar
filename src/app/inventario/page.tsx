@@ -136,6 +136,8 @@ export default function InventarioPage() {
   const [qrProduct, setQrProduct] = useState<Product | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [quickRegisterBarcode, setQuickRegisterBarcode] = useState<string | null>(null);
+  const [quickRegisterPhoto, setQuickRegisterPhoto] = useState<string | null>(null);
+  const [quickRegisterNotice, setQuickRegisterNotice] = useState<string | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [modalImgError, setModalImgError] = useState(false);
@@ -1410,18 +1412,26 @@ export default function InventarioPage() {
       <QrBarcodeScannerModal
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
-        onSkipToManual={() => {
+        onSkipToManual={(capturedPhoto) => {
           setScannerOpen(false);
+          setQuickRegisterPhoto(capturedPhoto ?? null);
+          setQuickRegisterNotice(
+            capturedPhoto
+              ? 'Foto capturada. Completa los datos del producto (o ingresa el código y pulsa Buscar online).'
+              : null
+          );
           setQuickRegisterBarcode('__manual__');
         }}
         skipLabel="Registrar producto manualmente (sin escáner)"
-        onScan={(decoded) => {
+        onScan={(decoded, capturedPhoto) => {
           setScannerOpen(false);
           const parsed = parseScannedCode(decoded, products);
           if (parsed.product) {
             openProductModal(parsed.product);
           } else {
             // Abrir modal de registro rápido con autofill comercial
+            setQuickRegisterPhoto(capturedPhoto ?? null);
+            setQuickRegisterNotice(null);
             setQuickRegisterBarcode(decoded);
           }
         }}
@@ -1432,11 +1442,19 @@ export default function InventarioPage() {
         <QuickProductRegisterModal
           open={Boolean(quickRegisterBarcode)}
           initialBarcode={quickRegisterBarcode === '__manual__' ? '' : quickRegisterBarcode}
-          onClose={() => setQuickRegisterBarcode(null)}
+          initialImageUrl={quickRegisterPhoto}
+          initialNotice={quickRegisterNotice}
+          onClose={() => {
+            setQuickRegisterBarcode(null);
+            setQuickRegisterPhoto(null);
+            setQuickRegisterNotice(null);
+          }}
           profile={profile ? { id: '', full_name: profile.full_name, role: profile.role } : null}
           onSuccess={async (newProduct) => {
             await fetchProducts();
             setQuickRegisterBarcode(null);
+            setQuickRegisterPhoto(null);
+            setQuickRegisterNotice(null);
             setToastMsg(`✓ "${newProduct.name}" registrado en inventario exitosamente.`);
             setTimeout(() => setToastMsg(null), 4000);
           }}

@@ -67,6 +67,8 @@ interface CategoryOption {
 interface QuickProductRegisterModalProps {
   open: boolean;
   initialBarcode: string;
+  initialImageUrl?: string | null;
+  initialNotice?: string | null;
   onClose: () => void;
   onSuccess: (newProduct: QuickRegisteredProduct) => void;
   title?: string;
@@ -76,6 +78,8 @@ interface QuickProductRegisterModalProps {
 export function QuickProductRegisterModal({
   open,
   initialBarcode,
+  initialImageUrl = null,
+  initialNotice = null,
   onClose,
   onSuccess,
   title = 'Registrar Producto al Inventario',
@@ -132,7 +136,7 @@ export function QuickProductRegisterModal({
         if (data.found) {
           if (data.name) setName(data.name);
           if (data.presentation) setPresentation(data.presentation);
-          if (data.imageUrl) setImageUrl(data.imageUrl);
+          if (data.imageUrl) setImageUrl((prev) => prev || data.imageUrl);
           setOnlineStatus('found');
           return;
         }
@@ -156,7 +160,7 @@ export function QuickProductRegisterModal({
     setStock('1');
     setMinStockAlert('5');
     setCategoryId('');
-    setImageUrl(null);
+    setImageUrl(initialImageUrl ?? null);
     setErrorMsg(null);
     setImgError(false);
 
@@ -165,7 +169,7 @@ export function QuickProductRegisterModal({
     } else {
       setOnlineStatus('idle');
     }
-  }, [open, initialBarcode, queryBarcodeOnline]);
+  }, [open, initialBarcode, initialImageUrl, queryBarcodeOnline]);
 
   if (!open) return null;
 
@@ -311,7 +315,9 @@ export function QuickProductRegisterModal({
           ) : (
             <div className="flex items-center gap-2 text-slate-400">
               <AlertCircle className="w-4 h-4 text-amber-400/80 shrink-0" />
-              <span>Completa los datos, precios e imagen para ingresar al inventario:</span>
+              <span>
+                {initialNotice || 'Completa los datos, precios e imagen para ingresar al inventario:'}
+              </span>
             </div>
           )}
         </div>

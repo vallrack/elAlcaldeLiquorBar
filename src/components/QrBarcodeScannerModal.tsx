@@ -15,10 +15,83 @@ import {
 interface QrBarcodeScannerModalProps {
   open: boolean;
   onClose: () => void;
-  onScan: (decodedText: string) => void;
-  onSkipToManual?: () => void;
+  onScan: (decodedText: string, capturedPhoto?: string) => void;
+  onSkipToManual?: (capturedPhoto?: string) => void;
   skipLabel?: string;
   title?: string;
+}
+
+/** Carga un File en un HTMLImageElement usando ObjectURL */
+function loadImageElement(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('No se pudo cargar la imagen'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+/** Comprime a thumbnail de producto (máx 400px JPEG) */
+function createProductThumbnail(img: HTMLImageElement): string | undefined {
+  try {
+    const maxSide = 400;
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
+    const w = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+    const h = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', 0.8);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Renderiza imagen reescalada (y opcionalmente rotada 90°) como File JPEG para Html5Qrcode.scanFile */
+function createResizedScanFile(img: HTMLImageElement, maxSide = 1280, rotate90 = false): Promise<File | null> {
+  return new Promise((resolve) => {
+    try {
+      const iw = img.naturalWidth || img.width;
+      const ih = img.naturalHeight || img.height;
+      const scale = Math.min(1, maxSide / Math.max(iw, ih));
+      const w = Math.max(1, Math.round(iw * scale));
+      const h = Math.max(1, Math.round(ih * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = rotate90 ? h : w;
+      canvas.height = rotate90 ? w : h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(null);
+        return;
+      }
+      if (rotate90) {
+        ctx.translate(canvas.width / 2, canvas.height / 2);
+        ctx.rotate(Math.PI / 2);
+        ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      } else {
+        ctx.drawImage(img, 0, 0, w, h);
+      }
+      canvas.toBlob(
+        (blob) => {
+          resolve(blob ? new File([blob], 'scan.jpg', { type: 'image/jpeg' }) : null);
+        },
+        'image/jpeg',
+        0.92
+      );
+    } catch {
+      resolve(null);
+    }
+  });
 }
 
 /**
@@ -62,6 +135,11 @@ export function QrBarcodeScannerModal({
   useEffect(() => {
     onScanRef.current = onScan;
   }, [onScan]);
+
+  const onSkipToManualRef = useRef(onSkipToManual);
+  useEffect(() => {
+    onSkipToManualRef.current = onSkipToManual;
+  }, [onSkipToManual]);
 
   useEffect(() => {
     if (!open) return;
@@ -207,48 +285,109 @@ export function QrBarcodeScannerModal({
 
   async function handleDecodeFromFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    e.target.value = '';
     if (!file) return;
 
     setScanningFile(true);
     setScanNotice(null);
 
-    try {
-      const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
-      const fileScanner = new Html5Qrcode(fileRegionId, {
-        formatsToSupport: [
-          Html5QrcodeSupportedFormats.QR_CODE,
-          Html5QrcodeSupportedFormats.EAN_13,
-          Html5QrcodeSupportedFormats.EAN_8,
-          Html5QrcodeSupportedFormats.CODE_128,
-          Html5QrcodeSupportedFormats.CODE_39,
-          Html5QrcodeSupportedFormats.UPC_A,
-          Html5QrcodeSupportedFormats.UPC_E,
-        ],
-        verbose: false,
-      });
+    let capturedThumb: string | undefined;
 
+    try {
+      const img = await loadImageElement(file);
+      capturedThumb = createProductThumbnail(img);
+
+      // 1. Intentar BarcodeDetector nativo del navegador/Android WebView (muy preciso en fotos de celular)
+      let decodedText: string | null = null;
       try {
-        const decodedText = await fileScanner.scanFile(file, false);
-        fileScanner.clear();
-        if (decodedText && !scannedRef.current) {
-          scannedRef.current = true;
-          if (scannerRef.current?.isScanning) {
-            await scannerRef.current.stop().catch(() => undefined);
+        const win = window as unknown as {
+          BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+            detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
+          };
+        };
+        if (typeof win.BarcodeDetector === 'function') {
+          const detector = new win.BarcodeDetector({
+            formats: ['qr_code', 'ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e'],
+          });
+          const detected = await detector.detect(img);
+          const first = detected.find((d) => d.rawValue && d.rawValue.trim());
+          if (first?.rawValue) {
+            decodedText = first.rawValue.trim();
           }
-          onScanRef.current(decodedText);
-          return;
         }
       } catch {
-        fileScanner.clear();
-        setScanNotice(
-          'No se pudo leer un código de barras/QR claro en esa foto. Acércate con buena luz o escribe los números manualmente abajo.'
-        );
+        // Fallback a ZXing
       }
+
+      // 2. Fallback con Html5Qrcode.scanFile sobre imagen optimizada (normal y rotada 90°)
+      if (!decodedText) {
+        const { Html5Qrcode, Html5QrcodeSupportedFormats } = await import('html5-qrcode');
+        const fileScanner = new Html5Qrcode(fileRegionId, {
+          formatsToSupport: [
+            Html5QrcodeSupportedFormats.QR_CODE,
+            Html5QrcodeSupportedFormats.EAN_13,
+            Html5QrcodeSupportedFormats.EAN_8,
+            Html5QrcodeSupportedFormats.CODE_128,
+            Html5QrcodeSupportedFormats.CODE_39,
+            Html5QrcodeSupportedFormats.UPC_A,
+            Html5QrcodeSupportedFormats.UPC_E,
+          ],
+          verbose: false,
+        });
+
+        const normalFile = (await createResizedScanFile(img, 1280, false)) ?? file;
+        try {
+          decodedText = await fileScanner.scanFile(normalFile, false);
+        } catch {
+          const rotatedFile = await createResizedScanFile(img, 1280, true);
+          if (rotatedFile) {
+            try {
+              decodedText = await fileScanner.scanFile(rotatedFile, false);
+            } catch {
+              decodedText = null;
+            }
+          }
+        } finally {
+          try {
+            fileScanner.clear();
+          } catch {
+            // noop
+          }
+        }
+      }
+
+      if (decodedText && !scannedRef.current) {
+        scannedRef.current = true;
+        if (scannerRef.current?.isScanning) {
+          await scannerRef.current.stop().catch(() => undefined);
+        }
+        onScanRef.current(decodedText, capturedThumb);
+        return;
+      }
+
+      // 3. Si tomó la foto pero no se detectó código legible, abrir directamente el formulario de inventario con la foto lista
+      if (onSkipToManualRef.current) {
+        if (scannerRef.current?.isScanning) {
+          await scannerRef.current.stop().catch(() => undefined);
+        }
+        onSkipToManualRef.current(capturedThumb);
+        return;
+      }
+
+      setScanNotice(
+        'No se detectó un código de barras/QR claro en esa foto. Acércate con buena luz o escribe los números manualmente abajo.'
+      );
     } catch {
+      if (onSkipToManualRef.current && capturedThumb) {
+        if (scannerRef.current?.isScanning) {
+          await scannerRef.current.stop().catch(() => undefined);
+        }
+        onSkipToManualRef.current(capturedThumb);
+        return;
+      }
       setScanNotice('No se pudo procesar la imagen seleccionada.');
     } finally {
       setScanningFile(false);
+      e.target.value = '';
     }
   }
 
@@ -406,7 +545,7 @@ export function QrBarcodeScannerModal({
           {onSkipToManual && (
             <button
               type="button"
-              onClick={onSkipToManual}
+              onClick={() => onSkipToManual()}
               className="w-full py-2.5 px-3 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-bold flex items-center justify-center gap-2 transition-all"
             >
               <PackagePlus className="w-4 h-4 text-emerald-400 shrink-0" />
