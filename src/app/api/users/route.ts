@@ -102,19 +102,31 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const { data: users, error: listErr } = await supabaseAdmin
-      .from('profiles')
-      .select('id, full_name, username, pin_code, pin_email, role, active, created_at')
-      .order('created_at', { ascending: true });
+    const [{ data: users, error: listErr }, authListRes] = await Promise.all([
+      supabaseAdmin
+        .from('profiles')
+        .select('id, full_name, username, pin_code, pin_email, role, active, created_at')
+        .order('created_at', { ascending: true }),
+      supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+    ]);
 
     if (listErr) {
       return NextResponse.json({ error: listErr.message }, { status: 400 });
     }
 
+    const authEmailMap = new Map<string, string>();
+    if (!authListRes.error && authListRes.data?.users) {
+      for (const au of authListRes.data.users) {
+        if (au.id && au.email) authEmailMap.set(au.id, au.email);
+      }
+    }
+
     const sanitized = (users ?? []).map((u) => {
       const canSeeThisPin = isSuperAdmin || (isAdmin && u.role !== 'super_admin');
+      const resolvedEmail = authEmailMap.get(u.id) ?? u.pin_email ?? null;
       return {
         ...u,
+        pin_email: resolvedEmail,
         pin_code: canSeeThisPin ? u.pin_code : null,
         pin_hidden: !canSeeThisPin,
       };
@@ -153,26 +165,49 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const cleanEmail = String(email).trim().toLowerCase();
+    const cleanName = String(full_name).trim();
+    const cleanUsername = String(username || cleanEmail.split('@')[0]).trim();
+    const cleanPin = pin_code ? String(pin_code).trim() : null;
+
+    // Validar correo único antes de crear
+    const { data: existingEmailProf } = await supabaseAdmin
+      .from('profiles')
+      .select('id')
+      .ilike('pin_email', cleanEmail)
+      .maybeSingle();
+    if (existingEmailProf) {
+      return NextResponse.json(
+        { error: `El correo "${cleanEmail}" ya está registrado para otro usuario` },
+        { status: 400 }
+      );
+    }
+
     // Validar PIN único si se proporcionó
-    if (pin_code) {
+    if (cleanPin) {
       const { data: existingPin } = await supabaseAdmin
         .from('profiles')
         .select('id')
-        .eq('pin_code', String(pin_code).trim())
+        .eq('pin_code', cleanPin)
         .maybeSingle();
       if (existingPin) {
         return NextResponse.json(
-          { error: `El PIN "${pin_code}" ya está asignado a otro usuario` },
+          { error: `El PIN "${cleanPin}" ya está asignado a otro usuario` },
           { status: 400 }
         );
       }
     }
 
     const { data: created, error: createErr } = await supabaseAdmin.auth.admin.createUser({
-      email: String(email).trim().toLowerCase(),
+      email: cleanEmail,
       password,
       email_confirm: true,
-      user_metadata: { full_name, username, pin_code, role },
+      user_metadata: {
+        full_name: cleanName,
+        username: cleanUsername,
+        pin_code: cleanPin,
+        role,
+      },
     });
 
     if (createErr || !created.user) {
@@ -182,19 +217,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Asegurar perfil actualizado
-    await supabaseAdmin.from('profiles').upsert(
+    // Asegurar perfil actualizado y validar que no falle silenciosamente
+    const { error: upsertErr } = await supabaseAdmin.from('profiles').upsert(
       {
         id: created.user.id,
-        full_name,
-        username: username || String(email).split('@')[0],
-        pin_code: pin_code || null,
-        pin_email: String(email).trim().toLowerCase(),
+        full_name: cleanName,
+        username: cleanUsername,
+        pin_code: cleanPin,
+        pin_email: cleanEmail,
         role,
         active: true,
       },
       { onConflict: 'id' }
     );
+
+    if (upsertErr) {
+      await supabaseAdmin.auth.admin.deleteUser(created.user.id).catch(() => {});
+      return NextResponse.json(
+        { error: `No se pudo guardar el perfil del usuario: ${upsertErr.message}` },
+        { status: 400 }
+      );
+    }
 
     return NextResponse.json({ ok: true, user_id: created.user.id });
   } catch (err: unknown) {
@@ -238,26 +281,50 @@ export async function PATCH(req: NextRequest) {
       );
     }
 
+    const cleanName = full_name !== undefined && full_name !== null ? String(full_name).trim() : undefined;
+    const cleanUsername = username !== undefined ? (username ? String(username).trim() : null) : undefined;
+    const cleanEmail = email && String(email).trim() ? String(email).trim().toLowerCase() : undefined;
+    const cleanPin = pin_code !== undefined ? (pin_code ? String(pin_code).trim() : null) : undefined;
+
+    if (cleanEmail) {
+      const { data: existingEmail } = await supabaseAdmin
+        .from('profiles')
+        .select('id')
+        .ilike('pin_email', cleanEmail)
+        .neq('id', id)
+        .maybeSingle();
+      if (existingEmail) {
+        return NextResponse.json(
+          { error: `El correo "${cleanEmail}" ya pertenece a otro usuario` },
+          { status: 400 }
+        );
+      }
+    }
+
     // Validar PIN único excluyendo este usuario
-    if (pin_code) {
+    if (cleanPin) {
       const { data: existingPin } = await supabaseAdmin
         .from('profiles')
         .select('id')
-        .eq('pin_code', String(pin_code).trim())
+        .eq('pin_code', cleanPin)
         .neq('id', id)
         .maybeSingle();
       if (existingPin) {
         return NextResponse.json(
-          { error: `El PIN "${pin_code}" ya pertenece a otro usuario` },
+          { error: `El PIN "${cleanPin}" ya pertenece a otro usuario` },
           { status: 400 }
         );
       }
     }
 
     // Actualizar Auth si cambió email o password o metadata
-    const metaPayload: Record<string, unknown> = { full_name, username, role };
-    if (pin_code !== undefined) {
-      metaPayload.pin_code = pin_code;
+    const metaPayload: Record<string, unknown> = {
+      full_name: cleanName,
+      username: cleanUsername,
+      role,
+    };
+    if (cleanPin !== undefined) {
+      metaPayload.pin_code = cleanPin;
     }
 
     const authUpdate: {
@@ -269,31 +336,31 @@ export async function PATCH(req: NextRequest) {
       user_metadata: metaPayload,
     };
 
-    if (email && String(email).trim()) {
-      authUpdate.email = String(email).trim().toLowerCase();
+    if (cleanEmail) {
+      authUpdate.email = cleanEmail;
       authUpdate.email_confirm = true;
     }
     if (password && String(password).length >= 6) {
       authUpdate.password = String(password);
     }
 
-    const { error: authUpdErr } = await supabaseAdmin.auth.admin.updateUserById(id, authUpdate);
+    const { data: updatedAuth, error: authUpdErr } = await supabaseAdmin.auth.admin.updateUserById(id, authUpdate);
     if (authUpdErr) {
       return NextResponse.json({ error: authUpdErr.message }, { status: 400 });
     }
 
     const profileUpdate: Record<string, unknown> = {
-      full_name,
-      username,
+      full_name: cleanName,
+      username: cleanUsername,
       role,
       active,
       updated_at: new Date().toISOString(),
     };
-    if (pin_code !== undefined) {
-      profileUpdate.pin_code = pin_code || null;
+    if (cleanPin !== undefined) {
+      profileUpdate.pin_code = cleanPin;
     }
-    if (email && String(email).trim()) {
-      profileUpdate.pin_email = String(email).trim().toLowerCase();
+    if (cleanEmail) {
+      profileUpdate.pin_email = updatedAuth?.user?.email ?? cleanEmail;
     }
 
     const { error: profErr } = await supabaseAdmin

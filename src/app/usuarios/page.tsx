@@ -557,12 +557,14 @@ export default function UsuariosPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleSubmit} autoComplete="off" className="p-6 space-y-4">
               <div>
                 <label className="text-xs font-bold text-slate-300 block mb-1">Nombre Completo</label>
                 <input
                   required
                   type="text"
+                  name="staff_full_name"
+                  autoComplete="off"
                   value={form.full_name}
                   onChange={(e) => setForm((f) => ({ ...f, full_name: e.target.value }))}
                   placeholder="Ej: Juan Pérez"
@@ -575,6 +577,8 @@ export default function UsuariosPage() {
                   <label className="text-xs font-bold text-slate-300 block mb-1">Nombre de Usuario</label>
                   <input
                     type="text"
+                    name="staff_username"
+                    autoComplete="off"
                     value={form.username}
                     onChange={(e) => setForm((f) => ({ ...f, username: e.target.value }))}
                     placeholder="juanperez"
@@ -586,6 +590,8 @@ export default function UsuariosPage() {
                   <input
                     required
                     type="text"
+                    name="staff_pin_code"
+                    autoComplete="off"
                     inputMode="numeric"
                     pattern="[0-9]{4,6}"
                     maxLength={6}
@@ -602,6 +608,8 @@ export default function UsuariosPage() {
                 <input
                   required
                   type="email"
+                  name="staff_contact_email"
+                  autoComplete="off"
                   value={form.email}
                   onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
                   placeholder="usuario@alcalde.com"
@@ -617,6 +625,8 @@ export default function UsuariosPage() {
                   <input
                     required={modalMode === 'create'}
                     type={showPassword ? 'text' : 'password'}
+                    name="staff_new_secret"
+                    autoComplete="new-password"
                     minLength={modalMode === 'create' ? 6 : undefined}
                     value={form.password}
                     onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))}
