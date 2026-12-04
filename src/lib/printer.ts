@@ -254,15 +254,15 @@ export function generateThermalReceiptHtml(
 
   <div>
     <div class="row">
-      <span>Subtotal:</span>
-      <span>${fmt(data.subtotal)}</span>
+      <span class="item-col-name">Subtotal:</span>
+      <span class="item-col-price">${fmt(data.subtotal)}</span>
     </div>
     ${
       data.discount > 0
         ? `
       <div class="row">
-        <span>Descuento:</span>
-        <span>-${fmt(data.discount)}</span>
+        <span class="item-col-name">Descuento:</span>
+        <span class="item-col-price">-${fmt(data.discount)}</span>
       </div>
     `
         : ''
@@ -271,27 +271,27 @@ export function generateThermalReceiptHtml(
       (data.tip ?? 0) > 0
         ? `
       <div class="row">
-        <span>Propina voluntaria:</span>
-        <span>+${fmt(data.tip)}</span>
+        <span class="item-col-name">Propina voluntaria:</span>
+        <span class="item-col-price">+${fmt(data.tip)}</span>
       </div>
     `
         : isPreCuenta
         ? `
       <div class="row small">
-        <span>Propina sugerida (5%):</span>
-        <span>+${fmt(Math.round(data.subtotal * 0.05))}</span>
+        <span class="item-col-name">Prop. sug. (5%):</span>
+        <span class="item-col-price">+${fmt(Math.round(data.subtotal * 0.05))}</span>
       </div>
       <div class="row text-bold small">
-        <span>Total c/propina (5%):</span>
-        <span>${fmt(data.subtotal + Math.round(data.subtotal * 0.05))}</span>
+        <span class="item-col-name">Total c/prop. (5%):</span>
+        <span class="item-col-price">${fmt(data.subtotal + Math.round(data.subtotal * 0.05))}</span>
       </div>
     `
         : ''
     }
     <div class="divider"></div>
     <div class="row total-row">
-      <span>TOTAL:</span>
-      <span>${fmt(data.total)}</span>
+      <span class="item-col-name">TOTAL:</span>
+      <span class="item-col-price">${fmt(data.total)}</span>
     </div>
   </div>
 
@@ -307,19 +307,19 @@ export function generateThermalReceiptHtml(
     `
         : `
       <div class="row">
-        <span>Método de Pago:</span>
-        <span class="text-bold">${escHtml((data.payment_method || 'efectivo').toUpperCase())}</span>
+        <span class="item-col-name">Método de Pago:</span>
+        <span class="item-col-price text-bold">${escHtml((data.payment_method || 'efectivo').toUpperCase())}</span>
       </div>
       ${
         data.cash_received != null
           ? `
         <div class="row">
-          <span>Recibido:</span>
-          <span>${fmt(data.cash_received)}</span>
+          <span class="item-col-name">Recibido:</span>
+          <span class="item-col-price">${fmt(data.cash_received)}</span>
         </div>
         <div class="row">
-          <span>Cambio:</span>
-          <span class="text-bold">${fmt(data.change_given ?? 0)}</span>
+          <span class="item-col-name">Cambio:</span>
+          <span class="item-col-price text-bold">${fmt(data.change_given ?? 0)}</span>
         </div>
       `
           : ''
