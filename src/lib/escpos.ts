@@ -142,6 +142,37 @@ export class EscPosBuilder {
     return this.raw(CMD_DRAWER_KICK);
   }
 
+  /**
+   * Imprime un código QR nativo ESC/POS (GS ( k - Model 2) soportado por la gran mayoría
+   * de impresoras térmicas modernas de 58mm y 80mm.
+   */
+  qrCode(content: string, moduleSize = 5): this {
+    const clean = String(content ?? '').trim();
+    if (!clean) return this;
+    const dataBytes: number[] = [];
+    for (let i = 0; i < clean.length; i++) {
+      dataBytes.push(clean.charCodeAt(i) & 0x7f);
+    }
+    const storeLen = dataBytes.length + 3;
+    const pL = storeLen & 0xff;
+    const pH = (storeLen >> 8) & 0xff;
+    const sizeByte = Math.min(8, Math.max(3, moduleSize));
+
+    this.align('center');
+    // 1. Seleccionar Model 2
+    this.raw([GS, 0x28, 0x6b, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]);
+    // 2. Tamaño de módulo (3-8)
+    this.raw([GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x43, sizeByte]);
+    // 3. Nivel de corrección de error M (49)
+    this.raw([GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x45, 0x31]);
+    // 4. Guardar datos en el símbolo QR
+    this.raw([GS, 0x28, 0x6b, pL, pH, 0x31, 0x50, 0x30, ...dataBytes]);
+    // 5. Imprimir símbolo QR
+    this.raw([GS, 0x28, 0x6b, 0x03, 0x00, 0x31, 0x51, 0x30]);
+    this.bytes.push(LF);
+    return this;
+  }
+
   build(): Uint8Array {
     return new Uint8Array(this.bytes);
   }

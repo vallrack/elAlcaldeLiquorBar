@@ -25,6 +25,7 @@ import {
 import { printThermalReceipt, openCashCloseInDedicatedWindow, getPrintMethodLabel, ReceiptData } from '@/lib/printer';
 import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
 import { loadPrinterSettings } from '@/lib/printerSettings';
+import { fetchReceiptSettings } from '@/lib/receiptSettings';
 import {
   autoCloseExpiredCashSessions,
   getCashAutoCloseSettings,
@@ -466,7 +467,13 @@ export default function POSPage() {
       }
 
       await fetchActiveSession();
-      await Promise.all([fetchProducts(), fetchPending(), fetchFiados(), fetchTables()]);
+      await Promise.all([
+        fetchProducts(),
+        fetchPending(),
+        fetchFiados(),
+        fetchTables(),
+        fetchReceiptSettings(),
+      ]);
     })();
 
     const channel = supabase
@@ -701,6 +708,7 @@ export default function POSPage() {
       }
 
       const receipt: ReceiptData = {
+        sale_id: orderData.sale_id,
         invoice_number: saleData.invoice_number,
         date: new Date().toLocaleString('es-CO'),
         cashier: profile?.full_name ?? 'Caja',
@@ -797,7 +805,7 @@ export default function POSPage() {
         fiadoId = await resolveFiadoCustomerId(modalFiadoId, modalNewFiado);
       }
 
-      let saleData: { invoice_number: number; total: number; change_given: number };
+      let saleData: { sale_id?: string; invoice_number: number; total: number; change_given: number };
 
       // Intentar consolidar si son varias comandas mediante merge_and_complete_sales
       if (checkoutTarget.saleIds.length > 1) {
@@ -854,6 +862,7 @@ export default function POSPage() {
 
       const allItems = checkoutTarget.orders.flatMap((o) => o.items ?? []);
       const receipt: ReceiptData = {
+        sale_id: saleData.sale_id ?? checkoutTarget.saleIds[0],
         invoice_number: saleData.invoice_number,
         date: new Date().toLocaleString('es-CO'),
         cashier: profile?.full_name ?? 'Caja',
@@ -1128,6 +1137,7 @@ export default function POSPage() {
       }
 
       const receipt: ReceiptData = {
+        sale_id: orders[0]?.id,
         invoice_number: orders.map((o) => `#${o.invoice_number}`).join(', '),
         date: new Date().toLocaleString('es-CO'),
         cashier: profile?.full_name ?? 'Caja',
@@ -1174,6 +1184,7 @@ export default function POSPage() {
     try {
       const items = await fetchOrderItems(inv.id);
       const receipt: ReceiptData = {
+        sale_id: inv.id,
         invoice_number: inv.invoice_number,
         date: new Date(inv.completed_at ?? inv.created_at).toLocaleString('es-CO'),
         cashier: profile?.full_name ?? 'Caja',

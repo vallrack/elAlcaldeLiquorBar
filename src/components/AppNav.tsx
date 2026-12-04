@@ -19,6 +19,7 @@ import {
   X,
   LayoutGrid,
   Sliders,
+  Receipt,
 } from 'lucide-react';
 import { PermissionKey, useRolePermissions } from '@/lib/permissions';
 
@@ -112,6 +113,13 @@ export function AppNav({ role, fullName }: AppNavProps) {
       roles: ['super_admin', 'admin', 'cajero'],
       permission: 'reportes',
       color: 'text-brand-400',
+    },
+    {
+      href: '/recibos',
+      label: 'Recibos / QR',
+      icon: Receipt,
+      roles: ['super_admin', 'admin'],
+      color: 'text-cyan-400',
     },
     {
       href: '/configuracion',

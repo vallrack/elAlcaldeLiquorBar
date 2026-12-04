@@ -1,8 +1,14 @@
+import QRCode from 'qrcode';
 import {
   PrinterSettings,
   getPaperMetrics,
   loadPrinterSettings,
 } from './printerSettings';
+import {
+  ReceiptBrandingSettings,
+  buildReceiptVerifyUrl,
+  loadCachedReceiptSettings,
+} from './receiptSettings';
 import {
   EscPosBuilder,
   isBluetoothConnected,
@@ -13,6 +19,8 @@ import {
 } from './escpos';
 
 export interface ReceiptData {
+  sale_id?: string;
+  qr_data_url?: string;
   invoice_number: number | string;
   date: string;
   cashier: string;
@@ -183,10 +191,25 @@ function buildThermalBaseStyles(settings: PrinterSettings): string {
  */
 export function generateThermalReceiptHtml(
   data: ReceiptData,
-  settingsOverride?: PrinterSettings
+  settingsOverride?: PrinterSettings,
+  brandingOverride?: ReceiptBrandingSettings
 ): string {
   const settings = settingsOverride ?? loadPrinterSettings();
+  const branding = brandingOverride ?? loadCachedReceiptSettings();
   const isPreCuenta = Boolean(data.is_pre_cuenta);
+  const bizName = branding.business_name || settings.businessName;
+  const bizSub = branding.business_subtitle || settings.businessSubtitle;
+  const logoHtml = branding.logo_url
+    ? `<div style="margin-bottom: 4px;"><img src="${escHtml(branding.logo_url)}" alt="Logo" style="max-width: 34mm; max-height: 16mm; object-fit: contain; filter: grayscale(100%) contrast(130%); display: block; margin: 0 auto;" /></div>`
+    : '';
+  const qrBlockHtml =
+    branding.show_qr && data.qr_data_url
+      ? `<div class="divider"></div>
+         <div class="text-center" style="margin: 4px 0;">
+           <img src="${escHtml(data.qr_data_url)}" alt="QR Validación" style="width: 24mm; height: 24mm; display: block; margin: 0 auto;" />
+           <div class="small text-bold" style="margin-top: 2px;">Escanea para validar estado de pago</div>
+         </div>`
+      : '';
 
   return `<!DOCTYPE html>
 <html lang="es">
@@ -198,8 +221,12 @@ export function generateThermalReceiptHtml(
 </head>
 <body>
   <div class="text-center">
-    <div class="header-title">${escHtml(settings.businessName)}</div>
-    <div class="small">${escHtml(settings.businessSubtitle)}</div>
+    ${logoHtml}
+    <div class="header-title">${escHtml(bizName)}</div>
+    ${bizSub ? `<div class="small">${escHtml(bizSub)}</div>` : ''}
+    ${branding.nit ? `<div class="small">NIT: ${escHtml(branding.nit)}</div>` : ''}
+    ${branding.address ? `<div class="small">${escHtml(branding.address)}</div>` : ''}
+    ${branding.phones ? `<div class="small">Tel: ${escHtml(branding.phones)}</div>` : ''}
     <div class="divider"></div>
     <div class="text-bold">
       ${isPreCuenta ? `PRE-CUENTA · ${escHtml(data.reference)}` : `FACTURA N°: ${escHtml(data.invoice_number)}`}
@@ -301,13 +328,17 @@ export function generateThermalReceiptHtml(
     }
   </div>
 
+  ${qrBlockHtml}
+
   <div class="divider"></div>
 
   <div class="text-center small" style="margin-top: 4px;">
-    <div class="text-bold">¡Gracias por su compra!</div>
-    <div style="margin-top: 3px; line-height: 1.2;">
-      Prohibido el expendio de bebidas embriagantes a menores de edad — Ley 124 de 1994
-    </div>
+    <div class="text-bold">${escHtml(branding.footer_message || '¡Gracias por su compra!')}</div>
+    ${
+      branding.legal_note
+        ? `<div style="margin-top: 3px; line-height: 1.2;">${escHtml(branding.legal_note)}</div>`
+        : ''
+    }
   </div>
 </body>
 </html>`;
@@ -550,18 +581,30 @@ export function generateWaiterShiftThermalHtml(
 }
 
 // ─── Builders binarios ESC/POS (58mm = 32 cols, 80mm = 48 cols) ────────────────
-function buildSaleReceiptEscPos(data: ReceiptData, settings: PrinterSettings): Uint8Array {
+function buildSaleReceiptEscPos(
+  data: ReceiptData,
+  settings: PrinterSettings,
+  brandingOverride?: ReceiptBrandingSettings,
+  verifyUrl?: string
+): Uint8Array {
+  const branding = brandingOverride ?? loadCachedReceiptSettings();
   const b = new EscPosBuilder(getPaperMetrics(settings.paperWidth, settings.fontDensity).columns);
   const isPre = Boolean(data.is_pre_cuenta);
+  const bizName = branding.business_name || settings.businessName;
+  const bizSub = branding.business_subtitle || settings.businessSubtitle;
 
   b.align('center')
     .bold(true)
     .size('tall')
-    .line(settings.businessName)
+    .line(bizName)
     .size('normal')
-    .bold(false)
-    .line(settings.businessSubtitle)
-    .hr('-')
+    .bold(false);
+  if (bizSub) b.line(bizSub);
+  if (branding.nit) b.line(`NIT: ${branding.nit}`);
+  if (branding.address) b.line(branding.address);
+  if (branding.phones) b.line(`Tel: ${branding.phones}`);
+
+  b.hr('-')
     .bold(true)
     .line(isPre ? `PRE-CUENTA - ${data.reference}` : `FACTURA Nro: ${data.invoice_number}`)
     .bold(false)
@@ -599,13 +642,21 @@ function buildSaleReceiptEscPos(data: ReceiptData, settings: PrinterSettings): U
     }
   }
 
+  if (branding.show_qr && verifyUrl) {
+    b.hr('-');
+    b.qrCode(verifyUrl, settings.paperWidth === '58mm' ? 4 : 5);
+    b.align('center').line('Escanea para validar pago');
+  }
+
   b.hr('-')
     .align('center')
     .bold(true)
-    .line('Gracias por su compra!')
-    .bold(false)
-    .line('Prohibida venta a menores - Ley 124/94')
-    .feed(4);
+    .line(branding.footer_message || 'Gracias por su compra!')
+    .bold(false);
+  if (branding.legal_note) {
+    b.line(branding.legal_note);
+  }
+  b.feed(4);
 
   if (data.open_drawer && settings.openDrawerOnCash) {
     b.openDrawer();
@@ -913,11 +964,32 @@ export async function printThermalReceipt(payload: ReceiptData): Promise<{
   method: PrintMethodResult;
 }> {
   const settings = loadPrinterSettings();
+  const branding = loadCachedReceiptSettings();
+
+  let verifyUrl: string | undefined;
+  let enrichedPayload = payload;
+
+  if (branding.show_qr && payload.sale_id) {
+    verifyUrl = buildReceiptVerifyUrl(payload.sale_id, branding);
+    if (!payload.qr_data_url) {
+      try {
+        const qrDataUrl = await QRCode.toDataURL(verifyUrl, {
+          width: 150,
+          margin: 1,
+          errorCorrectionLevel: 'M',
+        });
+        enrichedPayload = { ...payload, qr_data_url: qrDataUrl };
+      } catch {
+        // continúa sin imagen QR si falla
+      }
+    }
+  }
+
   return dispatchPrintJob({
-    html: generateThermalReceiptHtml(payload, settings),
-    escPosBytes: buildSaleReceiptEscPos(payload, settings),
+    html: generateThermalReceiptHtml(enrichedPayload, settings, branding),
+    escPosBytes: buildSaleReceiptEscPos(enrichedPayload, settings, branding, verifyUrl),
     jobName: `Ticket-${payload.invoice_number}`,
-    jsonPayload: payload,
+    jsonPayload: enrichedPayload,
   });
 }
 
@@ -1025,6 +1097,7 @@ export async function printTestTicket(): Promise<{
 }> {
   const settings = loadPrinterSettings();
   const sample: ReceiptData = {
+    sale_id: '00000000-0000-0000-0000-000000000001',
     invoice_number: 'PRUEBA-001',
     date: new Date().toLocaleString('es-CO'),
     cashier: 'Super Admin',

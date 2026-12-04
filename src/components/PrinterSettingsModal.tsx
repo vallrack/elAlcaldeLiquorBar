@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   Printer,
   X,
@@ -13,6 +14,7 @@ import {
   Sparkles,
   AlertCircle,
   Loader2,
+  QrCode,
 } from 'lucide-react';
 import {
   PaperWidth,
@@ -421,6 +423,19 @@ export function PrinterSettingsModal({ open, onClose }: Props) {
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-1.5 text-xs text-slate-100 outline-none focus:border-amber-500"
               />
             </div>
+          </div>
+          <div className="bg-cyan-950/25 border border-cyan-500/30 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-cyan-200 flex items-center gap-1.5 font-semibold">
+              <QrCode className="w-4 h-4 text-cyan-400 shrink-0" />
+              Logo, dirección, teléfonos y código QR del recibo se gestionan desde Recibos / QR.
+            </span>
+            <Link
+              href="/recibos"
+              onClick={onClose}
+              className="px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 font-bold text-[11px]"
+            >
+              Ir a Recibos / QR
+            </Link>
           </div>
         </div>
 

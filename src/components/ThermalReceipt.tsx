@@ -7,6 +7,13 @@ import {
   getPaperMetrics,
   loadPrinterSettings,
 } from '@/lib/printerSettings';
+import {
+  DEFAULT_RECEIPT_SETTINGS,
+  ReceiptBrandingSettings,
+  buildReceiptVerifyUrl,
+  loadCachedReceiptSettings,
+} from '@/lib/receiptSettings';
+import { QRCodeSVG } from 'qrcode.react';
 
 interface Props {
   data: ReceiptData | null;
@@ -17,21 +24,33 @@ const fmt = (n: number) =>
 
 /**
  * Tirilla térmica HTML — oculta en pantalla, visible solo al imprimir.
- * Se adapta automáticamente a rollos de 58mm (48mm útil) u 80mm (72mm útil).
+ * Se adapta automáticamente a rollos de 58mm (48mm útil) u 80mm (72mm útil),
+ * incluyendo logo, dirección, teléfonos y QR de validación de pago.
  */
 export function ThermalReceipt({ data }: Props) {
   const [paperWidth, setPaperWidth] = useState<PaperWidth>('58mm');
+  const [branding, setBranding] = useState<ReceiptBrandingSettings>(DEFAULT_RECEIPT_SETTINGS);
 
   useEffect(() => {
-    const sync = () => setPaperWidth(loadPrinterSettings().paperWidth);
-    sync();
-    window.addEventListener('alb-printer-settings-changed', sync);
-    return () => window.removeEventListener('alb-printer-settings-changed', sync);
+    const syncPrinter = () => setPaperWidth(loadPrinterSettings().paperWidth);
+    const syncReceipt = () => setBranding(loadCachedReceiptSettings());
+    syncPrinter();
+    syncReceipt();
+    window.addEventListener('alb-printer-settings-changed', syncPrinter);
+    window.addEventListener('alb-receipt-settings-changed', syncReceipt);
+    return () => {
+      window.removeEventListener('alb-printer-settings-changed', syncPrinter);
+      window.removeEventListener('alb-receipt-settings-changed', syncReceipt);
+    };
   }, []);
 
   if (!data) return null;
 
   const metrics = getPaperMetrics(paperWidth);
+  const verifyUrl =
+    branding.show_qr && data.sale_id
+      ? buildReceiptVerifyUrl(data.sale_id, branding)
+      : null;
 
   return (
     <div
@@ -40,8 +59,21 @@ export function ThermalReceipt({ data }: Props) {
     >
       {/* Encabezado */}
       <div className="text-center border-b border-dashed border-black pb-2 mb-2">
-        <h1 className="text-sm font-bold uppercase tracking-wide">AlcaldeLiquorBar</h1>
-        <p className="text-[10px]">Licorera y Barra — Sede Principal</p>
+        {branding.logo_url && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={branding.logo_url}
+            alt="Logo"
+            className="max-h-14 max-w-[34mm] mx-auto object-contain grayscale contrast-125 mb-1"
+          />
+        )}
+        <h1 className="text-sm font-bold uppercase tracking-wide">
+          {branding.business_name || 'AlcaldeLiquorBar'}
+        </h1>
+        {branding.business_subtitle && <p className="text-[10px]">{branding.business_subtitle}</p>}
+        {branding.nit && <p className="text-[10px]">NIT: {branding.nit}</p>}
+        {branding.address && <p className="text-[10px]">{branding.address}</p>}
+        {branding.phones && <p className="text-[10px]">Tel: {branding.phones}</p>}
         <p className="text-[10px] mt-1 font-semibold">
           {data.is_pre_cuenta
             ? `PRE-CUENTA · ${data.reference}`
@@ -101,12 +133,20 @@ export function ThermalReceipt({ data }: Props) {
         )}
       </div>
 
+      {/* QR de validación */}
+      {verifyUrl && (
+        <div className="border-t border-dashed border-black pt-2 mb-2 text-center space-y-1">
+          <div className="inline-block bg-white p-1">
+            <QRCodeSVG value={verifyUrl} size={82} level="M" />
+          </div>
+          <p className="text-[9px] font-bold">Escanea para validar estado de pago</p>
+        </div>
+      )}
+
       {/* Pie */}
       <div className="text-center space-y-1 text-[9px]">
-        <p className="font-semibold">¡Gracias por su compra!</p>
-        <p>
-          Prohibido el expendio de bebidas alcohólicas a menores de 18 años — Ley 124 de 1994
-        </p>
+        <p className="font-semibold">{branding.footer_message || '¡Gracias por su compra!'}</p>
+        {branding.legal_note && <p>{branding.legal_note}</p>}
       </div>
     </div>
   );

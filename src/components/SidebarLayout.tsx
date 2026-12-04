@@ -1,7 +1,8 @@
 'use client';
 
-import { ReactNode } from 'react';
+import { ReactNode, useEffect } from 'react';
 import { AppNav } from '@/components/AppNav';
+import { fetchReceiptSettings } from '@/lib/receiptSettings';
 
 interface SidebarLayoutProps {
   role?: string | null;
@@ -15,6 +16,10 @@ interface SidebarLayoutProps {
  * - Móvil (<md): barra superior con botón de menú que abre el sidebar vertical izquierdo + contenido.
  */
 export function SidebarLayout({ role, fullName, children }: SidebarLayoutProps) {
+  useEffect(() => {
+    void fetchReceiptSettings();
+  }, []);
+
   return (
     <div className="flex flex-col md:flex-row min-h-screen bg-slate-950">
       <AppNav role={role} fullName={fullName} />
