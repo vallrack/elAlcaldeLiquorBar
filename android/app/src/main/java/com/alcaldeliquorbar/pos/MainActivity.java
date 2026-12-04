@@ -2,18 +2,24 @@ package com.alcaldeliquorbar.pos;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.provider.MediaStore;
 import android.view.View;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.app.ActivityCompat;
@@ -35,6 +41,7 @@ public class MainActivity extends BridgeActivity {
     private ValueCallback<Uri[]> filePathCallback;
     private Uri cameraImageUri;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
+    private WebView activePrintWebView;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -113,6 +120,7 @@ public class MainActivity extends BridgeActivity {
                 settings.setDatabaseEnabled(true);
                 settings.setMediaPlaybackRequiresUserGesture(false);
                 settings.setAllowFileAccess(true);
+                webView.addJavascriptInterface(new AndroidPrinterBridge(), "AndroidPOSPrinter");
 
                 // Permitir acceso a cámara (getUserMedia) y selector de archivos / foto nativa (<input type="file">)
                 webView.setWebChromeClient(new WebChromeClient() {
@@ -208,6 +216,54 @@ public class MainActivity extends BridgeActivity {
         } catch (IOException | IllegalArgumentException e) {
             cameraImageUri = null;
             return null;
+        }
+    }
+
+    private class AndroidPrinterBridge {
+        @JavascriptInterface
+        public void printHtml(final String html, final String jobName, final int paperWidthMm) {
+            runOnUiThread(() -> {
+                try {
+                    WebView printWebView = new WebView(MainActivity.this);
+                    activePrintWebView = printWebView;
+                    printWebView.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public void onPageFinished(WebView view, String url) {
+                            PrintManager printManager = (PrintManager) getSystemService(Context.PRINT_SERVICE);
+                            if (printManager == null) return;
+                            String cleanJob = (jobName != null && !jobName.isEmpty()) ? jobName : "Ticket-AlcaldePOS";
+                            PrintDocumentAdapter adapter = view.createPrintDocumentAdapter(cleanJob);
+                            int widthMils = paperWidthMm <= 60 ? 2283 : 3150; // 58mm vs 80mm
+                            PrintAttributes.MediaSize mediaSize = new PrintAttributes.MediaSize(
+                                "POS_THERMAL_" + paperWidthMm,
+                                paperWidthMm + "mm Thermal",
+                                widthMils,
+                                11000
+                            );
+                            PrintAttributes attributes = new PrintAttributes.Builder()
+                                .setMediaSize(mediaSize)
+                                .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                                .build();
+                            printManager.print(cleanJob, adapter, attributes);
+                            activePrintWebView = null;
+                        }
+                    });
+                    printWebView.loadDataWithBaseURL(APP_URL, html, "text/html", "UTF-8", null);
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openExternalUri(final String uriString) {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(uriString));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception ignored) {
+                }
+            });
         }
     }
 }

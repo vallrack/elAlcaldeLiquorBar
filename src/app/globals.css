@@ -62,16 +62,14 @@
   animation: shimmerGlow 20s linear infinite;
 }
 
-/* Estilos de impresión para formato de Impresora Térmica */
+/* Estilos de impresión para formato de Impresora Térmica (58mm / 80mm) */
 @media print {
   @page {
-    size: 80mm auto;
+    size: auto;
     margin: 0mm !important;
   }
 
   html, body {
-    width: 80mm !important;
-    max-width: 80mm !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;

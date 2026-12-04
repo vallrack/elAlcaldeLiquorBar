@@ -57,6 +57,8 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { openWaiterShiftInDedicatedWindow } from '@/lib/printer';
+import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
+import { loadPrinterSettings } from '@/lib/printerSettings';
 import { extractWaiterContributions, WaiterSaleInput } from '@/lib/waiterSales';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
 
@@ -163,6 +165,15 @@ export default function PedidosPage() {
 
   // Turno y ventas del Toma Pedidos
   const [showShiftModal, setShowShiftModal] = useState(false);
+  const [printerModalOpen, setPrinterModalOpen] = useState(false);
+  const [printerWidthLabel, setPrinterWidthLabel] = useState('58mm');
+
+  useEffect(() => {
+    setPrinterWidthLabel(loadPrinterSettings().paperWidth);
+    const sync = () => setPrinterWidthLabel(loadPrinterSettings().paperWidth);
+    window.addEventListener('alb-printer-settings-changed', sync);
+    return () => window.removeEventListener('alb-printer-settings-changed', sync);
+  }, []);
   const [loadingShiftData, setLoadingShiftData] = useState(false);
   const [shiftTab, setShiftTab] = useState<'stats' | 'calculator' | 'orders'>('stats');
   const [statsProductMetric, setStatsProductMetric] = useState<'revenue' | 'qty'>('revenue');
@@ -900,6 +911,15 @@ export default function PedidosPage() {
                   +${waiterShiftMetrics.totalPendingSold.toLocaleString('es-CO')} pend.
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrinterModalOpen(true)}
+              className="text-[10px] sm:text-[11px] px-2 sm:px-2.5 py-1 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center gap-1 shrink-0"
+              title="Configurar impresora térmica (58mm / 80mm)"
+            >
+              <Printer className="w-3 h-3 text-cyan-400 shrink-0" />
+              <span className="hidden sm:inline">{printerWidthLabel}</span>
             </button>
           </div>
 
@@ -1889,6 +1909,10 @@ export default function PedidosPage() {
           setScannedInfo(null);
           showToast(`+ ${quantity}× ${prod.name}`);
         }}
+      />
+      <PrinterSettingsModal
+        open={printerModalOpen}
+        onClose={() => setPrinterModalOpen(false)}
       />
     </SidebarLayout>
   );

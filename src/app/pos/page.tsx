@@ -22,7 +22,9 @@ import {
   enqueueOfflineOrder,
   flushOfflineOrders,
 } from '@/lib/offlineQueue';
-import { printThermalReceipt, openCashCloseInDedicatedWindow, ReceiptData } from '@/lib/printer';
+import { printThermalReceipt, openCashCloseInDedicatedWindow, getPrintMethodLabel, ReceiptData } from '@/lib/printer';
+import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
+import { loadPrinterSettings } from '@/lib/printerSettings';
 import {
   autoCloseExpiredCashSessions,
   getCashAutoCloseSettings,
@@ -233,6 +235,8 @@ export default function POSPage() {
   const [autoCloseBanner, setAutoCloseBanner] = useState<string | null>(null);
   const [closeCashModalOpen, setCloseCashModalOpen] = useState(false);
   const [openCashModalOpen, setOpenCashModalOpen] = useState(false);
+  const [printerModalOpen, setPrinterModalOpen] = useState(false);
+  const [printerWidthLabel, setPrinterWidthLabel] = useState('58mm');
   const [closeActualCash, setCloseActualCash] = useState('');
   const [closeCashNotes, setCloseCashNotes] = useState('');
   const [openInitialCash, setOpenInitialCash] = useState('');
@@ -414,6 +418,9 @@ export default function POSPage() {
   /* ── Bootstrap ─────────────────────────────────────────────────────────── */
   useEffect(() => {
     setIsOnline(navigator.onLine);
+    setPrinterWidthLabel(loadPrinterSettings().paperWidth);
+    const handlePrinterChange = () => setPrinterWidthLabel(loadPrinterSettings().paperWidth);
+    window.addEventListener('alb-printer-settings-changed', handlePrinterChange);
 
     const handleOnline = async () => {
       setIsOnline(true);
@@ -505,6 +512,7 @@ export default function POSPage() {
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('alb-printer-settings-changed', handlePrinterChange);
       supabase.removeChannel(channel);
       clearInterval(poll);
       clearInterval(autoClosePoll);
@@ -722,7 +730,7 @@ export default function POSPage() {
 
       setTimeout(async () => {
         const result = await printThermalReceipt(receipt);
-        setPrintMethod(result.method === 'escpos_local' ? '🖨️ Impresora Térmica' : '🌐 Respaldo Navegador');
+        setPrintMethod(getPrintMethodLabel(result.method));
       }, 150);
     } catch (err: unknown) {
       alert(`Error al cobrar: ${(err as Error).message}`);
@@ -1294,6 +1302,16 @@ export default function POSPage() {
                 ¡{totalNewAlerts} pedido(s) nuevo(s) en mesa!
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setPrinterModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-bold text-slate-200"
+              title="Configurar impresora térmica (58mm / 80mm / USB / Bluetooth)"
+            >
+              <Printer className="w-3.5 h-3.5 text-cyan-400" />
+              Impresora ({printerWidthLabel})
+            </button>
 
             <button
               type="button"
@@ -2434,6 +2452,10 @@ export default function POSPage() {
           }}
         />
       )}
+      <PrinterSettingsModal
+        open={printerModalOpen}
+        onClose={() => setPrinterModalOpen(false)}
+      />
     </SidebarLayout>
   );
 }

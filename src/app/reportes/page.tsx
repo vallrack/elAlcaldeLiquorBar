@@ -34,6 +34,8 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { printFullCashSessionClose } from '@/lib/printer';
+import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
+import { loadPrinterSettings } from '@/lib/printerSettings';
 import {
   buildWaiterLeaderboard,
   WaiterLeaderboardRow,
@@ -275,6 +277,15 @@ export default function ReportesPage() {
   const [waiterLeaderboard, setWaiterLeaderboard] = useState<WaiterLeaderboardRow[]>([]);
   const [loadingWaiters, setLoadingWaiters] = useState(true);
   const [expandedWaiterId, setExpandedWaiterId] = useState<string | null>(null);
+  const [printerModalOpen, setPrinterModalOpen] = useState(false);
+  const [printerWidthLabel, setPrinterWidthLabel] = useState('58mm');
+
+  useEffect(() => {
+    setPrinterWidthLabel(loadPrinterSettings().paperWidth);
+    const sync = () => setPrinterWidthLabel(loadPrinterSettings().paperWidth);
+    window.addEventListener('alb-printer-settings-changed', sync);
+    return () => window.removeEventListener('alb-printer-settings-changed', sync);
+  }, []);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
   const { can } = useRolePermissions(profile?.role);
@@ -962,13 +973,23 @@ export default function ReportesPage() {
               Total de ventas, facturas, pedidos anulados y eliminados
             </p>
           </div>
-          <button
-            onClick={() => loadAll(dateFrom, dateTo)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
-          >
-            <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
-            Actualizar
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPrinterModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
+            >
+              <Printer className="w-3.5 h-3.5 text-cyan-400" />
+              Impresora ({printerWidthLabel})
+            </button>
+            <button
+              onClick={() => loadAll(dateFrom, dateTo)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
+              Actualizar
+            </button>
+          </div>
         </div>
 
         {loadError && (
@@ -1981,6 +2002,10 @@ export default function ReportesPage() {
           </div>
         )}
       </div>
+      <PrinterSettingsModal
+        open={printerModalOpen}
+        onClose={() => setPrinterModalOpen(false)}
+      />
     </SidebarLayout>
   );
 }

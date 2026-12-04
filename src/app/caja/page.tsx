@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { openCashCloseInDedicatedWindow, printFullCashSessionClose } from '@/lib/printer';
+import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
+import { loadPrinterSettings } from '@/lib/printerSettings';
 import {
   buildWaiterLeaderboard,
   WaiterLeaderboardRow,
@@ -298,6 +300,15 @@ export default function CajaPage() {
   });
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [printerModalOpen, setPrinterModalOpen] = useState(false);
+  const [printerWidthLabel, setPrinterWidthLabel] = useState('58mm');
+
+  useEffect(() => {
+    setPrinterWidthLabel(loadPrinterSettings().paperWidth);
+    const sync = () => setPrinterWidthLabel(loadPrinterSettings().paperWidth);
+    window.addEventListener('alb-printer-settings-changed', sync);
+    return () => window.removeEventListener('alb-printer-settings-changed', sync);
+  }, []);
 
   // Tabs
   const [tab, setTab] = useState<'turno' | 'historial'>('turno');
@@ -720,16 +731,26 @@ export default function CajaPage() {
             <Coins className="w-6 h-6 text-orange-400 shrink-0" />
             <h1 className="text-lg sm:text-xl font-extrabold text-amber-400">Control de Caja</h1>
           </div>
-          {session && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={scrollToCloseForm}
-              className="flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black shadow-lg shadow-rose-700/30 transition-all"
+              onClick={() => setPrinterModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
             >
-              <Lock className="w-3.5 h-3.5" />
-              Cerrar Caja Ahora
+              <Printer className="w-3.5 h-3.5 text-cyan-400" />
+              Impresora ({printerWidthLabel})
             </button>
-          )}
+            {session && (
+              <button
+                type="button"
+                onClick={scrollToCloseForm}
+                className="flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black shadow-lg shadow-rose-700/30 transition-all"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Cerrar Caja Ahora
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Horario de cierre automático */}
@@ -1418,6 +1439,10 @@ export default function CajaPage() {
           </div>
         </div>
       )}
+      <PrinterSettingsModal
+        open={printerModalOpen}
+        onClose={() => setPrinterModalOpen(false)}
+      />
     </SidebarLayout>
   );
 }
