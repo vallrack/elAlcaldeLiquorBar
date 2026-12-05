@@ -911,6 +911,76 @@ export default function ReportesPage() {
     return map;
   }, [auditLogs]);
 
+  const availableWaiterDates = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const w of waiterLeaderboard) {
+      for (const c of w.contributions) {
+        const dStr = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
+        map.set(dStr, (map.get(dStr) ?? 0) + (c.status === 'completed' ? c.totalWithTip : 0));
+      }
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([date, total]) => ({ date, total }));
+  }, [waiterLeaderboard]);
+
+  const displayedWaiterLeaderboard = useMemo(() => {
+    if (waiterDateFilter === 'ALL') return waiterLeaderboard;
+    return waiterLeaderboard
+      .map((w) => {
+        const dayContribs = w.contributions.filter(
+          (c) => toBogotaDateStr(new Date(c.completedAt ?? c.createdAt)) === waiterDateFilter
+        );
+        if (dayContribs.length === 0) return null;
+        let completedTotal = 0;
+        let completedNet = 0;
+        let completedTips = 0;
+        let completedCount = 0;
+        let pendingTotal = 0;
+        let pendingCount = 0;
+        let itemsSoldCount = 0;
+        const tablesSet = new Set<string>();
+        for (const c of dayContribs) {
+          tablesSet.add(c.tableRef);
+          if (c.status === 'completed') {
+            completedTotal += c.totalWithTip;
+            completedNet += c.netSalesAmount;
+            completedTips += c.tipShare;
+            completedCount += 1;
+            itemsSoldCount += c.items.reduce((acc, it) => acc + Number(it.quantity ?? 0), 0);
+          } else if (c.status === 'pending') {
+            pendingTotal += c.totalWithTip;
+            pendingCount += 1;
+          }
+        }
+        return {
+          ...w,
+          completedTotal,
+          completedNet,
+          completedTips,
+          completedCount,
+          pendingTotal,
+          pendingCount,
+          itemsSoldCount,
+          tablesServed: Array.from(tablesSet),
+          contributions: dayContribs,
+        };
+      })
+      .filter((w): w is WaiterLeaderboardRow => Boolean(w))
+      .sort((a, b) => b.completedTotal - a.completedTotal || b.pendingTotal - a.pendingTotal);
+  }, [waiterLeaderboard, waiterDateFilter]);
+
+  function formatSpanishDate(ymd: string): string {
+    const [y, m, d] = ymd.split('-').map(Number);
+    if (!y || !m || !d) return ymd;
+    return new Date(y, m - 1, d).toLocaleDateString('es-CO', {
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  }
+
   // ─── Preset handler ───────────────────────────────────────────────────────
 
   function applyPreset(p: Preset) {
@@ -1025,76 +1095,6 @@ export default function ReportesPage() {
   ];
 
   const cancelledPlusDeletedCount = cancelledSales.length + deletedOrdersAudit.length;
-
-  const availableWaiterDates = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const w of waiterLeaderboard) {
-      for (const c of w.contributions) {
-        const dStr = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
-        map.set(dStr, (map.get(dStr) ?? 0) + (c.status === 'completed' ? c.totalWithTip : 0));
-      }
-    }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => b.localeCompare(a))
-      .map(([date, total]) => ({ date, total }));
-  }, [waiterLeaderboard]);
-
-  const displayedWaiterLeaderboard = useMemo(() => {
-    if (waiterDateFilter === 'ALL') return waiterLeaderboard;
-    return waiterLeaderboard
-      .map((w) => {
-        const dayContribs = w.contributions.filter(
-          (c) => toBogotaDateStr(new Date(c.completedAt ?? c.createdAt)) === waiterDateFilter
-        );
-        if (dayContribs.length === 0) return null;
-        let completedTotal = 0;
-        let completedNet = 0;
-        let completedTips = 0;
-        let completedCount = 0;
-        let pendingTotal = 0;
-        let pendingCount = 0;
-        let itemsSoldCount = 0;
-        const tablesSet = new Set<string>();
-        for (const c of dayContribs) {
-          tablesSet.add(c.tableRef);
-          if (c.status === 'completed') {
-            completedTotal += c.totalWithTip;
-            completedNet += c.netSalesAmount;
-            completedTips += c.tipShare;
-            completedCount += 1;
-            itemsSoldCount += c.items.reduce((acc, it) => acc + Number(it.quantity ?? 0), 0);
-          } else if (c.status === 'pending') {
-            pendingTotal += c.totalWithTip;
-            pendingCount += 1;
-          }
-        }
-        return {
-          ...w,
-          completedTotal,
-          completedNet,
-          completedTips,
-          completedCount,
-          pendingTotal,
-          pendingCount,
-          itemsSoldCount,
-          tablesServed: Array.from(tablesSet),
-          contributions: dayContribs,
-        };
-      })
-      .filter((w): w is WaiterLeaderboardRow => Boolean(w))
-      .sort((a, b) => b.completedTotal - a.completedTotal || b.pendingTotal - a.pendingTotal);
-  }, [waiterLeaderboard, waiterDateFilter]);
-
-  function formatSpanishDate(ymd: string): string {
-    const [y, m, d] = ymd.split('-').map(Number);
-    if (!y || !m || !d) return ymd;
-    return new Date(y, m - 1, d).toLocaleDateString('es-CO', {
-      weekday: 'short',
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    });
-  }
 
   return (
     <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
