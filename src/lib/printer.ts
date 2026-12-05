@@ -284,11 +284,11 @@ export function generateThermalReceiptHtml(
         : isPreCuenta
         ? `
       <div class="row small">
-        <span class="item-col-name">Prop. sug. (5%):</span>
+        <span class="item-col-name">Prop. opcional (5%):</span>
         <span class="item-col-price">+${fmt(Math.round(data.subtotal * 0.05))}</span>
       </div>
       <div class="row text-bold small">
-        <span class="item-col-name">Total c/prop. (5%):</span>
+        <span class="item-col-name">Total c/prop. opc.:</span>
         <span class="item-col-price">${fmt(data.subtotal + Math.round(data.subtotal * 0.05))}</span>
       </div>
     `

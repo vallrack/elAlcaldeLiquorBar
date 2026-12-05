@@ -167,6 +167,7 @@ export default function PedidosPage() {
   // Turno y ventas del Toma Pedidos
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [canPrintTickets, setCanPrintTickets] = useState(false);
+  const [canConfigPrinter, setCanConfigPrinter] = useState(false);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [printerWidthLabel, setPrinterWidthLabel] = useState('58mm');
 
@@ -580,6 +581,7 @@ export default function PedidosPage() {
         return;
       }
       setCanPrintTickets(hasPermission(permMap, prof?.role, 'imprimir_tickets'));
+      setCanConfigPrinter(hasPermission(permMap, prof?.role, 'configurar_impresora'));
 
       const saved = await loadActiveCart();
       if (saved.length) setCart(saved);
@@ -960,12 +962,12 @@ export default function PedidosPage() {
                 </span>
               )}
             </button>
-            {isAdmin && (
+            {canConfigPrinter && (
               <button
                 type="button"
                 onClick={() => setPrinterModalOpen(true)}
                 className="text-[10px] sm:text-[11px] px-2 sm:px-2.5 py-1 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center gap-1 shrink-0"
-                title="Configurar impresora térmica (58mm / 80mm) — Solo Admin"
+                title="Configurar impresora térmica (58mm / 80mm)"
               >
                 <Printer className="w-3 h-3 text-cyan-400 shrink-0" />
                 <span className="hidden sm:inline">{printerWidthLabel}</span>
@@ -1983,7 +1985,7 @@ export default function PedidosPage() {
           showToast(`+ ${quantity}× ${prod.name}`);
         }}
       />
-      {isAdmin && (
+      {canConfigPrinter && (
         <PrinterSettingsModal
           open={printerModalOpen}
           onClose={() => setPrinterModalOpen(false)}
@@ -2120,7 +2122,7 @@ function ComandaPanel({
             <div className="flex items-center justify-between text-[11px] text-slate-400">
               <span className="flex items-center gap-1 font-semibold">
                 <HeartHandshake className="w-3.5 h-3.5 text-emerald-400" />
-                Propina (5% de la venta)
+                Propina (opcional)
               </span>
               <div className="flex gap-1">
                 <button

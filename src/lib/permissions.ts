@@ -103,14 +103,14 @@ export const PERMISSION_DEFINITIONS: PermissionMeta[] = [
   },
   {
     key: 'imprimir_tickets',
-    label: 'Imprimir Comandas / Turnos',
-    description: 'Permite al Toma Pedidos imprimir comprobantes o reportes de turno.',
+    label: 'Imprimir Recibos / Comandas / Turnos',
+    description: 'Controla si este rol puede imprimir tirillas, cuentas o reportes térmicos.',
     category: 'acciones',
   },
   {
     key: 'configurar_impresora',
     label: 'Configurar Impresora Térmica',
-    description: 'Solo Super Admin y Admin deben cambiar ancho, USB/Bluetooth o tipo de impresora.',
+    description: 'Permite cambiar ancho (58mm/80mm), USB/Bluetooth y ajustes de impresora.',
     category: 'acciones',
   },
 ];

@@ -308,6 +308,8 @@ export default function POSPage() {
   const { can } = useRolePermissions(profile?.role);
   const canVoidSale = can('anular_facturas');
   const canDeleteSale = can('eliminar_facturas');
+  const canConfigPrinter = can('configurar_impresora');
+  const canPrintTickets = can('imprimir_tickets');
   const subtotal = cart.reduce((acc, it) => acc + it.price * it.quantity, 0);
   const netTotal = Math.max(0, subtotal - Number(discount || 0)) + Number(tipAmount || 0);
   const changePreview =
@@ -548,6 +550,7 @@ export default function POSPage() {
         );
         await fetchActiveSession();
       }
+      setSummaryTick((t) => t + 1);
     }, 60_000);
 
     return () => {
@@ -803,10 +806,12 @@ export default function POSPage() {
       setSummaryTick((t) => t + 1);
       await fetchProducts();
 
-      setTimeout(async () => {
-        const result = await printThermalReceipt(receipt);
-        setPrintMethod(getPrintMethodLabel(result.method));
-      }, 150);
+      if (canPrintTickets) {
+        setTimeout(async () => {
+          const result = await printThermalReceipt(receipt);
+          setPrintMethod(getPrintMethodLabel(result.method));
+        }, 150);
+      }
     } catch (err: unknown) {
       alert(`Error al cobrar: ${(err as Error).message}`);
     } finally {
@@ -991,7 +996,9 @@ export default function POSPage() {
       setSummaryTick((t) => t + 1);
 
       await Promise.all([fetchPending(), fetchProducts()]);
-      setTimeout(() => printThermalReceipt(receipt), 150);
+      if (canPrintTickets) {
+        setTimeout(() => printThermalReceipt(receipt), 150);
+      }
     } catch (err: unknown) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const e = err as any;
@@ -1196,19 +1203,20 @@ export default function POSPage() {
     setCloseCashNotes('');
     setAutoCloseBanner(`✓ Turno cerrado correctamente. Diferencia de arqueo: ${fmt(diff)}`);
 
-    // Imprimir comprobante de cierre térmico en ventana emergente
-    openCashCloseInDedicatedWindow({
-      session_id: activeSession.id,
-      opened_at: activeSession.opened_at ? new Date(activeSession.opened_at).toLocaleString('es-CO') : undefined,
-      closed_at: new Date().toLocaleString('es-CO'),
-      cashier_name: profile?.full_name,
-      initial_cash: activeSession.initial_cash,
-      expected_cash: expected,
-      actual_cash: actual,
-      difference: diff,
-      notes: closeCashNotes || undefined,
-      sales_by_method: closePaymentBreakdown,
-    });
+    if (canPrintTickets) {
+      openCashCloseInDedicatedWindow({
+        session_id: activeSession.id,
+        opened_at: activeSession.opened_at ? new Date(activeSession.opened_at).toLocaleString('es-CO') : undefined,
+        closed_at: new Date().toLocaleString('es-CO'),
+        cashier_name: profile?.full_name,
+        initial_cash: activeSession.initial_cash,
+        expected_cash: expected,
+        actual_cash: actual,
+        difference: diff,
+        notes: closeCashNotes || undefined,
+        sales_by_method: closePaymentBreakdown,
+      });
+    }
 
     await fetchActiveSession();
   }
@@ -1424,12 +1432,12 @@ export default function POSPage() {
               </button>
             )}
 
-            {isAdmin && (
+            {canConfigPrinter && (
               <button
                 type="button"
                 onClick={() => setPrinterModalOpen(true)}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-bold text-slate-200"
-                title="Configurar impresora térmica (58mm / 80mm / USB / Bluetooth) — Solo Admin"
+                title="Configurar impresora térmica (58mm / 80mm / USB / Bluetooth)"
               >
                 <Printer className="w-3.5 h-3.5 text-cyan-400" />
                 Impresora ({printerWidthLabel})
@@ -1446,7 +1454,7 @@ export default function POSPage() {
               Facturas por Mesa
             </button>
 
-            {lastReceipt && (
+            {lastReceipt && canPrintTickets && (
               <button
                 onClick={() => printThermalReceipt(lastReceipt)}
                 className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold"
@@ -1651,12 +1659,12 @@ export default function POSPage() {
 
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-slate-400">Propina (5%):</span>
+                    <span className="text-[11px] text-slate-400">Propina (opc.):</span>
                     <button
                       type="button"
                       onClick={() => setTipAmount(String(Math.round(subtotal * 0.05)))}
                       className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-mono font-bold"
-                      title="Aplicar 5% sobre esta venta"
+                      title="Propina opcional del 5%"
                     >
                       +5%
                     </button>
@@ -1664,7 +1672,7 @@ export default function POSPage() {
                       type="button"
                       onClick={() => setTipAmount(String(Math.round(subtotal * 0.1)))}
                       className="text-[9px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700 font-mono font-bold"
-                      title="Aplicar 10%"
+                      title="Propina opcional del 10%"
                     >
                       +10%
                     </button>
@@ -1673,7 +1681,7 @@ export default function POSPage() {
                         type="button"
                         onClick={() => setTipAmount('')}
                         className="text-[9px] px-1 py-0.5 rounded text-rose-400 hover:bg-rose-950/40 font-mono"
-                        title="Quitar propina"
+                        title="Sin propina"
                       >
                         0
                       </button>
@@ -1684,7 +1692,7 @@ export default function POSPage() {
                     min="0"
                     value={tipAmount}
                     onChange={(e) => setTipAmount(e.target.value)}
-                    placeholder="$0"
+                    placeholder="Opcional $0"
                     className="w-24 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-right text-amber-300 font-bold outline-none focus:border-amber-500"
                   />
                 </div>
@@ -1961,16 +1969,18 @@ export default function POSPage() {
                     {expandedTable === group.tableRef && (
                       <div className="border-t border-slate-800 p-2.5 space-y-2 bg-slate-950/40">
                         <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handlePrintTableBill(group.tableRef, group.orders)}
-                            disabled={processing}
-                            className="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5"
-                            title="Imprimir cuenta consolidada de esta mesa"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            Imprimir Cuenta Mesa
-                          </button>
+                          {canPrintTickets && (
+                            <button
+                              type="button"
+                              onClick={() => handlePrintTableBill(group.tableRef, group.orders)}
+                              disabled={processing}
+                              className="flex-1 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                              title="Imprimir cuenta consolidada de esta mesa"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              Imprimir Cuenta Mesa
+                            </button>
+                          )}
                           {group.orders.length > 1 && (
                             <button
                               onClick={() => openPendingCheckout('table', group.tableRef, group.orders)}
@@ -2005,15 +2015,17 @@ export default function POSPage() {
                                   </p>
                                 </div>
                                 <div className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => handlePrintTableBill(`${group.tableRef} (#${ord.invoice_number})`, [ord])}
-                                    disabled={processing}
-                                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
-                                    title="Imprimir comanda de esta mesa"
-                                  >
-                                    <Printer className="w-3.5 h-3.5" />
-                                  </button>
+                                  {canPrintTickets && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePrintTableBill(`${group.tableRef} (#${ord.invoice_number})`, [ord])}
+                                      disabled={processing}
+                                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                                      title="Imprimir comanda de esta mesa"
+                                    >
+                                      <Printer className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   {canVoidSale && (
                                     <button
                                       onClick={() => handleCancelPending(ord)}
@@ -2116,15 +2128,15 @@ export default function POSPage() {
                 />
               </div>
 
-              {/* Propina voluntaria */}
+              {/* Propina voluntaria / opcional */}
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-1.5">
-                  <label className="text-xs font-bold text-slate-300">Propina (5% venta)</label>
+                  <label className="text-xs font-bold text-slate-300">Propina (opcional)</label>
                   <button
                     type="button"
                     onClick={() => setModalTip(String(Math.round(checkoutTarget.subtotal * 0.05)))}
                     className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 font-mono font-bold"
-                    title="Aplicar 5% sobre el valor de la venta"
+                    title="Propina opcional del 5%"
                   >
                     +5%
                   </button>
@@ -2132,7 +2144,7 @@ export default function POSPage() {
                     type="button"
                     onClick={() => setModalTip(String(Math.round(checkoutTarget.subtotal * 0.1)))}
                     className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700 font-mono font-bold"
-                    title="Aplicar 10%"
+                    title="Propina opcional del 10%"
                   >
                     +10%
                   </button>
@@ -2143,7 +2155,7 @@ export default function POSPage() {
                       className="text-[10px] px-1.5 py-0.5 rounded text-rose-400 hover:bg-rose-950/40 font-mono"
                       title="Quitar propina"
                     >
-                      0
+                      Sin propina
                     </button>
                   )}
                 </div>
@@ -2152,7 +2164,7 @@ export default function POSPage() {
                   min="0"
                   value={modalTip}
                   onChange={(e) => setModalTip(e.target.value)}
-                  placeholder="0"
+                  placeholder="Opcional $0"
                   className="w-32 bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-xs font-mono text-right text-amber-300 font-bold outline-none focus:border-amber-500"
                 />
               </div>
@@ -2626,15 +2638,17 @@ export default function POSPage() {
                         <span className="font-mono font-black text-sm text-emerald-400">
                           {fmt(inv.total ?? inv.subtotal ?? 0)}
                         </span>
-                        <button
-                          type="button"
-                          disabled={processing}
-                          onClick={() => handlePrintCompletedInvoice(inv)}
-                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 disabled:opacity-50"
-                        >
-                          <Printer className="w-3.5 h-3.5" />
-                          Imprimir
-                        </button>
+                        {canPrintTickets && (
+                          <button
+                            type="button"
+                            disabled={processing}
+                            onClick={() => handlePrintCompletedInvoice(inv)}
+                            className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            Imprimir
+                          </button>
+                        )}
                         {canVoidSale && (
                           <button
                             type="button"
@@ -2726,7 +2740,7 @@ export default function POSPage() {
           }}
         />
       )}
-      {isAdmin && (
+      {canConfigPrinter && (
         <PrinterSettingsModal
           open={printerModalOpen}
           onClose={() => setPrinterModalOpen(false)}
@@ -2752,30 +2766,51 @@ function DailySummaryPanel({
 
   useEffect(() => {
     (async () => {
+      // Si no hay turno de caja abierto, el resumen del turno/día arranca en $0 hasta abrir caja
+      if (!sessionId) {
+        setData({
+          total_sales: 0,
+          total_revenue: 0,
+          payment_breakdown: [],
+        });
+        return;
+      }
+
       const today = getBogotaToday();
       const primary = await supabase
         .from('sales')
-        .select('total, subtotal, payment_method, payment_breakdown, status, completed_at, created_at')
-        .gte('created_at', `${today}T00:00:00-05:00`)
+        .select('total, subtotal, payment_method, payment_breakdown, status, completed_at, paid_at, created_at')
+        .eq('cash_session_id', sessionId)
         .limit(500);
 
       let rawSales = primary.data as
-        | { total: number | null; subtotal: number | null; payment_method: string | null; payment_breakdown?: PaymentSplitItem[] | null; status: string }[]
+        | {
+            total: number | null;
+            subtotal: number | null;
+            payment_method: string | null;
+            payment_breakdown?: PaymentSplitItem[] | null;
+            status: string;
+            completed_at?: string | null;
+            paid_at?: string | null;
+            created_at: string;
+          }[]
         | null;
       if (primary.error) {
         const fb = await supabase
           .from('sales')
-          .select('total, subtotal, payment_method, status, completed_at, created_at')
-          .gte('created_at', `${today}T00:00:00-05:00`)
+          .select('total, subtotal, payment_method, status, completed_at, paid_at, created_at')
+          .eq('cash_session_id', sessionId)
           .limit(500);
         rawSales = (fb.data ?? []).map((r) => ({ ...r, payment_breakdown: null }));
       }
 
-      const sales = (rawSales ?? []).filter((s) =>
-        ['completada', 'paid', 'completed'].includes(String(s.status))
-      );
-
-      if (!sales) return;
+      const sales = (rawSales ?? []).filter((s) => {
+        if (!['completada', 'paid', 'completed'].includes(String(s.status))) return false;
+        const ts = s.completed_at ?? s.paid_at ?? s.created_at;
+        if (!ts) return false;
+        const dStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date(ts));
+        return dStr === today;
+      });
 
       const breakdown = new Map<string, { count: number; total: number }>();
       let totalRevenue = 0;
@@ -2824,13 +2859,17 @@ function DailySummaryPanel({
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-3 shrink-0">
       <h3 className="font-bold text-xs text-slate-200 flex items-center justify-between">
         <span className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-brand-400" />
-          Resumen del Día
+          <span className={`w-2 h-2 rounded-full ${sessionId ? 'bg-brand-400' : 'bg-slate-600'}`} />
+          Resumen del Turno / Día
         </span>
         {data && <span className="text-[11px] font-mono text-amber-400">{data.total_sales} ventas · {fmt(data.total_revenue)}</span>}
       </h3>
 
-      {!data ? (
+      {!sessionId ? (
+        <p className="text-[11px] text-slate-500">
+          Sin turno abierto — abre caja para iniciar el conteo desde $0.
+        </p>
+      ) : !data ? (
         <div className="h-12 bg-slate-800 rounded-lg animate-pulse" />
       ) : data.payment_breakdown.length > 0 ? (
         <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">

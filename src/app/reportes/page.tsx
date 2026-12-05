@@ -295,6 +295,8 @@ export default function ReportesPage() {
   const [waiterLeaderboard, setWaiterLeaderboard] = useState<WaiterLeaderboardRow[]>([]);
   const [loadingWaiters, setLoadingWaiters] = useState(true);
   const [expandedWaiterId, setExpandedWaiterId] = useState<string | null>(null);
+  const [waiterDateFilter, setWaiterDateFilter] = useState<string>('ALL');
+  const [openWaiterDates, setOpenWaiterDates] = useState<Record<string, boolean>>({});
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [printerWidthLabel, setPrinterWidthLabel] = useState('58mm');
 
@@ -311,6 +313,7 @@ export default function ReportesPage() {
   const canVoidSale = can('anular_facturas');
   const canDeleteSale = can('eliminar_facturas');
   const canViewWaiters = can('ver_ventas_meseros');
+  const canConfigPrinter = can('configurar_impresora');
 
   // ─── Auth ────────────────────────────────────────────────────────────────
 
@@ -1023,6 +1026,76 @@ export default function ReportesPage() {
 
   const cancelledPlusDeletedCount = cancelledSales.length + deletedOrdersAudit.length;
 
+  const availableWaiterDates = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const w of waiterLeaderboard) {
+      for (const c of w.contributions) {
+        const dStr = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
+        map.set(dStr, (map.get(dStr) ?? 0) + (c.status === 'completed' ? c.totalWithTip : 0));
+      }
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => b.localeCompare(a))
+      .map(([date, total]) => ({ date, total }));
+  }, [waiterLeaderboard]);
+
+  const displayedWaiterLeaderboard = useMemo(() => {
+    if (waiterDateFilter === 'ALL') return waiterLeaderboard;
+    return waiterLeaderboard
+      .map((w) => {
+        const dayContribs = w.contributions.filter(
+          (c) => toBogotaDateStr(new Date(c.completedAt ?? c.createdAt)) === waiterDateFilter
+        );
+        if (dayContribs.length === 0) return null;
+        let completedTotal = 0;
+        let completedNet = 0;
+        let completedTips = 0;
+        let completedCount = 0;
+        let pendingTotal = 0;
+        let pendingCount = 0;
+        let itemsSoldCount = 0;
+        const tablesSet = new Set<string>();
+        for (const c of dayContribs) {
+          tablesSet.add(c.tableRef);
+          if (c.status === 'completed') {
+            completedTotal += c.totalWithTip;
+            completedNet += c.netSalesAmount;
+            completedTips += c.tipShare;
+            completedCount += 1;
+            itemsSoldCount += c.items.reduce((acc, it) => acc + Number(it.quantity ?? 0), 0);
+          } else if (c.status === 'pending') {
+            pendingTotal += c.totalWithTip;
+            pendingCount += 1;
+          }
+        }
+        return {
+          ...w,
+          completedTotal,
+          completedNet,
+          completedTips,
+          completedCount,
+          pendingTotal,
+          pendingCount,
+          itemsSoldCount,
+          tablesServed: Array.from(tablesSet),
+          contributions: dayContribs,
+        };
+      })
+      .filter((w): w is WaiterLeaderboardRow => Boolean(w))
+      .sort((a, b) => b.completedTotal - a.completedTotal || b.pendingTotal - a.pendingTotal);
+  }, [waiterLeaderboard, waiterDateFilter]);
+
+  function formatSpanishDate(ymd: string): string {
+    const [y, m, d] = ymd.split('-').map(Number);
+    if (!y || !m || !d) return ymd;
+    return new Date(y, m - 1, d).toLocaleDateString('es-CO', {
+      weekday: 'short',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  }
+
   return (
     <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
       <div className="p-4 md:p-6 space-y-5 max-w-7xl w-full mx-auto">
@@ -1104,12 +1177,12 @@ export default function ReportesPage() {
               {exportingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
               <span>{exportingExcel ? 'Exportando…' : 'Exportar Excel'}</span>
             </button>
-            {isAdmin && (
+            {canConfigPrinter && (
               <button
                 type="button"
                 onClick={() => setPrinterModalOpen(true)}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
-                title="Configurar impresora térmica — Solo Admin"
+                title="Configurar impresora térmica"
               >
                 <Printer className="w-3.5 h-3.5 text-cyan-400" />
                 Impresora ({printerWidthLabel})
@@ -1329,42 +1402,60 @@ export default function ReportesPage() {
               <StatCard
                 icon={<Users className="w-4 h-4 text-cyan-400" />}
                 label="Tomadores activos"
-                value={String(waiterLeaderboard.length)}
+                value={String(displayedWaiterLeaderboard.length)}
                 accent="bg-cyan-500/10"
               />
               <StatCard
                 icon={<DollarSign className="w-4 h-4 text-emerald-400" />}
                 label="Total vendido (cobrado)"
-                value={fmt(waiterLeaderboard.reduce((s, w) => s + w.completedTotal, 0))}
+                value={fmt(displayedWaiterLeaderboard.reduce((s, w) => s + w.completedTotal, 0))}
                 accent="bg-emerald-500/10"
               />
               <StatCard
                 icon={<Clock className="w-4 h-4 text-amber-400" />}
                 label="Pendiente en mesas"
-                value={fmt(waiterLeaderboard.reduce((s, w) => s + w.pendingTotal, 0))}
+                value={fmt(displayedWaiterLeaderboard.reduce((s, w) => s + w.pendingTotal, 0))}
                 accent="bg-amber-500/10"
               />
               <StatCard
                 icon={<Coins className="w-4 h-4 text-sky-400" />}
                 label="Propinas cobradas"
-                value={fmt(waiterLeaderboard.reduce((s, w) => s + w.completedTips, 0))}
+                value={fmt(displayedWaiterLeaderboard.reduce((s, w) => s + w.completedTips, 0))}
                 accent="bg-sky-500/10"
               />
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Users className="w-4 h-4 text-cyan-400" />
                   <div>
                     <h2 className="font-bold text-sm text-slate-200">
-                      Ventas por Tomador de Pedidos ({dateFrom} → {dateTo})
+                      Ventas por Tomador de Pedidos ({waiterDateFilter === 'ALL' ? `${dateFrom} → ${dateTo}` : formatSpanishDate(waiterDateFilter)})
                     </h2>
                     <p className="text-[11px] text-slate-400">
-                      Cuando varios tomadores atienden la misma mesa, cada uno recibe el valor exacto de sus productos y propina proporcional.
+                      Filtra por una fecha específica o despliega cada persona para ver el detalle agrupado día a día.
                     </p>
                   </div>
                 </div>
+
+                {availableWaiterDates.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <select
+                      value={waiterDateFilter}
+                      onChange={(e) => setWaiterDateFilter(e.target.value)}
+                      className="bg-slate-950 border border-cyan-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 outline-none focus:border-cyan-400"
+                    >
+                      <option value="ALL">Todas las fechas ({availableWaiterDates.length} días)</option>
+                      {availableWaiterDates.map((d) => (
+                        <option key={d.date} value={d.date}>
+                          {formatSpanishDate(d.date)} · {fmt(d.total)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
 
               {loadingWaiters ? (
@@ -1373,14 +1464,38 @@ export default function ReportesPage() {
                     <Skeleton key={i} className="h-12" />
                   ))}
                 </div>
-              ) : waiterLeaderboard.length === 0 ? (
+              ) : displayedWaiterLeaderboard.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-500">
-                  No hay pedidos registrados en este período.
+                  No hay pedidos registrados en este período / fecha.
                 </div>
               ) : (
                 <div className="divide-y divide-slate-800">
-                  {waiterLeaderboard.map((w, idx) => {
+                  {displayedWaiterLeaderboard.map((w, idx) => {
                     const expanded = expandedWaiterId === w.waiterId;
+                    // Agrupar las órdenes de este tomador por fecha (Bogotá)
+                    const byDateMap = new Map<string, typeof w.contributions>();
+                    for (const c of w.contributions) {
+                      const dKey = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
+                      if (!byDateMap.has(dKey)) byDateMap.set(dKey, []);
+                      byDateMap.get(dKey)!.push(c);
+                    }
+                    const dateGroups = Array.from(byDateMap.entries())
+                      .sort(([a], [b]) => b.localeCompare(a))
+                      .map(([dKey, list]) => ({
+                        date: dKey,
+                        items: list.sort(
+                          (a, b) =>
+                            new Date(b.completedAt ?? b.createdAt).getTime() -
+                            new Date(a.completedAt ?? a.createdAt).getTime()
+                        ),
+                        completedSum: list
+                          .filter((x) => x.status === 'completed')
+                          .reduce((acc, x) => acc + x.totalWithTip, 0),
+                        tipsSum: list
+                          .filter((x) => x.status === 'completed')
+                          .reduce((acc, x) => acc + x.tipShare, 0),
+                      }));
+
                     return (
                       <div key={w.waiterId} className="bg-slate-900/60">
                         <button
@@ -1397,6 +1512,9 @@ export default function ReportesPage() {
                                 <span className="font-bold text-sm text-slate-100">{w.waiterName}</span>
                                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400 uppercase font-bold">
                                   {w.role === 'toma_pedidos' ? 'Tomador' : w.role}
+                                </span>
+                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 font-semibold">
+                                  {dateGroups.length} {dateGroups.length === 1 ? 'fecha' : 'fechas'}
                                 </span>
                               </div>
                               <p className="text-[11px] text-slate-400 mt-0.5">
@@ -1432,46 +1550,92 @@ export default function ReportesPage() {
                         </button>
 
                         {expanded && (
-                          <div className="px-4 pb-4 pt-1 bg-slate-950/60 border-t border-slate-800/70 space-y-2">
-                            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider pt-2">
-                              Detalle de órdenes ({w.contributions.length})
-                            </p>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-72 overflow-y-auto">
-                              {w.contributions.map((c) => (
-                                <div
-                                  key={`${c.saleId}-${c.waiterId}`}
-                                  className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs flex items-start justify-between gap-2"
-                                >
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                      <span className="font-mono font-bold text-amber-400">#{c.invoiceNumber}</span>
-                                      <span className="text-slate-200 font-semibold truncate">{c.tableRef}</span>
-                                      <span
-                                        className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${
-                                          c.status === 'completed'
-                                            ? 'bg-emerald-500/15 text-emerald-300'
-                                            : 'bg-amber-500/15 text-amber-300'
-                                        }`}
-                                      >
-                                        {c.status === 'completed' ? 'Cobrada' : 'Pendiente'}
+                          <div className="px-4 pb-4 pt-2 bg-slate-950/60 border-t border-slate-800/70 space-y-2.5">
+                            {dateGroups.map((dg, dIdx) => {
+                              const dateKey = `${w.waiterId}::${dg.date}`;
+                              const isDateOpen = openWaiterDates[dateKey] ?? (dIdx === 0 || waiterDateFilter !== 'ALL');
+                              return (
+                                <div key={dg.date} className="border border-slate-800 rounded-xl overflow-hidden bg-slate-900/70">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setOpenWaiterDates((prev) => ({
+                                        ...prev,
+                                        [dateKey]: !isDateOpen,
+                                      }))
+                                    }
+                                    className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-800/60 text-left transition-colors"
+                                  >
+                                    <div className="flex items-center gap-2">
+                                      <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+                                      <span className="text-xs font-bold text-slate-100 capitalize">
+                                        {formatSpanishDate(dg.date)}
                                       </span>
-                                      {c.isSharedTable && (
-                                        <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold">
-                                          Mesa compartida
+                                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-semibold">
+                                        {dg.items.length} orden(es)
+                                      </span>
+                                      {dg.tipsSum > 0 && (
+                                        <span className="text-[10px] text-sky-300 font-mono">
+                                          · Prop: {fmt(dg.tipsSum)}
                                         </span>
                                       )}
                                     </div>
-                                    <p className="text-[10px] text-slate-500 mt-0.5">
-                                      {new Date(c.completedAt ?? c.createdAt).toLocaleString('es-CO')}
-                                      {c.tipShare > 0 ? ` · Propina: ${fmt(c.tipShare)}` : ''}
-                                    </p>
-                                  </div>
-                                  <span className="font-mono font-black text-slate-100 shrink-0">
-                                    {fmt(c.totalWithTip)}
-                                  </span>
+                                    <div className="flex items-center gap-2">
+                                      <span className="text-xs font-mono font-black text-emerald-400">
+                                        {fmt(dg.completedSum)}
+                                      </span>
+                                      {isDateOpen ? (
+                                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                                      ) : (
+                                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                                      )}
+                                    </div>
+                                  </button>
+
+                                  {isDateOpen && (
+                                    <div className="p-2.5 border-t border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-2 max-h-72 overflow-y-auto bg-slate-950/60">
+                                      {dg.items.map((c) => (
+                                        <div
+                                          key={`${c.saleId}-${c.waiterId}`}
+                                          className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs flex items-start justify-between gap-2"
+                                        >
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="font-mono font-bold text-amber-400">#{c.invoiceNumber}</span>
+                                              <span className="text-slate-200 font-semibold truncate">{c.tableRef}</span>
+                                              <span
+                                                className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${
+                                                  c.status === 'completed'
+                                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                                    : 'bg-amber-500/15 text-amber-300'
+                                                }`}
+                                              >
+                                                {c.status === 'completed' ? 'Cobrada' : 'Pendiente'}
+                                              </span>
+                                              {c.isSharedTable && (
+                                                <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold">
+                                                  Mesa compartida
+                                                </span>
+                                              )}
+                                            </div>
+                                            <p className="text-[10px] text-slate-500 mt-0.5">
+                                              {new Date(c.completedAt ?? c.createdAt).toLocaleTimeString('es-CO', {
+                                                hour: '2-digit',
+                                                minute: '2-digit',
+                                              })}
+                                              {c.tipShare > 0 ? ` · Propina: ${fmt(c.tipShare)}` : ''}
+                                            </p>
+                                          </div>
+                                          <span className="font-mono font-black text-slate-100 shrink-0">
+                                            {fmt(c.totalWithTip)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
                                 </div>
-                              ))}
-                            </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -2135,7 +2299,7 @@ export default function ReportesPage() {
           </div>
         )}
       </div>
-      {isAdmin && (
+      {canConfigPrinter && (
         <PrinterSettingsModal
           open={printerModalOpen}
           onClose={() => setPrinterModalOpen(false)}

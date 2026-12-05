@@ -217,7 +217,7 @@ export default function ConfiguracionPage() {
     : CONFIGURABLE_ROLES.filter((r) => r.key !== 'admin');
 
   function togglePerm(role: ConfigurableRole, key: PermissionKey) {
-    if (key === 'configurar_impresora' && role !== 'admin') return;
+    if (!isSuperAdmin && key === 'configurar_impresora') return;
     if (!isSuperAdmin && role === 'admin') return;
     setPermMsg(null);
     setPerms((prev) => ({
@@ -238,11 +238,10 @@ export default function ConfiguracionPage() {
       for (const r of visibleRoles) {
         for (const def of PERMISSION_DEFINITIONS) {
           if (!isSuperAdmin && def.key === 'configurar_impresora') continue;
-          const forcedDisabled = def.key === 'configurar_impresora' && r.key !== 'admin';
           rows.push({
             role: r.key,
             permission_key: def.key,
-            enabled: forcedDisabled ? false : Boolean(perms[r.key]?.[def.key]),
+            enabled: Boolean(perms[r.key]?.[def.key]),
             updated_at: now,
           });
         }
@@ -463,7 +462,7 @@ export default function ConfiguracionPage() {
                     </div>
                     <div className={`grid ${visibleRoles.length === 2 ? 'grid-cols-2' : 'grid-cols-3'} gap-2`}>
                       {visibleRoles.map((r) => {
-                        const lockedPrinter = def.key === 'configurar_impresora' && r.key !== 'admin';
+                        const lockedPrinter = !isSuperAdmin && def.key === 'configurar_impresora';
                         const checked = lockedPrinter ? false : Boolean(perms[r.key]?.[def.key]);
                         return (
                           <button
@@ -479,7 +478,7 @@ export default function ConfiguracionPage() {
                           >
                             <div>{r.label}</div>
                             <div className="text-[9px] mt-0.5">
-                              {lockedPrinter ? '🔒 Solo Admin' : checked ? '✓ Activo' : '✕ Inactivo'}
+                              {lockedPrinter ? '🔒 Solo Super Admin' : checked ? '✓ Activo' : '✕ Inactivo'}
                             </div>
                           </button>
                         );
@@ -512,14 +511,14 @@ export default function ConfiguracionPage() {
                           <p className="text-[11px] text-slate-400">{def.description}</p>
                         </td>
                         {visibleRoles.map((r) => {
-                          const lockedPrinter = def.key === 'configurar_impresora' && r.key !== 'admin';
+                          const lockedPrinter = !isSuperAdmin && def.key === 'configurar_impresora';
                           const checked = lockedPrinter ? false : Boolean(perms[r.key]?.[def.key]);
                           return (
                             <td key={r.key} className="py-3 px-4 text-center">
                               {lockedPrinter ? (
                                 <span
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950 border border-slate-800 text-[10px] text-slate-500"
-                                  title="Solo Super Admin y Admin pueden configurar la impresora"
+                                  title="Solo el Super Admin puede habilitar la configuración de impresora"
                                 >
                                   <Lock className="w-2.5 h-2.5" />
                                   Restringido

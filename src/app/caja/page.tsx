@@ -335,6 +335,8 @@ export default function CajaPage() {
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
   const { can } = useRolePermissions(profile?.role);
   const canViewWaiters = can('ver_ventas_meseros');
+  const canConfigPrinter = can('configurar_impresora');
+  const canPrintTickets = can('imprimir_tickets');
 
   // ─── Auth ────────────────────────────────────────────────────────────────
 
@@ -896,12 +898,12 @@ export default function CajaPage() {
               {exportingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
               <span>{exportingExcel ? 'Exportando…' : 'Exportar Excel'}</span>
             </button>
-            {isAdmin && (
+            {canConfigPrinter && (
               <button
                 type="button"
                 onClick={() => setPrinterModalOpen(true)}
                 className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
-                title="Configurar impresora térmica — Solo Admin"
+                title="Configurar impresora térmica"
               >
                 <Printer className="w-3.5 h-3.5 text-cyan-400" />
                 Impresora ({printerWidthLabel})
@@ -1122,26 +1124,28 @@ export default function CajaPage() {
                     )}
 
                     <div className="mt-4 flex items-center gap-3 print:hidden">
-                      <button
-                        onClick={() =>
-                          openCashCloseInDedicatedWindow({
-                            session_id: closedResult.id,
-                            opened_at: closedResult.opened_at ? new Date(closedResult.opened_at).toLocaleString('es-CO') : undefined,
-                            closed_at: closedResult.closed_at ? new Date(closedResult.closed_at).toLocaleString('es-CO') : undefined,
-                            cashier_name: profile?.full_name,
-                            initial_cash: closedResult.initial_cash,
-                            expected_cash: closedResult.expected_cash ?? 0,
-                            actual_cash: closedResult.actual_cash ?? 0,
-                            difference: closedResult.difference ?? 0,
-                            notes: closedResult.notes || undefined,
-                            sales_by_method: closedShiftSales,
-                          })
-                        }
-                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-lg transition-all"
-                      >
-                        <Printer className="w-4 h-4" />
-                        Imprimir Comprobante de Cierre (Térmico)
-                      </button>
+                      {canPrintTickets && (
+                        <button
+                          onClick={() =>
+                            openCashCloseInDedicatedWindow({
+                              session_id: closedResult.id,
+                              opened_at: closedResult.opened_at ? new Date(closedResult.opened_at).toLocaleString('es-CO') : undefined,
+                              closed_at: closedResult.closed_at ? new Date(closedResult.closed_at).toLocaleString('es-CO') : undefined,
+                              cashier_name: profile?.full_name,
+                              initial_cash: closedResult.initial_cash,
+                              expected_cash: closedResult.expected_cash ?? 0,
+                              actual_cash: closedResult.actual_cash ?? 0,
+                              difference: closedResult.difference ?? 0,
+                              notes: closedResult.notes || undefined,
+                              sales_by_method: closedShiftSales,
+                            })
+                          }
+                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow-lg transition-all"
+                        >
+                          <Printer className="w-4 h-4" />
+                          Imprimir Comprobante de Cierre (Térmico)
+                        </button>
+                      )}
                       <button
                         onClick={() => setClosedResult(null)}
                         className="text-xs text-slate-500 hover:text-slate-300 underline"
@@ -1606,7 +1610,7 @@ export default function CajaPage() {
           </div>
         </div>
       )}
-      {isAdmin && (
+      {canConfigPrinter && (
         <PrinterSettingsModal
           open={printerModalOpen}
           onClose={() => setPrinterModalOpen(false)}
