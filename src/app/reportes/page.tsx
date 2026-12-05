@@ -1117,6 +1117,77 @@ export default function ReportesPage() {
               onClick={async () => {
                 setExportingExcel(true);
                 try {
+                  // Cargar inventario actual, categorías y kardex completo junto al reporte
+                  const [prodRes, catRes, movRes] = await Promise.all([
+                    supabase.from('products').select('*, categories(name)').order('name'),
+                    supabase.from('categories').select('id, name'),
+                    supabase
+                      .from('stock_movements')
+                      .select('*, products(name), profiles(full_name)')
+                      .order('created_at', { ascending: false })
+                      .limit(300),
+                  ]);
+
+                  const catMap = new Map<string, string>(
+                    ((catRes.data ?? []) as { id: string; name: string }[]).map((c) => [c.id, c.name])
+                  );
+
+                  let rawProds = prodRes.data as
+                    | {
+                        barcode?: string | null;
+                        name: string;
+                        presentation?: string | null;
+                        category_id?: string | null;
+                        categories?: { name: string } | null;
+                        cost_price: number;
+                        sale_price: number;
+                        stock: number;
+                        min_stock_alert: number;
+                        is_combo: boolean;
+                        active: boolean;
+                      }[]
+                    | null;
+                  if (prodRes.error) {
+                    const plainProds = await supabase.from('products').select('*').order('name');
+                    rawProds = plainProds.data as typeof rawProds;
+                  }
+
+                  let rawMovs = movRes.data as
+                    | {
+                        created_at: string;
+                        type: string;
+                        quantity: number;
+                        stock_before: number;
+                        stock_after: number;
+                        reason: string;
+                        products?: { name: string } | null;
+                        profiles?: { full_name: string } | null;
+                      }[]
+                    | null;
+                  if (movRes.error) {
+                    const [plainMovs, pList, profList] = await Promise.all([
+                      supabase.from('stock_movements').select('*').order('created_at', { ascending: false }).limit(300),
+                      supabase.from('products').select('id, name'),
+                      supabase.from('profiles').select('id, full_name'),
+                    ]);
+                    const pMap = new Map((pList.data ?? []).map((p: { id: string; name: string }) => [p.id, p.name]));
+                    const uMap = new Map((profList.data ?? []).map((u: { id: string; full_name: string }) => [u.id, u.full_name]));
+                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    rawMovs = ((plainMovs.data ?? []) as any[]).map((m) => ({
+                      created_at: m.created_at,
+                      type: m.type,
+                      quantity: m.quantity,
+                      stock_before: m.stock_before,
+                      stock_after: m.stock_after,
+                      reason: m.reason,
+                      products: m.product_id && pMap.has(m.product_id) ? { name: pMap.get(m.product_id)! } : null,
+                      profiles:
+                        (m.user_id || m.created_by) && uMap.has(m.user_id || m.created_by)
+                          ? { full_name: uMap.get(m.user_id || m.created_by)! }
+                          : null,
+                    }));
+                  }
+
                   await exportSalesAndExpensesExcel({
                     dateFrom,
                     dateTo,
@@ -1151,7 +1222,8 @@ export default function ReportesPage() {
                     dailySales: dailySales.map((d) => ({ date: d.date, revenue: d.revenue })),
                     paymentMethods: donutSegments,
                     topProducts: barItems,
-                    waiters: waiterLeaderboard,
+                    topProductsFull: topProducts,
+                    waiters: displayedWaiterLeaderboard,
                     cashSessions: [...openCashSessions, ...closedCashSessions].map((cs) => ({
                       opened_at: cs.opened_at,
                       closed_at: cs.closed_at,
@@ -1162,6 +1234,31 @@ export default function ReportesPage() {
                       difference: Number(cs.difference ?? 0),
                       auto_closed: cs.auto_closed,
                       notes: cs.notes,
+                    })),
+                    inventoryProducts: (rawProds ?? []).map((p) => ({
+                      barcode: p.barcode ?? null,
+                      name: p.name,
+                      presentation: p.presentation ?? null,
+                      category_name:
+                        p.categories?.name ??
+                        (p.category_id ? catMap.get(p.category_id) : undefined) ??
+                        'General',
+                      cost_price: Number(p.cost_price ?? 0),
+                      sale_price: Number(p.sale_price ?? 0),
+                      stock: Number(p.stock ?? 0),
+                      min_stock_alert: Number(p.min_stock_alert ?? 0),
+                      is_combo: Boolean(p.is_combo),
+                      active: Boolean(p.active),
+                    })),
+                    inventoryMovements: (rawMovs ?? []).map((m) => ({
+                      created_at: m.created_at,
+                      product_name: m.products?.name ?? 'Producto',
+                      type: m.type,
+                      quantity: Number(m.quantity ?? 0),
+                      stock_before: Number(m.stock_before ?? 0),
+                      stock_after: Number(m.stock_after ?? 0),
+                      reason: m.reason,
+                      user_name: m.profiles?.full_name ?? 'Sistema',
                     })),
                   });
                 } catch (err) {

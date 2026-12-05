@@ -150,9 +150,11 @@ export default function InventarioPage() {
   async function handleExportInventoryExcel() {
     setExportingExcel(true);
     try {
-      await fetchMovements();
+      const [freshProds, freshMovs] = await Promise.all([fetchProducts(), fetchMovements()]);
+      const effectiveProds = freshProds.length > 0 ? freshProds : products;
+      const effectiveMovs = freshMovs.length > 0 ? freshMovs : movements;
       await exportInventoryExcel({
-        products: products.map((p) => ({
+        products: effectiveProds.map((p) => ({
           barcode: p.barcode,
           name: p.name,
           presentation: p.presentation,
@@ -167,7 +169,7 @@ export default function InventarioPage() {
           is_combo: p.is_combo,
           active: p.active,
         })),
-        movements: movements.map((m) => ({
+        movements: effectiveMovs.map((m) => ({
           created_at: m.created_at,
           product_name: m.products?.name ?? 'Producto',
           type: m.type,
@@ -206,7 +208,7 @@ export default function InventarioPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function fetchProducts() {
+  async function fetchProducts(): Promise<Product[]> {
     const { data, error } = await supabase
       .from('products')
       .select('*, categories(name)')
@@ -214,10 +216,13 @@ export default function InventarioPage() {
     if (error) {
       // Fallback sin join si no existiera FK aún
       const { data: plain } = await supabase.from('products').select('*').order('name');
-      if (plain) setProducts(plain as Product[]);
-      return;
+      const list = (plain ?? []) as Product[];
+      if (plain) setProducts(list);
+      return list;
     }
-    if (data) setProducts(data as Product[]);
+    const list = (data ?? []) as Product[];
+    if (data) setProducts(list);
+    return list;
   }
 
   async function fetchCategories() {
@@ -228,7 +233,7 @@ export default function InventarioPage() {
     if (data) setCategories(data as Category[]);
   }
 
-  async function fetchMovements() {
+  async function fetchMovements(): Promise<Movement[]> {
     const { data, error } = await supabase
       .from('stock_movements')
       .select('*, products(name), profiles(full_name)')
@@ -236,8 +241,9 @@ export default function InventarioPage() {
       .limit(200);
 
     if (!error && data) {
-      setMovements(data as Movement[]);
-      return;
+      const list = data as Movement[];
+      setMovements(list);
+      return list;
     }
 
     // Fallback sin relaciones FK (si falta FK entre stock_movements y profiles/products en PostgREST)
@@ -247,7 +253,7 @@ export default function InventarioPage() {
       .order('created_at', { ascending: false })
       .limit(200);
 
-    if (!plain) return;
+    if (!plain) return [];
 
     const [{ data: prods }, { data: profs }] = await Promise.all([
       supabase.from('products').select('id, name'),
@@ -271,6 +277,7 @@ export default function InventarioPage() {
       };
     });
     setMovements(mapped);
+    return mapped;
   }
 
   async function openProductModal(prod?: Product) {

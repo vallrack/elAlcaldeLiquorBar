@@ -297,6 +297,149 @@ export interface ExcelMovementRow {
   user_name: string;
 }
 
+function appendInventorySheetsToWorkbook(
+  wb: ExcelJS.Workbook,
+  invProducts: ExcelProductRow[],
+  invMovements: ExcelMovementRow[]
+) {
+  // Hoja: Productos e Inventario Actual
+  const wsProds = wb.addWorksheet('Inventario Actual');
+  wsProds.columns = [
+    { width: 16 },
+    { width: 32 },
+    { width: 14 },
+    { width: 18 },
+    { width: 14 },
+    { width: 14 },
+    { width: 14 },
+    { width: 12 },
+    { width: 10 },
+    { width: 10 },
+    { width: 18 },
+    { width: 18 },
+    { width: 14 },
+  ];
+  const pHead = wsProds.addRow([
+    'Código',
+    'Producto',
+    'Presentación',
+    'Categoría',
+    'Costo Unit.',
+    'Precio Venta',
+    'Utilidad Unit.',
+    'Margen %',
+    'Stock',
+    'Mínimo',
+    'Valor Costo',
+    'Valor Venta',
+    'Estado',
+  ]);
+  styleHeaderRow(pHead);
+
+  let sumStock = 0;
+  let sumCostVal = 0;
+  let sumSaleVal = 0;
+
+  for (const p of invProducts) {
+    const stock = p.is_combo ? 0 : Number(p.stock || 0);
+    const unitCost = Number(p.cost_price || 0);
+    const unitSale = Number(p.sale_price || 0);
+    const unitProfit = unitSale - unitCost;
+    const marginPct = unitSale > 0 ? Math.round((unitProfit / unitSale) * 1000) / 10 : 0;
+    const costVal = stock * unitCost;
+    const saleVal = stock * unitSale;
+    sumStock += stock;
+    sumCostVal += costVal;
+    sumSaleVal += saleVal;
+
+    const status = !p.active
+      ? 'Inactivo'
+      : p.is_combo
+        ? 'Combo'
+        : stock <= 0
+          ? 'Agotado'
+          : stock <= Number(p.min_stock_alert || 0)
+            ? 'Stock Bajo'
+            : 'OK';
+    const row = wsProds.addRow([
+      p.barcode || '—',
+      p.name,
+      p.presentation || '—',
+      p.category_name || 'General',
+      unitCost,
+      unitSale,
+      unitProfit,
+      `${marginPct}%`,
+      stock,
+      Number(p.min_stock_alert || 0),
+      costVal,
+      saleVal,
+      status,
+    ]);
+    row.getCell(5).numFmt = '$#,##0';
+    row.getCell(6).numFmt = '$#,##0';
+    row.getCell(7).numFmt = '$#,##0';
+    row.getCell(11).numFmt = '$#,##0';
+    row.getCell(12).numFmt = '$#,##0';
+  }
+
+  const totRow = wsProds.addRow([
+    '',
+    'TOTALES INVENTARIO',
+    '',
+    `${invProducts.filter((p) => p.active).length} activos`,
+    '',
+    '',
+    '',
+    '',
+    sumStock,
+    '',
+    sumCostVal,
+    sumSaleVal,
+    '',
+  ]);
+  totRow.font = { bold: true, size: 11 };
+  totRow.getCell(11).numFmt = '$#,##0';
+  totRow.getCell(12).numFmt = '$#,##0';
+
+  // Hoja: Kardex Movimientos
+  const wsKardex = wb.addWorksheet('Kardex Movimientos');
+  wsKardex.columns = [
+    { width: 22 },
+    { width: 30 },
+    { width: 18 },
+    { width: 12 },
+    { width: 12 },
+    { width: 14 },
+    { width: 36 },
+    { width: 22 },
+  ];
+  const kHead = wsKardex.addRow([
+    'Fecha',
+    'Producto',
+    'Tipo',
+    'Cantidad',
+    'Stock Antes',
+    'Stock Después',
+    'Motivo',
+    'Usuario',
+  ]);
+  styleHeaderRow(kHead);
+
+  for (const m of invMovements) {
+    wsKardex.addRow([
+      new Date(m.created_at).toLocaleString('es-CO'),
+      m.product_name,
+      m.type,
+      Number(m.quantity || 0),
+      Number(m.stock_before || 0),
+      Number(m.stock_after || 0),
+      m.reason,
+      m.user_name,
+    ]);
+  }
+}
+
 export async function exportInventoryExcel(params: {
   products: ExcelProductRow[];
   movements: ExcelMovementRow[];
@@ -383,104 +526,7 @@ export async function exportInventoryExcel(params: {
     wsSummary.addImage(id2, { tl: { col: 0, row: 26 }, ext: { width: 680, height: 310 } });
   }
 
-  // Hoja 2: Productos e Inventario
-  const wsProds = wb.addWorksheet('Productos e Inventario');
-  wsProds.columns = [
-    { width: 16 },
-    { width: 32 },
-    { width: 14 },
-    { width: 18 },
-    { width: 14 },
-    { width: 14 },
-    { width: 12 },
-    { width: 12 },
-    { width: 18 },
-    { width: 18 },
-    { width: 14 },
-  ];
-  const pHead = wsProds.addRow([
-    'Código',
-    'Producto',
-    'Presentación',
-    'Categoría',
-    'Costo Unit.',
-    'Precio Venta',
-    'Stock',
-    'Mínimo',
-    'Valor Costo',
-    'Valor Venta',
-    'Estado',
-  ]);
-  styleHeaderRow(pHead);
-
-  for (const p of params.products) {
-    const stock = p.is_combo ? 0 : Number(p.stock || 0);
-    const costVal = stock * Number(p.cost_price || 0);
-    const saleVal = stock * Number(p.sale_price || 0);
-    const status = !p.active
-      ? 'Inactivo'
-      : p.is_combo
-        ? 'Combo'
-        : stock <= 0
-          ? 'Agotado'
-          : stock <= Number(p.min_stock_alert || 0)
-            ? 'Stock Bajo'
-            : 'OK';
-    const row = wsProds.addRow([
-      p.barcode || '—',
-      p.name,
-      p.presentation || '—',
-      p.category_name || 'General',
-      Number(p.cost_price || 0),
-      Number(p.sale_price || 0),
-      stock,
-      Number(p.min_stock_alert || 0),
-      costVal,
-      saleVal,
-      status,
-    ]);
-    row.getCell(5).numFmt = '$#,##0';
-    row.getCell(6).numFmt = '$#,##0';
-    row.getCell(9).numFmt = '$#,##0';
-    row.getCell(10).numFmt = '$#,##0';
-  }
-
-  // Hoja 3: Kardex Movimientos
-  const wsKardex = wb.addWorksheet('Kardex Movimientos');
-  wsKardex.columns = [
-    { width: 22 },
-    { width: 30 },
-    { width: 18 },
-    { width: 12 },
-    { width: 12 },
-    { width: 14 },
-    { width: 36 },
-    { width: 22 },
-  ];
-  const kHead = wsKardex.addRow([
-    'Fecha',
-    'Producto',
-    'Tipo',
-    'Cantidad',
-    'Stock Antes',
-    'Stock Después',
-    'Motivo',
-    'Usuario',
-  ]);
-  styleHeaderRow(kHead);
-
-  for (const m of params.movements) {
-    wsKardex.addRow([
-      new Date(m.created_at).toLocaleString('es-CO'),
-      m.product_name,
-      m.type,
-      Number(m.quantity || 0),
-      Number(m.stock_before || 0),
-      Number(m.stock_after || 0),
-      m.reason,
-      m.user_name,
-    ]);
-  }
+  appendInventorySheetsToWorkbook(wb, params.products, params.movements);
 
   const buffer = await wb.xlsx.writeBuffer();
   const today = new Date().toISOString().slice(0, 10);
@@ -538,48 +584,88 @@ export async function exportSalesAndExpensesExcel(params: {
   dailySales: { date: string; revenue: number }[];
   paymentMethods: { label: string; value: number; color: string }[];
   topProducts: { label: string; value: number }[];
+  topProductsFull?: { product_name: string; total_qty: number; total_revenue: number }[];
   waiters?: WaiterLeaderboardRow[];
   cashSessions?: ExcelCashSessionRow[];
+  inventoryProducts?: ExcelProductRow[];
+  inventoryMovements?: ExcelMovementRow[];
 }): Promise<void> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'AlcaldeLiquorBar POS';
   wb.created = new Date();
 
+  const invProds = params.inventoryProducts ?? [];
+  const activeInvProds = invProds.filter((p) => p.active);
+  const invUnits = activeInvProds.reduce((s, p) => s + (p.is_combo ? 0 : Number(p.stock || 0)), 0);
+  const invCostVal = activeInvProds.reduce(
+    (s, p) => s + (p.is_combo ? 0 : Number(p.stock || 0) * Number(p.cost_price || 0)),
+    0
+  );
+  const invSaleVal = activeInvProds.reduce(
+    (s, p) => s + (p.is_combo ? 0 : Number(p.stock || 0) * Number(p.sale_price || 0)),
+    0
+  );
+  const invLowStock = activeInvProds.filter(
+    (p) => !p.is_combo && Number(p.stock) <= Number(p.min_stock_alert)
+  ).length;
+
   // Hoja 1: Gráficos y Resumen Ejecutivo
   const wsSum = wb.addWorksheet('Gráficos y Resumen');
-  wsSum.columns = [{ width: 28 }, { width: 22 }, { width: 28 }, { width: 22 }];
+  wsSum.columns = [{ width: 30 }, { width: 22 }, { width: 30 }, { width: 22 }];
   const t = wsSum.addRow([
-    `REPORTE VENTAS Y GASTOS (${params.dateFrom} a ${params.dateTo}) — ALCALDE LIQUOR BAR`,
+    `REPORTE GENERAL VENTAS, GASTOS E INVENTARIO (${params.dateFrom} a ${params.dateTo}) — ALCALDE LIQUOR BAR`,
   ]);
   t.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
   wsSum.addRow([`Generado: ${new Date().toLocaleString('es-CO')}`]);
   wsSum.addRow([]);
 
-  const h = wsSum.addRow(['Indicador', 'Valor', 'Indicador', 'Valor']);
+  const h = wsSum.addRow(['Indicador Ventas / Gastos', 'Valor', 'Indicador Inventario', 'Valor']);
   styleHeaderRow(h);
   const k1 = wsSum.addRow([
     'Total Facturas Cobradas',
     params.summary.total_sales,
+    'Productos Activos',
+    activeInvProds.length,
+  ]);
+  const k2 = wsSum.addRow([
     'Ingresos Totales ($)',
     params.summary.total_revenue,
-  ]);
-  k1.getCell(4).numFmt = '$#,##0';
-  const k2 = wsSum.addRow([
-    'Costo de Ventas ($)',
-    params.summary.total_cost,
-    'Utilidad Bruta ($)',
-    params.summary.gross_profit,
+    'Unidades en Stock',
+    invUnits,
   ]);
   k2.getCell(2).numFmt = '$#,##0';
-  k2.getCell(4).numFmt = '$#,##0';
   const k3 = wsSum.addRow([
-    'Total Gastos / Egresos ($)',
-    params.summary.total_expenses,
-    'Efectivo / Flujo Neto ($)',
-    params.summary.net_cash,
+    'Costo de Ventas ($)',
+    params.summary.total_cost,
+    'Valor Inventario (Costo)',
+    invCostVal,
   ]);
   k3.getCell(2).numFmt = '$#,##0';
   k3.getCell(4).numFmt = '$#,##0';
+  const k4 = wsSum.addRow([
+    'Utilidad Bruta ($)',
+    params.summary.gross_profit,
+    'Valor Potencial Venta',
+    invSaleVal,
+  ]);
+  k4.getCell(2).numFmt = '$#,##0';
+  k4.getCell(4).numFmt = '$#,##0';
+  const k5 = wsSum.addRow([
+    'Total Gastos / Egresos ($)',
+    params.summary.total_expenses,
+    'Productos Stock Bajo / Agotado',
+    invLowStock,
+  ]);
+  k5.getCell(2).numFmt = '$#,##0';
+  const k6 = wsSum.addRow([
+    'Efectivo / Flujo Neto ($)',
+    params.summary.net_cash,
+    'Utilidad Potencial Stock',
+    invSaleVal - invCostVal,
+  ]);
+  k6.getCell(2).numFmt = '$#,##0';
+  k6.getCell(4).numFmt = '$#,##0';
+  void k1;
 
   const linePng = renderLineChartPng(
     'Tendencia de Ventas por Día ($)',
@@ -587,13 +673,13 @@ export async function exportSalesAndExpensesExcel(params: {
   );
   if (linePng) {
     const id = wb.addImage({ base64: linePng, extension: 'png' });
-    wsSum.addImage(id, { tl: { col: 0, row: 9 }, ext: { width: 680, height: 300 } });
+    wsSum.addImage(id, { tl: { col: 0, row: 12 }, ext: { width: 680, height: 300 } });
   }
 
   const donutPng = renderDonutChartPng('Distribución por Método de Pago (incl. Mixto)', params.paymentMethods);
   if (donutPng) {
     const id = wb.addImage({ base64: donutPng, extension: 'png' });
-    wsSum.addImage(id, { tl: { col: 0, row: 25 }, ext: { width: 680, height: 300 } });
+    wsSum.addImage(id, { tl: { col: 0, row: 29 }, ext: { width: 680, height: 300 } });
   }
 
   const expByCatMap = new Map<string, number>();
@@ -607,13 +693,41 @@ export async function exportSalesAndExpensesExcel(params: {
   const prodPng = renderBarChartPng('Top 10 Productos Más Vendidos ($)', params.topProducts);
   if (prodPng) {
     const id = wb.addImage({ base64: prodPng, extension: 'png' });
-    wsSum.addImage(id, { tl: { col: 0, row: 41 }, ext: { width: 680, height: 310 } });
+    wsSum.addImage(id, { tl: { col: 0, row: 46 }, ext: { width: 680, height: 310 } });
   }
 
   const expPng = renderBarChartPng('Gastos y Egresos por Categoría ($)', expBars);
   if (expPng) {
     const id = wb.addImage({ base64: expPng, extension: 'png' });
-    wsSum.addImage(id, { tl: { col: 0, row: 58 }, ext: { width: 680, height: 310 } });
+    wsSum.addImage(id, { tl: { col: 0, row: 63 }, ext: { width: 680, height: 310 } });
+  }
+
+  if (invProds.length > 0) {
+    const topInvBars = activeInvProds
+      .filter((p) => !p.is_combo)
+      .map((p) => ({ label: p.name, value: Number(p.stock || 0) * Number(p.sale_price || 0) }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 10);
+    const invCatMap = new Map<string, number>();
+    for (const p of activeInvProds) {
+      if (p.is_combo) continue;
+      const cat = p.category_name || 'General';
+      invCatMap.set(cat, (invCatMap.get(cat) ?? 0) + Number(p.stock || 0) * Number(p.cost_price || 0));
+    }
+    const invCatBars = Array.from(invCatMap.entries())
+      .map(([label, value]) => ({ label, value }))
+      .sort((a, b) => b.value - a.value);
+
+    const invPng1 = renderBarChartPng('Top 10 Productos por Valor en Inventario (Venta)', topInvBars);
+    if (invPng1) {
+      const id = wb.addImage({ base64: invPng1, extension: 'png' });
+      wsSum.addImage(id, { tl: { col: 0, row: 80 }, ext: { width: 680, height: 310 } });
+    }
+    const invPng2 = renderBarChartPng('Costo Total de Inventario por Categoría ($)', invCatBars);
+    if (invPng2) {
+      const id = wb.addImage({ base64: invPng2, extension: 'png' });
+      wsSum.addImage(id, { tl: { col: 0, row: 97 }, ext: { width: 680, height: 310 } });
+    }
   }
 
   // Hoja 2: Facturas y Ventas
@@ -643,17 +757,31 @@ export async function exportSalesAndExpensesExcel(params: {
     'Estado',
   ]);
   styleHeaderRow(sHead);
+  let sumSub = 0;
+  let sumDisc = 0;
+  let sumTip = 0;
+  let sumTotalSales = 0;
   for (const s of params.sales) {
+    const sub = Number(s.subtotal || 0);
+    const disc = Number(s.discount || 0);
+    const tip = Number(s.tip_amount || 0);
+    const tot = Number(s.total || 0);
+    if (s.status === 'Cobrada') {
+      sumSub += sub;
+      sumDisc += disc;
+      sumTip += tip;
+      sumTotalSales += tot;
+    }
     const r = wsSales.addRow([
       `#${s.invoice_number}`,
       s.date_str,
       s.table_or_reference,
       s.payment_method.toUpperCase(),
       formatPaymentSummary(s),
-      Number(s.subtotal || 0),
-      Number(s.discount || 0),
-      Number(s.tip_amount || 0),
-      Number(s.total || 0),
+      sub,
+      disc,
+      tip,
+      tot,
       s.status,
     ]);
     r.getCell(6).numFmt = '$#,##0';
@@ -661,6 +789,23 @@ export async function exportSalesAndExpensesExcel(params: {
     r.getCell(8).numFmt = '$#,##0';
     r.getCell(9).numFmt = '$#,##0';
   }
+  const sTotRow = wsSales.addRow([
+    '',
+    'TOTAL COBRADAS',
+    `${params.sales.filter((s) => s.status === 'Cobrada').length} facturas`,
+    '',
+    '',
+    sumSub,
+    sumDisc,
+    sumTip,
+    sumTotalSales,
+    '',
+  ]);
+  sTotRow.font = { bold: true, size: 11 };
+  sTotRow.getCell(6).numFmt = '$#,##0';
+  sTotRow.getCell(7).numFmt = '$#,##0';
+  sTotRow.getCell(8).numFmt = '$#,##0';
+  sTotRow.getCell(9).numFmt = '$#,##0';
 
   // Hoja 3: Gastos y Egresos
   const wsExp = wb.addWorksheet('Gastos y Egresos');
@@ -674,26 +819,64 @@ export async function exportSalesAndExpensesExcel(params: {
     'Registrado Por',
   ]);
   styleHeaderRow(eHead);
+  let sumExp = 0;
   for (const ex of params.expenses) {
+    const amt = Number(ex.amount || 0);
+    sumExp += amt;
     const r = wsExp.addRow([
       new Date(ex.created_at).toLocaleString('es-CO'),
       ex.category,
       ex.description,
-      Number(ex.amount || 0),
+      amt,
       ex.from_cash_drawer ? 'Sí' : 'No',
       ex.user_name,
     ]);
     r.getCell(4).numFmt = '$#,##0';
   }
+  const eTotRow = wsExp.addRow(['', 'TOTAL GASTOS', `${params.expenses.length} registros`, sumExp, '', '']);
+  eTotRow.font = { bold: true, size: 11 };
+  eTotRow.getCell(4).numFmt = '$#,##0';
 
-  // Hoja 4: Tomadores de Pedidos
+  // Hojas 4 y 5: Inventario Actual y Kardex Movimientos (siempre que se envíen productos/movimientos)
+  if (invProds.length > 0 || (params.inventoryMovements && params.inventoryMovements.length > 0)) {
+    appendInventorySheetsToWorkbook(wb, invProds, params.inventoryMovements ?? []);
+  }
+
+  // Hoja 6: Top Productos Vendidos
+  if (params.topProductsFull && params.topProductsFull.length > 0) {
+    const wsTop = wb.addWorksheet('Top Productos Vendidos');
+    wsTop.columns = [{ width: 8 }, { width: 34 }, { width: 18 }, { width: 20 }];
+    const tpHead = wsTop.addRow(['#', 'Producto', 'Unidades Vendidas', 'Ingresos ($)']);
+    styleHeaderRow(tpHead);
+    params.topProductsFull.forEach((tp, idx) => {
+      const r = wsTop.addRow([idx + 1, tp.product_name, Number(tp.total_qty || 0), Number(tp.total_revenue || 0)]);
+      r.getCell(4).numFmt = '$#,##0';
+    });
+  }
+
+  // Hojas 7 y 8: Tomadores de Pedidos (Resumen + Detalle por Fecha)
   if (params.waiters && params.waiters.length > 0) {
     const wsW = wb.addWorksheet('Tomadores de Pedidos');
-    wsW.columns = [{ width: 26 }, { width: 16 }, { width: 14 }, { width: 16 }, { width: 16 }, { width: 18 }];
+    wsW.columns = [
+      { width: 26 },
+      { width: 16 },
+      { width: 12 },
+      { width: 12 },
+      { width: 16 },
+      { width: 16 },
+      { width: 18 },
+      { width: 16 },
+      { width: 16 },
+      { width: 18 },
+    ];
     const wHead = wsW.addRow([
       'Tomador de Pedidos',
       'Rol',
       'Cobradas',
+      'Abiertas',
+      'Prod. Vendidos',
+      'Mesas Atendidas',
+      'Venta Neta ($)',
       'En Mesa ($)',
       'Propinas ($)',
       'Total Cobrado ($)',
@@ -702,19 +885,76 @@ export async function exportSalesAndExpensesExcel(params: {
     for (const w of params.waiters) {
       const r = wsW.addRow([
         w.waiterName,
-        w.role,
+        w.role === 'toma_pedidos' ? 'Tomador' : w.role,
         w.completedCount,
+        w.pendingCount,
+        w.itemsSoldCount,
+        w.tablesServed.length,
+        w.completedNet,
         w.pendingTotal,
         w.completedTips,
         w.completedTotal,
       ]);
-      r.getCell(4).numFmt = '$#,##0';
-      r.getCell(5).numFmt = '$#,##0';
-      r.getCell(6).numFmt = '$#,##0';
+      r.getCell(7).numFmt = '$#,##0';
+      r.getCell(8).numFmt = '$#,##0';
+      r.getCell(9).numFmt = '$#,##0';
+      r.getCell(10).numFmt = '$#,##0';
+    }
+
+    // Hoja Detalle por Fecha y Orden de Tomadores
+    const wsWD = wb.addWorksheet('Detalle Tomadores Fecha');
+    wsWD.columns = [
+      { width: 14 },
+      { width: 24 },
+      { width: 14 },
+      { width: 12 },
+      { width: 24 },
+      { width: 12 },
+      { width: 32 },
+      { width: 16 },
+      { width: 14 },
+      { width: 16 },
+    ];
+    const wdHead = wsWD.addRow([
+      'Fecha',
+      'Tomador de Pedidos',
+      'Rol',
+      'Factura #',
+      'Mesa / Cliente',
+      'Estado',
+      'Productos',
+      'Subtotal ($)',
+      'Propina ($)',
+      'Total ($)',
+    ]);
+    styleHeaderRow(wdHead);
+    for (const w of params.waiters) {
+      for (const c of w.contributions) {
+        const dt = new Date(c.completedAt ?? c.createdAt);
+        const dateBogota = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(dt);
+        const prodList = c.items
+          .map((it) => `${it.quantity}x ${it.products?.name ?? 'Producto'}`)
+          .join(', ');
+        const r = wsWD.addRow([
+          dateBogota,
+          w.waiterName,
+          w.role === 'toma_pedidos' ? 'Tomador' : w.role,
+          `#${c.invoiceNumber}`,
+          c.tableRef,
+          c.status === 'completed' ? 'Cobrada' : 'Pendiente',
+          prodList || '—',
+          c.netSalesAmount,
+          c.tipShare,
+          c.totalWithTip,
+        ]);
+        r.getCell(8).numFmt = '$#,##0';
+        r.getCell(9).numFmt = '$#,##0';
+        r.getCell(10).numFmt = '$#,##0';
+      }
     }
   }
 
-  // Hoja 5: Cierres de Caja
+  // Hoja 9: Cierres de Caja
   if (params.cashSessions && params.cashSessions.length > 0) {
     const wsC = wb.addWorksheet('Cierres de Caja');
     wsC.columns = [
@@ -762,6 +1002,6 @@ export async function exportSalesAndExpensesExcel(params: {
   const buffer = await wb.xlsx.writeBuffer();
   downloadBuffer(
     buffer as ArrayBuffer,
-    `Ventas_Gastos_AlcaldeBar_${params.dateFrom}_a_${params.dateTo}.xlsx`
+    `Reporte_Completo_AlcaldeBar_${params.dateFrom}_a_${params.dateTo}.xlsx`
   );
 }
