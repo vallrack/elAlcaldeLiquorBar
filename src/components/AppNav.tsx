@@ -123,10 +123,9 @@ export function AppNav({ role, fullName }: AppNavProps) {
     },
     {
       href: '/configuracion',
-      label: 'Configuración',
+      label: role === 'admin' ? 'Permisos' : 'Configuración',
       icon: Sliders,
-      roles: ['super_admin'],
-      superAdminOnly: true,
+      roles: ['super_admin', 'admin'],
       color: 'text-amber-300',
     },
   ];

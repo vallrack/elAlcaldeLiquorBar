@@ -195,7 +195,7 @@ export default function ConfiguracionPage() {
         .eq('id', user.id)
         .single();
 
-      if (!prof || prof.role !== 'super_admin') {
+      if (!prof || !['super_admin', 'admin'].includes(prof.role)) {
         router.replace('/pos');
         return;
       }
@@ -205,11 +205,20 @@ export default function ConfiguracionPage() {
       setPerms(map);
       setTableExists(exists);
       setLoading(false);
-      void loadCounts();
+      if (prof.role === 'super_admin') {
+        void loadCounts();
+      }
     })();
   }, [router, loadCounts]);
 
+  const isSuperAdmin = profile?.role === 'super_admin';
+  const visibleRoles = isSuperAdmin
+    ? CONFIGURABLE_ROLES
+    : CONFIGURABLE_ROLES.filter((r) => r.key !== 'admin');
+
   function togglePerm(role: ConfigurableRole, key: PermissionKey) {
+    if (key === 'configurar_impresora' && role !== 'admin') return;
+    if (!isSuperAdmin && role === 'admin') return;
     setPermMsg(null);
     setPerms((prev) => ({
       ...prev,
@@ -226,12 +235,14 @@ export default function ConfiguracionPage() {
     try {
       const rows: { role: string; permission_key: string; enabled: boolean; updated_at: string }[] = [];
       const now = new Date().toISOString();
-      for (const r of CONFIGURABLE_ROLES) {
+      for (const r of visibleRoles) {
         for (const def of PERMISSION_DEFINITIONS) {
+          if (!isSuperAdmin && def.key === 'configurar_impresora') continue;
+          const forcedDisabled = def.key === 'configurar_impresora' && r.key !== 'admin';
           rows.push({
             role: r.key,
             permission_key: def.key,
-            enabled: Boolean(perms[r.key]?.[def.key]),
+            enabled: forcedDisabled ? false : Boolean(perms[r.key]?.[def.key]),
             updated_at: now,
           });
         }
@@ -341,10 +352,14 @@ export default function ConfiguracionPage() {
           <div>
             <h1 className="text-lg sm:text-xl font-extrabold text-amber-400 flex items-center gap-2">
               <ShieldCheck className="w-6 h-6 text-amber-500 shrink-0" />
-              Panel Super Admin: Permisos y Base de Datos
+              {isSuperAdmin
+                ? 'Panel Super Admin: Permisos y Base de Datos'
+                : 'Gestión de Permisos de Personal'}
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              Controla qué funciones puede usar cada rol y reinicia tablas específicas cuando lo necesites.
+              {isSuperAdmin
+                ? 'Controla qué funciones puede usar cada rol y reinicia tablas específicas cuando lo necesites.'
+                : 'Activa o desactiva funciones (como impresión de tomadores de pedidos) para Cajero y Toma Pedidos.'}
             </p>
           </div>
 
@@ -359,16 +374,18 @@ export default function ConfiguracionPage() {
               <ShieldCheck className="w-3.5 h-3.5" />
               Permisos por Rol
             </button>
-            <button
-              type="button"
-              onClick={() => setTab('basedatos')}
-              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
-                tab === 'basedatos' ? 'bg-rose-600 text-white' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              <Database className="w-3.5 h-3.5" />
-              Reiniciar Base de Datos
-            </button>
+            {isSuperAdmin && (
+              <button
+                type="button"
+                onClick={() => setTab('basedatos')}
+                className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
+                  tab === 'basedatos' ? 'bg-rose-600 text-white' : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                <Database className="w-3.5 h-3.5" />
+                Reiniciar Base de Datos
+              </button>
+            )}
           </div>
         </div>
 
@@ -444,22 +461,26 @@ export default function ConfiguracionPage() {
                       <p className="font-bold text-xs text-slate-100">{def.label}</p>
                       <p className="text-[11px] text-slate-400">{def.description}</p>
                     </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      {CONFIGURABLE_ROLES.map((r) => {
-                        const checked = Boolean(perms[r.key]?.[def.key]);
+                    <div className={`grid ${visibleRoles.length === 2 ? 'grid-cols-2' : 'grid-cols-3'} gap-2`}>
+                      {visibleRoles.map((r) => {
+                        const lockedPrinter = def.key === 'configurar_impresora' && r.key !== 'admin';
+                        const checked = lockedPrinter ? false : Boolean(perms[r.key]?.[def.key]);
                         return (
                           <button
                             key={r.key}
                             type="button"
+                            disabled={lockedPrinter}
                             onClick={() => togglePerm(r.key, def.key)}
-                            className={`py-2 px-2 rounded-xl border text-[11px] font-bold transition-all text-center ${
+                            className={`py-2 px-2 rounded-xl border text-[11px] font-bold transition-all text-center disabled:opacity-45 disabled:cursor-not-allowed ${
                               checked
                                 ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
                                 : 'bg-slate-950 border-slate-800 text-slate-500'
                             }`}
                           >
                             <div>{r.label}</div>
-                            <div className="text-[9px] mt-0.5">{checked ? '✓ Activo' : '✕ Inactivo'}</div>
+                            <div className="text-[9px] mt-0.5">
+                              {lockedPrinter ? '🔒 Solo Admin' : checked ? '✓ Activo' : '✕ Inactivo'}
+                            </div>
                           </button>
                         );
                       })}
@@ -474,7 +495,7 @@ export default function ConfiguracionPage() {
                   <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
                     <tr>
                       <th className="py-3 px-5">Función / Módulo</th>
-                      {CONFIGURABLE_ROLES.map((r) => (
+                      {visibleRoles.map((r) => (
                         <th key={r.key} className="py-3 px-4 text-center">
                           <span className={`px-2.5 py-0.5 rounded-full border text-[10px] font-bold ${r.badge}`}>
                             {r.label}
@@ -490,20 +511,31 @@ export default function ConfiguracionPage() {
                           <p className="font-bold text-slate-100">{def.label}</p>
                           <p className="text-[11px] text-slate-400">{def.description}</p>
                         </td>
-                        {CONFIGURABLE_ROLES.map((r) => {
-                          const checked = Boolean(perms[r.key]?.[def.key]);
+                        {visibleRoles.map((r) => {
+                          const lockedPrinter = def.key === 'configurar_impresora' && r.key !== 'admin';
+                          const checked = lockedPrinter ? false : Boolean(perms[r.key]?.[def.key]);
                           return (
                             <td key={r.key} className="py-3 px-4 text-center">
-                              <button
-                                type="button"
-                                onClick={() => togglePerm(r.key, def.key)}
-                                className={`w-12 h-6 rounded-full transition-all p-0.5 inline-flex items-center ${
-                                  checked ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
-                                }`}
-                                aria-label={`${def.label} para ${r.label}`}
-                              >
-                                <span className="w-5 h-5 rounded-full bg-white shadow" />
-                              </button>
+                              {lockedPrinter ? (
+                                <span
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-950 border border-slate-800 text-[10px] text-slate-500"
+                                  title="Solo Super Admin y Admin pueden configurar la impresora"
+                                >
+                                  <Lock className="w-2.5 h-2.5" />
+                                  Restringido
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => togglePerm(r.key, def.key)}
+                                  className={`w-12 h-6 rounded-full transition-all p-0.5 inline-flex items-center ${
+                                    checked ? 'bg-emerald-500 justify-end' : 'bg-slate-700 justify-start'
+                                  }`}
+                                  aria-label={`${def.label} para ${r.label}`}
+                                >
+                                  <span className="w-5 h-5 rounded-full bg-white shadow" />
+                                </button>
+                              )}
                             </td>
                           );
                         })}
@@ -517,7 +549,7 @@ export default function ConfiguracionPage() {
         )}
 
         {/* ── TAB 2: REINICIAR BASE DE DATOS SELECTIVO ── */}
-        {tab === 'basedatos' && (
+        {tab === 'basedatos' && isSuperAdmin && (
           <div className="space-y-4">
             <div className="bg-rose-950/25 border border-rose-500/40 rounded-2xl p-4 flex items-start gap-3 text-xs text-rose-200">
               <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />

@@ -17,7 +17,9 @@ export type PermissionKey =
   | 'anular_facturas'
   | 'eliminar_facturas'
   | 'usuarios'
-  | 'ver_ventas_meseros';
+  | 'ver_ventas_meseros'
+  | 'imprimir_tickets'
+  | 'configurar_impresora';
 
 export interface PermissionMeta {
   key: PermissionKey;
@@ -99,6 +101,18 @@ export const PERMISSION_DEFINITIONS: PermissionMeta[] = [
     description: 'Ver márgenes de ganancia, costos de compra y log de auditoría.',
     category: 'acciones',
   },
+  {
+    key: 'imprimir_tickets',
+    label: 'Imprimir Comandas / Turnos',
+    description: 'Permite al Toma Pedidos imprimir comprobantes o reportes de turno.',
+    category: 'acciones',
+  },
+  {
+    key: 'configurar_impresora',
+    label: 'Configurar Impresora Térmica',
+    description: 'Solo Super Admin y Admin deben cambiar ancho, USB/Bluetooth o tipo de impresora.',
+    category: 'acciones',
+  },
 ];
 
 export type RolePermissionsMap = Record<ConfigurableRole, Record<PermissionKey, boolean>>;
@@ -117,6 +131,8 @@ export const DEFAULT_ROLE_PERMISSIONS: RolePermissionsMap = {
     eliminar_facturas: true,
     usuarios: true,
     ver_ventas_meseros: true,
+    imprimir_tickets: true,
+    configurar_impresora: true,
   },
   cajero: {
     pos: true,
@@ -131,6 +147,8 @@ export const DEFAULT_ROLE_PERMISSIONS: RolePermissionsMap = {
     eliminar_facturas: false,
     usuarios: false,
     ver_ventas_meseros: true,
+    imprimir_tickets: true,
+    configurar_impresora: false,
   },
   toma_pedidos: {
     pos: false,
@@ -145,6 +163,8 @@ export const DEFAULT_ROLE_PERMISSIONS: RolePermissionsMap = {
     eliminar_facturas: false,
     usuarios: false,
     ver_ventas_meseros: false,
+    imprimir_tickets: false,
+    configurar_impresora: false,
   },
 };
 

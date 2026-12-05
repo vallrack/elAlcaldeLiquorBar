@@ -123,6 +123,7 @@ export interface PendingTableOrder {
 export interface TableOrdersGroup {
   tableName: string;
   cleanTableName: string;
+  customerNames: string[];
   orders: PendingTableOrder[];
   totalAmount: number;
   totalOrders: number;
@@ -165,6 +166,7 @@ export default function PedidosPage() {
 
   // Turno y ventas del Toma Pedidos
   const [showShiftModal, setShowShiftModal] = useState(false);
+  const [canPrintTickets, setCanPrintTickets] = useState(false);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [printerWidthLabel, setPrinterWidthLabel] = useState('58mm');
 
@@ -321,11 +323,13 @@ export default function PedidosPage() {
           )
         `)
         .gte('created_at', since)
-        .in('status', ['pendiente', 'completada', 'paid', 'completed'])
         .order('created_at', { ascending: false });
 
       if (!error && data) {
-        const contributions = extractWaiterContributions(data as unknown as WaiterSaleInput[])
+        const validRows = (data as unknown as WaiterSaleInput[]).filter((r) =>
+          ['pendiente', 'completada', 'paid', 'completed'].includes(String(r.status))
+        );
+        const contributions = extractWaiterContributions(validRows)
           .filter((c) => c.waiterId === profile.id);
         const mapped: WaiterSaleRecord[] = contributions.map((c) => ({
           id: `${c.saleId}::${c.waiterId}`,
@@ -375,7 +379,11 @@ export default function PedidosPage() {
           .gte('created_at', since)
           .order('created_at', { ascending: false });
         if (fallbackData) {
-          setWaiterSales(fallbackData as unknown as WaiterSaleRecord[]);
+          setWaiterSales(
+            (fallbackData as unknown as WaiterSaleRecord[]).filter((r) =>
+              ['pendiente', 'completada', 'paid', 'completed'].includes(String(r.status))
+            )
+          );
         }
       }
     } catch {
@@ -571,6 +579,7 @@ export default function PedidosPage() {
         router.replace('/pos');
         return;
       }
+      setCanPrintTickets(hasPermission(permMap, prof?.role, 'imprimir_tickets'));
 
       const saved = await loadActiveCart();
       if (saved.length) setCart(saved);
@@ -810,6 +819,12 @@ export default function PedidosPage() {
     return parts[0].trim();
   }
 
+  function getCustomerFromRef(tableRef: string): string | null {
+    if (!tableRef || !tableRef.includes('—')) return null;
+    const customer = tableRef.split('—').slice(1).join('—').trim();
+    return customer || null;
+  }
+
   const tableGroups = useMemo(() => {
     const map = new Map<string, PendingTableOrder[]>();
     for (const ord of pendingOrders) {
@@ -820,9 +835,17 @@ export default function PedidosPage() {
     const groups: TableOrdersGroup[] = [];
     for (const [key, ords] of map.entries()) {
       const totalAmount = ords.reduce((sum, o) => sum + (o.total ?? o.subtotal), 0);
+      const customerNames = Array.from(
+        new Set(
+          ords
+            .map((o) => getCustomerFromRef(o.table_or_reference))
+            .filter((c): c is string => Boolean(c))
+        )
+      );
       groups.push({
         tableName: key,
         cleanTableName: key,
+        customerNames,
         orders: ords,
         totalAmount,
         totalOrders: ords.length,
@@ -840,17 +863,42 @@ export default function PedidosPage() {
     );
   }, [pendingOrders, mesa]);
 
+  const currentMesaCustomers = useMemo(() => {
+    return Array.from(
+      new Set(
+        currentMesaOrders
+          .map((o) => getCustomerFromRef(o.table_or_reference))
+          .filter((c): c is string => Boolean(c))
+      )
+    );
+  }, [currentMesaOrders]);
+
   const currentMesaTotal = useMemo(() => {
     return currentMesaOrders.reduce((sum, o) => sum + (o.total ?? o.subtotal), 0);
   }, [currentMesaOrders]);
 
-  // Contar comandas activas por mesa
+  // Contar comandas activas por mesa y nombres de clientes
   function countOrdersForMesa(mesaLabel: string): number {
     return pendingOrders.filter(
       (o) =>
         o.table_or_reference === mesaLabel ||
         o.table_or_reference.startsWith(`${mesaLabel} —`)
     ).length;
+  }
+
+  function getCustomersForMesa(mesaLabel: string): string[] {
+    return Array.from(
+      new Set(
+        pendingOrders
+          .filter(
+            (o) =>
+              o.table_or_reference === mesaLabel ||
+              o.table_or_reference.startsWith(`${mesaLabel} —`)
+          )
+          .map((o) => getCustomerFromRef(o.table_or_reference))
+          .filter((c): c is string => Boolean(c))
+      )
+    );
   }
 
   const filtered = products.filter((p) => {
@@ -912,15 +960,17 @@ export default function PedidosPage() {
                 </span>
               )}
             </button>
-            <button
-              type="button"
-              onClick={() => setPrinterModalOpen(true)}
-              className="text-[10px] sm:text-[11px] px-2 sm:px-2.5 py-1 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center gap-1 shrink-0"
-              title="Configurar impresora térmica (58mm / 80mm)"
-            >
-              <Printer className="w-3 h-3 text-cyan-400 shrink-0" />
-              <span className="hidden sm:inline">{printerWidthLabel}</span>
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setPrinterModalOpen(true)}
+                className="text-[10px] sm:text-[11px] px-2 sm:px-2.5 py-1 rounded-full border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center gap-1 shrink-0"
+                title="Configurar impresora térmica (58mm / 80mm) — Solo Admin"
+              >
+                <Printer className="w-3 h-3 text-cyan-400 shrink-0" />
+                <span className="hidden sm:inline">{printerWidthLabel}</span>
+              </button>
+            )}
           </div>
 
           <button
@@ -938,6 +988,7 @@ export default function PedidosPage() {
             <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-0.5">
               {mesas.map((m) => {
                 const activeCount = countOrdersForMesa(m.label);
+                const mesaCustomers = activeCount > 0 ? getCustomersForMesa(m.label) : [];
                 return (
                   <button
                     key={m.id}
@@ -951,6 +1002,14 @@ export default function PedidosPage() {
                   >
                     <span>{m.icon}</span>
                     <span>{m.label}</span>
+                    {mesaCustomers.length > 0 && (
+                      <span
+                        className={`text-[10px] font-semibold max-w-[90px] truncate ${mesa?.id === m.id ? 'text-slate-900' : 'text-sky-300'}`}
+                        title={mesaCustomers.join(', ')}
+                      >
+                        · {mesaCustomers.join(', ')}
+                      </span>
+                    )}
                     {activeCount > 0 && (
                       <span
                         className={`px-1.5 py-0.2 rounded-full text-[10px] font-black ${mesa?.id === m.id
@@ -987,6 +1046,11 @@ export default function PedidosPage() {
               <span className="font-bold text-amber-200 truncate">
                 {mesa.label}: {currentMesaOrders.length} {currentMesaOrders.length === 1 ? 'comanda activa' : 'comandas activas'}
               </span>
+              {currentMesaCustomers.length > 0 && (
+                <span className="text-[11px] px-2 py-0.5 rounded-md bg-sky-500/20 text-sky-200 border border-sky-500/30 font-bold truncate max-w-[180px]">
+                  Cliente: {currentMesaCustomers.join(', ')}
+                </span>
+              )}
               <span className="bg-amber-500/20 text-amber-300 font-mono font-bold px-2 py-0.5 rounded-md text-[11px] border border-amber-500/30 shrink-0">
                 Consumo: ${currentMesaTotal.toLocaleString('es-CO')}
               </span>
@@ -1217,13 +1281,18 @@ export default function PedidosPage() {
                           >
                             <span className="text-xl shrink-0">{icon}</span>
                             <div className="min-w-0">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <h4 className="font-extrabold text-sm text-slate-100 truncate">
                                   {group.cleanTableName}
                                 </h4>
                                 <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold text-[10px] border border-amber-500/30 shrink-0">
                                   {group.totalOrders} {group.totalOrders === 1 ? 'comanda' : 'comandas'}
                                 </span>
+                                {group.customerNames.length > 0 && (
+                                  <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 font-bold text-[10px] border border-sky-500/30 truncate max-w-[200px]">
+                                    Cliente: {group.customerNames.join(', ')}
+                                  </span>
+                                )}
                               </div>
                               <p className="text-[11px] font-mono text-amber-400 font-black">
                                 Total mesa: ${group.totalAmount.toLocaleString('es-CO')}
@@ -1272,13 +1341,13 @@ export default function PedidosPage() {
                                 {/* Cabecera de la comanda */}
                                 <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
                                   <div>
-                                    <div className="flex items-center gap-1.5">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
                                       <span className="font-bold text-slate-200">
                                         Comanda #{ord.invoice_number}
                                       </span>
-                                      {ord.table_or_reference.includes('—') && (
-                                        <span className="text-[10px] text-slate-400">
-                                          ({ord.table_or_reference.split('—')[1]?.trim()})
+                                      {getCustomerFromRef(ord.table_or_reference) && (
+                                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-500/30 font-bold">
+                                          Cliente: {getCustomerFromRef(ord.table_or_reference)}
                                         </span>
                                       )}
                                     </div>
@@ -1376,37 +1445,39 @@ export default function PedidosPage() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openWaiterShiftInDedicatedWindow({
-                        waiter_name: profile?.full_name || 'Toma Pedidos',
-                        date: new Date().toLocaleString('es-CO'),
-                        completed_count: waiterShiftMetrics.completedOrders.length,
-                        total_completed: waiterShiftMetrics.totalCompletedSold,
-                        pending_count: waiterShiftMetrics.pendingOrdersForWaiter.length,
-                        total_pending: waiterShiftMetrics.totalPendingSold,
-                        total_tips: waiterShiftMetrics.totalTipsCollected,
-                        base_salary: Number(baseSalary || 0),
-                        commission_percent: Number(commissionPercent || 0),
-                        commission_earned: waiterShiftMetrics.commissionEarned,
-                        estimated_earnings: waiterShiftMetrics.estimatedEarnings,
-                        orders: waiterSales.map((s) => ({
-                          invoice_number: s.invoice_number ?? '—',
-                          table_or_reference: s.table_or_reference,
-                          total: Number(s.total ?? s.subtotal ?? 0),
-                          tip_amount: Number(s.tip_amount ?? 0),
-                          status: ['completada', 'paid', 'completed'].includes(s.status) ? 'Cobrada' : 'En mesa',
-                          time: new Date(s.created_at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }),
-                        })),
-                      });
-                    }}
-                    className="p-1.5 px-2.5 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 text-xs font-bold flex items-center gap-1.5 transition-all"
-                    title="Imprimir comprobante térmico de mi turno"
-                  >
-                    <Printer className="w-3.5 h-3.5 text-sky-400" />
-                    <span className="hidden sm:inline">Ticket Térmico</span>
-                  </button>
+                  {canPrintTickets && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        openWaiterShiftInDedicatedWindow({
+                          waiter_name: profile?.full_name || 'Toma Pedidos',
+                          date: new Date().toLocaleString('es-CO'),
+                          completed_count: waiterShiftMetrics.completedOrders.length,
+                          total_completed: waiterShiftMetrics.totalCompletedSold,
+                          pending_count: waiterShiftMetrics.pendingOrdersForWaiter.length,
+                          total_pending: waiterShiftMetrics.totalPendingSold,
+                          total_tips: waiterShiftMetrics.totalTipsCollected,
+                          base_salary: Number(baseSalary || 0),
+                          commission_percent: Number(commissionPercent || 0),
+                          commission_earned: waiterShiftMetrics.commissionEarned,
+                          estimated_earnings: waiterShiftMetrics.estimatedEarnings,
+                          orders: waiterSales.map((s) => ({
+                            invoice_number: s.invoice_number ?? '—',
+                            table_or_reference: s.table_or_reference,
+                            total: Number(s.total ?? s.subtotal ?? 0),
+                            tip_amount: Number(s.tip_amount ?? 0),
+                            status: ['completada', 'paid', 'completed'].includes(s.status) ? 'Cobrada' : 'En mesa',
+                            time: new Date(s.created_at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }),
+                          })),
+                        });
+                      }}
+                      className="p-1.5 px-2.5 rounded-xl border border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 text-xs font-bold flex items-center gap-1.5 transition-all"
+                      title="Imprimir comprobante térmico de mi turno"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-sky-400" />
+                      <span className="hidden sm:inline">Ticket Térmico</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => setShowShiftModal(false)}
                     className="text-slate-400 hover:text-slate-100 p-1 rounded-lg"
@@ -1768,36 +1839,38 @@ export default function PedidosPage() {
                 >
                   Cerrar
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    openWaiterShiftInDedicatedWindow({
-                      waiter_name: profile?.full_name || 'Toma Pedidos',
-                      date: new Date().toLocaleString('es-CO'),
-                      completed_count: waiterShiftMetrics.completedOrders.length,
-                      total_completed: waiterShiftMetrics.totalCompletedSold,
-                      pending_count: waiterShiftMetrics.pendingOrdersForWaiter.length,
-                      total_pending: waiterShiftMetrics.totalPendingSold,
-                      total_tips: waiterShiftMetrics.totalTipsCollected,
-                      base_salary: Number(baseSalary || 0),
-                      commission_percent: Number(commissionPercent || 0),
-                      commission_earned: waiterShiftMetrics.commissionEarned,
-                      estimated_earnings: waiterShiftMetrics.estimatedEarnings,
-                      orders: waiterSales.map((s) => ({
-                        invoice_number: s.invoice_number ?? '—',
-                        table_or_reference: s.table_or_reference,
-                        total: Number(s.total ?? s.subtotal ?? 0),
-                        tip_amount: Number(s.tip_amount ?? 0),
-                        status: ['completada', 'paid', 'completed'].includes(s.status) ? 'Cobrada' : 'En mesa',
-                        time: new Date(s.created_at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }),
-                      })),
-                    });
-                  }}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 flex items-center gap-2 shadow-lg shadow-sky-500/20 active:scale-95 transition-all"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>Imprimir Ticket de Turno</span>
-                </button>
+                {canPrintTickets && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openWaiterShiftInDedicatedWindow({
+                        waiter_name: profile?.full_name || 'Toma Pedidos',
+                        date: new Date().toLocaleString('es-CO'),
+                        completed_count: waiterShiftMetrics.completedOrders.length,
+                        total_completed: waiterShiftMetrics.totalCompletedSold,
+                        pending_count: waiterShiftMetrics.pendingOrdersForWaiter.length,
+                        total_pending: waiterShiftMetrics.totalPendingSold,
+                        total_tips: waiterShiftMetrics.totalTipsCollected,
+                        base_salary: Number(baseSalary || 0),
+                        commission_percent: Number(commissionPercent || 0),
+                        commission_earned: waiterShiftMetrics.commissionEarned,
+                        estimated_earnings: waiterShiftMetrics.estimatedEarnings,
+                        orders: waiterSales.map((s) => ({
+                          invoice_number: s.invoice_number ?? '—',
+                          table_or_reference: s.table_or_reference,
+                          total: Number(s.total ?? s.subtotal ?? 0),
+                          tip_amount: Number(s.tip_amount ?? 0),
+                          status: ['completada', 'paid', 'completed'].includes(s.status) ? 'Cobrada' : 'En mesa',
+                          time: new Date(s.created_at).toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' }),
+                        })),
+                      });
+                    }}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-sky-500 hover:bg-sky-400 text-slate-950 flex items-center gap-2 shadow-lg shadow-sky-500/20 active:scale-95 transition-all"
+                  >
+                    <Printer className="w-4 h-4" />
+                    <span>Imprimir Ticket de Turno</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1910,10 +1983,12 @@ export default function PedidosPage() {
           showToast(`+ ${quantity}× ${prod.name}`);
         }}
       />
-      <PrinterSettingsModal
-        open={printerModalOpen}
-        onClose={() => setPrinterModalOpen(false)}
-      />
+      {isAdmin && (
+        <PrinterSettingsModal
+          open={printerModalOpen}
+          onClose={() => setPrinterModalOpen(false)}
+        />
+      )}
     </SidebarLayout>
   );
 }

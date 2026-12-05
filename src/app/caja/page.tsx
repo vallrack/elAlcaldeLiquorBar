@@ -24,11 +24,14 @@ import {
   Lock,
   Timer,
   Users,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { openCashCloseInDedicatedWindow, printFullCashSessionClose } from '@/lib/printer';
 import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
 import { loadPrinterSettings } from '@/lib/printerSettings';
+import { expandSalePayments, PaymentSplitItem } from '@/lib/paymentBreakdown';
+import { exportSalesAndExpensesExcel } from '@/lib/excelExport';
 import {
   buildWaiterLeaderboard,
   WaiterLeaderboardRow,
@@ -302,6 +305,7 @@ export default function CajaPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [printerWidthLabel, setPrinterWidthLabel] = useState('58mm');
+  const [exportingExcel, setExportingExcel] = useState(false);
 
   useEffect(() => {
     setPrinterWidthLabel(loadPrinterSettings().paperWidth);
@@ -418,6 +422,7 @@ export default function CajaPage() {
               invoice_number,
               table_or_reference,
               payment_method,
+              payment_breakdown,
               subtotal,
               discount,
               tip_amount,
@@ -442,13 +447,15 @@ export default function CajaPage() {
           supabase.from('profiles').select('id, full_name, role'),
         ]);
 
-        let effectiveSales = rawSalesRows;
+        let effectiveSales = rawSalesRows as
+          | (WaiterSaleInput & { payment_method?: string | null; payment_breakdown?: PaymentSplitItem[] | null })[]
+          | null;
         if (salesWaiterErr) {
           const { data: fallbackSales } = await supabase
             .from('sales')
-            .select('id, invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, status, created_at, completed_at, paid_at, waiter_id, created_by')
+            .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, created_at, completed_at, paid_at')
             .eq('cash_session_id', data.id);
-          effectiveSales = fallbackSales as typeof rawSalesRows;
+          effectiveSales = (fallbackSales ?? []).map((r) => ({ ...r, payment_breakdown: null })) as unknown as typeof effectiveSales;
         }
 
         const salesRows = (effectiveSales ?? []).filter((s) =>
@@ -457,11 +464,18 @@ export default function CajaPage() {
 
         const map = new Map<string, { count: number; total: number }>();
         for (const s of salesRows) {
-          const m = s.payment_method ?? 'efectivo';
-          if (!map.has(m)) map.set(m, { count: 0, total: 0 });
-          const cur = map.get(m)!;
-          cur.count += 1;
-          cur.total += Number(s.total ?? s.subtotal ?? 0);
+          const splits = expandSalePayments({
+            payment_method: s.payment_method ?? 'efectivo',
+            payment_breakdown: s.payment_breakdown ?? null,
+            total: s.total,
+            subtotal: s.subtotal,
+          });
+          for (const sp of splits) {
+            if (!map.has(sp.method)) map.set(sp.method, { count: 0, total: 0 });
+            const cur = map.get(sp.method)!;
+            cur.count += 1;
+            cur.total += sp.amount;
+          }
         }
         setShiftSales(
           Array.from(map.entries()).map(([method, v]) => ({ method, ...v }))
@@ -549,6 +563,146 @@ export default function CajaPage() {
   }, [tab, fetchHistory]);
 
   // ─── Handlers ─────────────────────────────────────────────────────────────
+
+  async function handleExportCajaExcel() {
+    setExportingExcel(true);
+    try {
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+      const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const [salesRes, expRes, sessRes] = await Promise.all([
+        supabase
+          .from('sales')
+          .select('invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, tip_amount, total, status, created_at, completed_at')
+          .gte('created_at', since)
+          .order('created_at', { ascending: false })
+          .limit(500),
+        supabase
+          .from('expenses')
+          .select('created_at, category, description, amount, from_cash_drawer, profiles(full_name)')
+          .gte('created_at', since)
+          .order('created_at', { ascending: false })
+          .limit(300),
+        supabase
+          .from('cash_sessions')
+          .select('*, profiles(full_name)')
+          .order('opened_at', { ascending: false })
+          .limit(50),
+      ]);
+
+      let rawSales = salesRes.data as
+        | {
+            invoice_number: number;
+            table_or_reference: string;
+            payment_method: string | null;
+            payment_breakdown?: PaymentSplitItem[] | null;
+            subtotal: number;
+            tip_amount?: number;
+            total: number;
+            status: string;
+            created_at: string;
+            completed_at?: string | null;
+          }[]
+        | null;
+      if (salesRes.error) {
+        const fb = await supabase
+          .from('sales')
+          .select('invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, created_at, completed_at')
+          .gte('created_at', since)
+          .order('created_at', { ascending: false })
+          .limit(500);
+        rawSales = (fb.data ?? []).map((r) => ({ ...r, payment_breakdown: null }));
+      }
+
+      const completed = (rawSales ?? []).filter((r) =>
+        ['completada', 'paid', 'completed'].includes(String(r.status))
+      );
+      const totalRevenue = completed.reduce((s, r) => s + Number(r.total ?? r.subtotal ?? 0), 0);
+      const exps = (expRes.data ?? []) as unknown as Expense[];
+      const totalExpenses = exps.reduce((s, e) => s + Number(e.amount ?? 0), 0);
+
+      const pmMap = new Map<string, number>();
+      const dailyMap = new Map<string, number>();
+      for (const s of completed) {
+        const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(
+          new Date(s.completed_at ?? s.created_at)
+        );
+        dailyMap.set(day, (dailyMap.get(day) ?? 0) + Number(s.total ?? s.subtotal ?? 0));
+        for (const sp of expandSalePayments(s)) {
+          pmMap.set(sp.method, (pmMap.get(sp.method) ?? 0) + sp.amount);
+        }
+      }
+
+      const pmColors: Record<string, string> = {
+        efectivo: '#10b981',
+        nequi: '#38bdf8',
+        daviplata: '#a78bfa',
+        bancolombia: '#f59e0b',
+        tarjeta: '#fb7185',
+        fiado: '#ec4899',
+      };
+
+      const sessionsList = ((sessRes.data ?? closedSessions) as unknown as CashSession[]).map((cs) => ({
+        opened_at: cs.opened_at,
+        closed_at: cs.closed_at,
+        cashier_name: cs.profiles?.full_name ?? 'Caja',
+        initial_cash: Number(cs.initial_cash ?? 0),
+        expected_cash: Number(cs.expected_cash ?? 0),
+        actual_cash: Number(cs.actual_cash ?? 0),
+        difference: Number(cs.difference ?? 0),
+        auto_closed: cs.auto_closed,
+        notes: cs.notes,
+      }));
+
+      await exportSalesAndExpensesExcel({
+        dateFrom: since.slice(0, 10),
+        dateTo: today,
+        summary: {
+          total_sales: completed.length,
+          total_revenue: totalRevenue,
+          total_cost: 0,
+          gross_profit: totalRevenue,
+          total_expenses: totalExpenses,
+          net_cash: totalRevenue - totalExpenses,
+        },
+        sales: completed.map((s) => ({
+          invoice_number: s.invoice_number,
+          date_str: new Date(s.completed_at ?? s.created_at).toLocaleString('es-CO'),
+          table_or_reference: s.table_or_reference,
+          payment_method: s.payment_method ?? 'efectivo',
+          payment_breakdown: s.payment_breakdown ?? null,
+          subtotal: Number(s.subtotal ?? s.total ?? 0),
+          discount: 0,
+          tip_amount: Number(s.tip_amount ?? 0),
+          total: Number(s.total ?? s.subtotal ?? 0),
+          status: 'Cobrada',
+        })),
+        expenses: exps.map((e) => ({
+          created_at: e.created_at,
+          category: e.category,
+          description: e.description,
+          amount: Number(e.amount ?? 0),
+          from_cash_drawer: e.from_cash_drawer,
+          user_name: e.profiles?.full_name ?? 'Caja',
+        })),
+        dailySales: Array.from(dailyMap.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([date, revenue]) => ({ date, revenue })),
+        paymentMethods: Array.from(pmMap.entries()).map(([method, value]) => ({
+          label: method,
+          value,
+          color: pmColors[method] ?? '#94a3b8',
+        })),
+        topProducts: [],
+        waiters: shiftWaiters,
+        cashSessions: sessionsList,
+      });
+    } catch (err) {
+      console.error('Error exportando Excel de Caja:', err);
+      alert('No se pudo exportar el Excel de Control de Caja.');
+    } finally {
+      setExportingExcel(false);
+    }
+  }
 
   function scrollToCloseForm() {
     closeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -734,12 +888,25 @@ export default function CajaPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setPrinterModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
+              disabled={exportingExcel}
+              onClick={handleExportCajaExcel}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-bold text-emerald-300 disabled:opacity-50"
+              title="Exportar cierres, ventas, gastos y gráficos estadísticos en Excel"
             >
-              <Printer className="w-3.5 h-3.5 text-cyan-400" />
-              Impresora ({printerWidthLabel})
+              {exportingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+              <span>{exportingExcel ? 'Exportando…' : 'Exportar Excel'}</span>
             </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setPrinterModalOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200"
+                title="Configurar impresora térmica — Solo Admin"
+              >
+                <Printer className="w-3.5 h-3.5 text-cyan-400" />
+                Impresora ({printerWidthLabel})
+              </button>
+            )}
             {session && (
               <button
                 type="button"
@@ -1439,10 +1606,12 @@ export default function CajaPage() {
           </div>
         </div>
       )}
-      <PrinterSettingsModal
-        open={printerModalOpen}
-        onClose={() => setPrinterModalOpen(false)}
-      />
+      {isAdmin && (
+        <PrinterSettingsModal
+          open={printerModalOpen}
+          onClose={() => setPrinterModalOpen(false)}
+        />
+      )}
     </SidebarLayout>
   );
 }

@@ -3,6 +3,7 @@
 import { ReactNode, useEffect } from 'react';
 import { AppNav } from '@/components/AppNav';
 import { fetchReceiptSettings } from '@/lib/receiptSettings';
+import { autoCloseExpiredCashSessions } from '@/lib/cashAutoClose';
 
 interface SidebarLayoutProps {
   role?: string | null;
@@ -18,6 +19,7 @@ interface SidebarLayoutProps {
 export function SidebarLayout({ role, fullName, children }: SidebarLayoutProps) {
   useEffect(() => {
     void fetchReceiptSettings();
+    void autoCloseExpiredCashSessions();
   }, []);
 
   return (

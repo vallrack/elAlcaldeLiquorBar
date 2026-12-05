@@ -27,9 +27,11 @@ import {
   Wine,
   Printer,
   Upload,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
+import { exportInventoryExcel } from '@/lib/excelExport';
 
 interface Category {
   id: string;
@@ -143,6 +145,46 @@ export default function InventarioPage() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [modalImgError, setModalImgError] = useState(false);
   const [photoCamOpen, setPhotoCamOpen] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
+
+  async function handleExportInventoryExcel() {
+    setExportingExcel(true);
+    try {
+      await fetchMovements();
+      await exportInventoryExcel({
+        products: products.map((p) => ({
+          barcode: p.barcode,
+          name: p.name,
+          presentation: p.presentation,
+          category_name:
+            p.categories?.name ??
+            categories.find((c) => c.id === p.category_id)?.name ??
+            'General',
+          cost_price: p.cost_price,
+          sale_price: p.sale_price,
+          stock: p.stock,
+          min_stock_alert: p.min_stock_alert,
+          is_combo: p.is_combo,
+          active: p.active,
+        })),
+        movements: movements.map((m) => ({
+          created_at: m.created_at,
+          product_name: m.products?.name ?? 'Producto',
+          type: m.type,
+          quantity: m.quantity,
+          stock_before: m.stock_before,
+          stock_after: m.stock_after,
+          reason: m.reason,
+          user_name: m.profiles?.full_name ?? 'Sistema',
+        })),
+      });
+    } catch (err) {
+      console.error('Error exportando inventario:', err);
+      alert('No se pudo exportar el Excel de inventario.');
+    } finally {
+      setExportingExcel(false);
+    }
+  }
 
   useEffect(() => {
     (async () => {
@@ -565,6 +607,16 @@ export default function InventarioPage() {
                 <Plus className="w-4 h-4 stroke-[3]" /> Nueva Categoría
               </button>
             )}
+            <button
+              type="button"
+              disabled={exportingExcel}
+              onClick={handleExportInventoryExcel}
+              className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 shrink-0"
+              title="Exportar catálogo de inventario, Kardex y gráficos estadísticos en Excel (.xlsx)"
+            >
+              {exportingExcel ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}
+              <span>{exportingExcel ? 'Exportando…' : 'Exportar Excel'}</span>
+            </button>
           </div>
         </div>
 

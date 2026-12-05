@@ -88,6 +88,7 @@ export async function GET(
       paid,
       table_or_reference: sale.table_or_reference,
       payment_method: sale.payment_method,
+      payment_breakdown: sale.payment_breakdown ?? null,
       subtotal: Number(sale.subtotal ?? 0),
       discount: Number(sale.discount ?? 0),
       tip_amount: Number(sale.tip_amount ?? 0),

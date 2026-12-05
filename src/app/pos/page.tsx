@@ -69,6 +69,12 @@ import { ScannedProductModal } from '@/components/ScannedProductModal';
 import { QuickProductRegisterModal } from '@/components/QuickProductRegisterModal';
 import { parseScannedCode, ScannableProduct } from '@/lib/qrPayload';
 import { hasPermission, loadRolePermissionsMap, useRolePermissions } from '@/lib/permissions';
+import {
+  expandSalePayments,
+  formatPaymentSummary,
+  PaymentSplitItem,
+  PAYMENT_METHOD_LABELS,
+} from '@/lib/paymentBreakdown';
 
 /* ── Types ───────────────────────────────────────────────────────────────── */
 interface Product extends ScannableProduct {
@@ -120,7 +126,8 @@ interface FiadoCustomer {
   total_debt: number;
 }
 
-type PaymentMethod = 'efectivo' | 'nequi' | 'daviplata' | 'bancolombia' | 'tarjeta' | 'fiado';
+type PaymentMethod = 'efectivo' | 'nequi' | 'daviplata' | 'bancolombia' | 'tarjeta' | 'fiado' | 'mixto';
+type DigitalMethod = 'nequi' | 'daviplata' | 'bancolombia' | 'tarjeta';
 
 interface CheckoutTarget {
   mode: 'single' | 'table';
@@ -142,6 +149,7 @@ interface CompletedInvoiceRow {
   invoice_number: number;
   table_or_reference: string;
   payment_method: string | null;
+  payment_breakdown?: PaymentSplitItem[] | null;
   subtotal: number;
   discount: number;
   tip_amount: number;
@@ -159,7 +167,15 @@ const PAY_METHODS: { key: PaymentMethod; label: string }[] = [
   { key: 'daviplata',   label: 'Daviplata' },
   { key: 'bancolombia', label: 'Bancolombia' },
   { key: 'tarjeta',     label: 'Datáfono' },
+  { key: 'mixto',       label: 'Mixto' },
   { key: 'fiado',       label: 'Fiado' },
+];
+
+const MIX_DIGITAL_METHODS: { key: DigitalMethod; label: string }[] = [
+  { key: 'nequi',       label: 'Nequi' },
+  { key: 'daviplata',   label: 'Daviplata' },
+  { key: 'bancolombia', label: 'Bancolombia' },
+  { key: 'tarjeta',     label: 'Datáfono' },
 ];
 
 function fmt(n: number) {
@@ -222,6 +238,8 @@ export default function POSPage() {
   const [reference, setReference]         = useState('Mostrador');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('efectivo');
   const [cashReceived, setCashReceived]   = useState('');
+  const [mixCash, setMixCash]             = useState('');
+  const [mixSecondMethod, setMixSecondMethod] = useState<DigitalMethod>('nequi');
   const [discount, setDiscount]           = useState('');
   const [selectedFiadoId, setSelectedFiadoId] = useState('');
   const [newFiadoName, setNewFiadoName]   = useState('');
@@ -265,6 +283,8 @@ export default function POSPage() {
   const [checkoutTarget, setCheckoutTarget] = useState<CheckoutTarget | null>(null);
   const [modalMethod, setModalMethod]       = useState<PaymentMethod>('efectivo');
   const [modalCash, setModalCash]           = useState('');
+  const [modalMixCash, setModalMixCash]     = useState('');
+  const [modalMixSecondMethod, setModalMixSecondMethod] = useState<DigitalMethod>('nequi');
   const [modalDiscount, setModalDiscount]   = useState('');
   const [modalTip, setModalTip]             = useState('');
   const [modalFiadoId, setModalFiadoId]     = useState('');
@@ -385,10 +405,21 @@ export default function POSPage() {
 
   const fetchClosePaymentBreakdown = useCallback(async (sessionId: string) => {
     try {
-      const { data: rawSales } = await supabase
+      const primary = await supabase
         .from('sales')
-        .select('payment_method, total, subtotal, status')
+        .select('payment_method, payment_breakdown, total, subtotal, status')
         .eq('cash_session_id', sessionId);
+
+      let rawSales = primary.data as
+        | { payment_method: string | null; payment_breakdown?: PaymentSplitItem[] | null; total: number | null; subtotal: number | null; status: string }[]
+        | null;
+      if (primary.error) {
+        const fb = await supabase
+          .from('sales')
+          .select('payment_method, total, subtotal, status')
+          .eq('cash_session_id', sessionId);
+        rawSales = (fb.data ?? []).map((r) => ({ ...r, payment_breakdown: null }));
+      }
 
       const completed = (rawSales ?? []).filter((s) =>
         ['completada', 'paid', 'completed'].includes(String(s.status))
@@ -396,11 +427,14 @@ export default function POSPage() {
 
       const map = new Map<string, { count: number; total: number }>();
       for (const s of completed) {
-        const m = (s.payment_method ?? 'efectivo').toLowerCase();
-        if (!map.has(m)) map.set(m, { count: 0, total: 0 });
-        const cur = map.get(m)!;
-        cur.count += 1;
-        cur.total += Number(s.total ?? s.subtotal ?? 0);
+        const splits = expandSalePayments(s);
+        for (const sp of splits) {
+          const m = sp.method.toLowerCase();
+          if (!map.has(m)) map.set(m, { count: 0, total: 0 });
+          const cur = map.get(m)!;
+          cur.count += 1;
+          cur.total += sp.amount;
+        }
       }
       setClosePaymentBreakdown(
         Array.from(map.entries()).map(([method, v]) => ({ method, ...v }))
@@ -672,6 +706,20 @@ export default function POSPage() {
       return;
     }
 
+    let mixBreakdown: PaymentSplitItem[] | null = null;
+    if (paymentMethod === 'mixto') {
+      const cashPart = Math.round(Number(mixCash || 0));
+      const otherPart = Math.round(netTotal - cashPart);
+      if (cashPart <= 0 || otherPart <= 0) {
+        alert('En pago mixto debes ingresar una parte en Efectivo mayor a $0 y menor al total.');
+        return;
+      }
+      mixBreakdown = [
+        { method: 'efectivo', amount: cashPart },
+        { method: mixSecondMethod, amount: otherPart },
+      ];
+    }
+
     setProcessing(true);
     try {
       let fiadoId = '';
@@ -689,14 +737,24 @@ export default function POSPage() {
       if (orderErr) throw orderErr;
 
       const discNum = Number(discount || 0);
-      const { data: saleData, error: saleErr } = await supabase.rpc('complete_sale', {
+      const completePayload: Record<string, unknown> = {
         p_sale_id: orderData.sale_id,
         p_cash_session_id: activeSessionId,
         p_payment_method: paymentMethod,
-        p_cash_received: paymentMethod === 'efectivo' ? Number(cashReceived) : null,
+        p_cash_received:
+          paymentMethod === 'efectivo'
+            ? Number(cashReceived)
+            : paymentMethod === 'mixto' && mixBreakdown
+              ? mixBreakdown[0].amount
+              : null,
         p_discount: discNum,
         p_tip: tipNum,
-      });
+      };
+      if (paymentMethod === 'mixto' && mixBreakdown) {
+        completePayload.p_payment_breakdown = mixBreakdown;
+      }
+
+      const { data: saleData, error: saleErr } = await supabase.rpc('complete_sale', completePayload);
       if (saleErr) throw saleErr;
 
       if (paymentMethod === 'fiado' && fiadoId) {
@@ -714,20 +772,29 @@ export default function POSPage() {
         cashier: profile?.full_name ?? 'Caja',
         reference: reference || 'Mostrador',
         payment_method: paymentMethod,
+        payment_breakdown: mixBreakdown,
         items: cart.map((c) => ({ name: c.name, quantity: c.quantity, subtotal: c.price * c.quantity })),
         subtotal,
         discount: discNum,
         tip: tipNum,
         total: saleData.total,
-        cash_received: paymentMethod === 'efectivo' ? Number(cashReceived) : null,
+        cash_received:
+          paymentMethod === 'efectivo'
+            ? Number(cashReceived)
+            : paymentMethod === 'mixto' && mixBreakdown
+              ? mixBreakdown[0].amount
+              : null,
         change_given: saleData.change_given,
-        open_drawer: paymentMethod === 'efectivo',
+        open_drawer:
+          paymentMethod === 'efectivo' ||
+          (paymentMethod === 'mixto' && Boolean(mixBreakdown && mixBreakdown[0].amount > 0)),
       };
 
       setLastReceipt(receipt);
       await clearActiveCart();
       setCart([]);
       setCashReceived('');
+      setMixCash('');
       setDiscount('');
       setTipAmount('');
       setSelectedFiadoId('');
@@ -767,6 +834,8 @@ export default function POSPage() {
     const totalTip = loadedOrders.reduce((s, o) => s + Number(o.tip_amount ?? 0), 0);
     setModalMethod('efectivo');
     setModalCash(String(totalSub + totalTip));
+    setModalMixCash(String(Math.round((totalSub + totalTip) / 2)));
+    setModalMixSecondMethod('nequi');
     setModalDiscount('');
     setModalTip(totalTip > 0 ? String(totalTip) : '');
     setModalFiadoId('');
@@ -789,11 +858,26 @@ export default function POSPage() {
     const discNum = Number(modalDiscount || 0);
     const tipNum = Number(modalTip || 0);
     const finalTotal = Math.max(0, checkoutTarget.subtotal - discNum) + tipNum;
-    const cashNum = modalMethod === 'efectivo' ? Number(modalCash || 0) : null;
+    let cashNum = modalMethod === 'efectivo' ? Number(modalCash || 0) : null;
 
     if (modalMethod === 'efectivo' && (cashNum === null || cashNum < finalTotal)) {
       setModalError('El efectivo recibido es menor al total a cobrar.');
       return;
+    }
+
+    let mixBreakdown: PaymentSplitItem[] | null = null;
+    if (modalMethod === 'mixto') {
+      const cashPart = Math.round(Number(modalMixCash || 0));
+      const otherPart = Math.round(finalTotal - cashPart);
+      if (cashPart <= 0 || otherPart <= 0) {
+        setModalError('En pago mixto ingresa una parte en Efectivo mayor a $0 y menor al total.');
+        return;
+      }
+      mixBreakdown = [
+        { method: 'efectivo', amount: cashPart },
+        { method: modalMixSecondMethod, amount: otherPart },
+      ];
+      cashNum = cashPart;
     }
 
     setProcessing(true);
@@ -809,16 +893,23 @@ export default function POSPage() {
 
       // Intentar consolidar si son varias comandas mediante merge_and_complete_sales
       if (checkoutTarget.saleIds.length > 1) {
-        const { data: mergedData, error: mergeErr } = await supabase.rpc('merge_and_complete_sales', {
+        const mergePayload: Record<string, unknown> = {
           p_sale_ids: checkoutTarget.saleIds,
           p_cash_session_id: activeSessionId,
           p_payment_method: modalMethod,
           p_cash_received: cashNum,
           p_discount: discNum,
           p_tip: tipNum,
-        });
+        };
+        if (modalMethod === 'mixto' && mixBreakdown) {
+          mergePayload.p_payment_breakdown = mixBreakdown;
+        }
+        const { data: mergedData, error: mergeErr } = await supabase.rpc('merge_and_complete_sales', mergePayload);
 
         if (mergeErr) {
+          if (modalMethod === 'mixto') {
+            throw mergeErr;
+          }
           // Respaldo: si aún no corrieron el SQL nuevo, cobrar una a una
           let lastSale: { invoice_number: number; total: number; change_given: number } | null = null;
           for (let i = 0; i < checkoutTarget.orders.length; i++) {
@@ -840,14 +931,18 @@ export default function POSPage() {
           saleData = mergedData;
         }
       } else {
-        const { data: sData, error: sErr } = await supabase.rpc('complete_sale', {
+        const completePayload: Record<string, unknown> = {
           p_sale_id: checkoutTarget.saleIds[0],
           p_cash_session_id: activeSessionId,
           p_payment_method: modalMethod,
           p_cash_received: cashNum,
           p_discount: discNum,
           p_tip: tipNum,
-        });
+        };
+        if (modalMethod === 'mixto' && mixBreakdown) {
+          completePayload.p_payment_breakdown = mixBreakdown;
+        }
+        const { data: sData, error: sErr } = await supabase.rpc('complete_sale', completePayload);
         if (sErr) throw sErr;
         saleData = sData;
       }
@@ -868,6 +963,7 @@ export default function POSPage() {
         cashier: profile?.full_name ?? 'Caja',
         reference: checkoutTarget.label,
         payment_method: modalMethod,
+        payment_breakdown: mixBreakdown,
         items: allItems.map((i) => ({
           name: i.products?.name ?? 'Producto',
           quantity: i.quantity,
@@ -878,8 +974,10 @@ export default function POSPage() {
         tip: tipNum,
         total: finalTotal,
         cash_received: cashNum,
-        change_given: cashNum !== null ? Math.max(0, cashNum - finalTotal) : null,
-        open_drawer: modalMethod === 'efectivo',
+        change_given: modalMethod === 'efectivo' && cashNum !== null ? Math.max(0, cashNum - finalTotal) : 0,
+        open_drawer:
+          modalMethod === 'efectivo' ||
+          (modalMethod === 'mixto' && Boolean(mixBreakdown && mixBreakdown[0].amount > 0)),
       };
 
       setLastReceipt(receipt);
@@ -1165,13 +1263,24 @@ export default function POSPage() {
   async function openInvoicesModal() {
     setInvoicesModalOpen(true);
     setLoadingInvoices(true);
-    const { data } = await supabase
+    const primary = await supabase
       .from('sales')
       .select(
-        'id, invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, cash_received, change_given, completed_at, created_at, status'
+        'id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, cash_received, change_given, completed_at, created_at, status'
       )
       .order('created_at', { ascending: false })
       .limit(120);
+    let data = primary.data as (CompletedInvoiceRow & { status: string })[] | null;
+    if (primary.error) {
+      const fb = await supabase
+        .from('sales')
+        .select(
+          'id, invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, cash_received, change_given, completed_at, created_at, status'
+        )
+        .order('created_at', { ascending: false })
+        .limit(120);
+      data = (fb.data ?? []) as (CompletedInvoiceRow & { status: string })[];
+    }
     const completed = (data ?? []).filter((r) =>
       ['completada', 'paid', 'completed'].includes(String(r.status))
     );
@@ -1190,6 +1299,7 @@ export default function POSPage() {
         cashier: profile?.full_name ?? 'Caja',
         reference: inv.table_or_reference,
         payment_method: inv.payment_method ?? 'efectivo',
+        payment_breakdown: inv.payment_breakdown ?? null,
         items: items.map((i) => ({
           name: i.products?.name ?? 'Producto',
           quantity: i.quantity,
@@ -1314,15 +1424,17 @@ export default function POSPage() {
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setPrinterModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-bold text-slate-200"
-              title="Configurar impresora térmica (58mm / 80mm / USB / Bluetooth)"
-            >
-              <Printer className="w-3.5 h-3.5 text-cyan-400" />
-              Impresora ({printerWidthLabel})
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setPrinterModalOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-bold text-slate-200"
+                title="Configurar impresora térmica (58mm / 80mm / USB / Bluetooth) — Solo Admin"
+              >
+                <Printer className="w-3.5 h-3.5 text-cyan-400" />
+                Impresora ({printerWidthLabel})
+              </button>
+            )}
 
             <button
               type="button"
@@ -1586,12 +1698,21 @@ export default function POSPage() {
                   {PAY_METHODS.map((m) => (
                     <button
                       key={m.key}
-                      onClick={() => setPaymentMethod(m.key)}
+                      onClick={() => {
+                        setPaymentMethod(m.key);
+                        if (m.key === 'mixto' && !mixCash && netTotal > 0) {
+                          setMixCash(String(Math.round(netTotal / 2)));
+                        }
+                      }}
                       className={`py-1.5 rounded-lg text-[10px] font-bold transition-all ${
+                        m.key === 'mixto' ? 'col-span-2' : ''
+                      } ${
                         paymentMethod === m.key
                           ? m.key === 'fiado'
                             ? 'bg-rose-600 text-white'
-                            : 'bg-brand-500 text-slate-950'
+                            : m.key === 'mixto'
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'bg-brand-500 text-slate-950'
                           : 'bg-slate-800 text-slate-400 hover:bg-slate-700 border border-slate-700'
                       }`}
                     >
@@ -1599,6 +1720,61 @@ export default function POSPage() {
                     </button>
                   ))}
                 </div>
+
+                {paymentMethod === 'mixto' && (
+                  <div className="space-y-1.5 bg-cyan-950/20 border border-cyan-500/30 rounded-lg p-2">
+                    <div className="flex items-center justify-between text-[10px] text-cyan-300 font-bold">
+                      <span>Pago Mixto (Efectivo + Transferencia)</span>
+                      <span className="font-mono">{fmt(netTotal)}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>
+                        <label className="text-[9px] text-slate-400 block mb-0.5">Efectivo ($)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={netTotal}
+                          value={mixCash}
+                          onChange={(e) => setMixCash(e.target.value)}
+                          placeholder="0"
+                          className="w-full p-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-emerald-300 font-bold outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[9px] text-slate-400 block mb-0.5">
+                          {PAYMENT_METHOD_LABELS[mixSecondMethod] ?? mixSecondMethod} ($)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={netTotal}
+                          value={Math.max(0, netTotal - Number(mixCash || 0))}
+                          onChange={(e) => {
+                            const other = Math.max(0, Math.min(netTotal, Number(e.target.value || 0)));
+                            setMixCash(String(Math.max(0, netTotal - other)));
+                          }}
+                          className="w-full p-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs font-mono text-sky-300 font-bold outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex gap-1">
+                      {MIX_DIGITAL_METHODS.map((dm) => (
+                        <button
+                          key={dm.key}
+                          type="button"
+                          onClick={() => setMixSecondMethod(dm.key)}
+                          className={`flex-1 py-1 rounded text-[9px] font-bold border ${
+                            mixSecondMethod === dm.key
+                              ? 'bg-sky-500 text-slate-950 border-sky-400'
+                              : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
+                          }`}
+                        >
+                          {dm.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {paymentMethod === 'efectivo' && (
                   <div className="space-y-1.5">
@@ -1730,10 +1906,15 @@ export default function POSPage() {
                           <span className="w-2.5 h-2.5 rounded-full bg-slate-600 shrink-0" />
                         )}
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <p className={`text-sm font-black truncate ${group.isNew ? 'text-amber-300' : 'text-slate-100'}`}>
-                              {group.tableRef}
+                              {group.tableRef.split('—')[0].trim()}
                             </p>
+                            {group.tableRef.includes('—') && (
+                              <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 border border-sky-500/35 text-[10px] font-bold truncate max-w-[140px]">
+                                Cliente: {group.tableRef.split('—').slice(1).join('—').trim()}
+                              </span>
+                            )}
                             {group.isNew && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-black uppercase tracking-wider">
                                 ¡Nuevo!
@@ -1991,12 +2172,22 @@ export default function POSPage() {
                     <button
                       type="button"
                       key={m.key}
-                      onClick={() => setModalMethod(m.key)}
+                      onClick={() => {
+                        setModalMethod(m.key);
+                        if (m.key === 'mixto' && !modalMixCash) {
+                          const tot = Math.max(0, checkoutTarget.subtotal - Number(modalDiscount || 0)) + Number(modalTip || 0);
+                          setModalMixCash(String(Math.round(tot / 2)));
+                        }
+                      }}
                       className={`py-2 rounded-lg text-xs font-bold transition-all ${
+                        m.key === 'mixto' ? 'col-span-2' : ''
+                      } ${
                         modalMethod === m.key
                           ? m.key === 'fiado'
                             ? 'bg-rose-600 text-white'
-                            : 'bg-brand-500 text-slate-950'
+                            : m.key === 'mixto'
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'bg-brand-500 text-slate-950'
                           : 'bg-slate-800 text-slate-400 hover:bg-slate-700 border border-slate-700'
                       }`}
                     >
@@ -2005,6 +2196,78 @@ export default function POSPage() {
                   ))}
                 </div>
               </div>
+
+              {modalMethod === 'mixto' && (() => {
+                const tot = Math.max(0, checkoutTarget.subtotal - Number(modalDiscount || 0)) + Number(modalTip || 0);
+                const cashVal = Number(modalMixCash || 0);
+                const otherVal = Math.max(0, tot - cashVal);
+                return (
+                  <div className="space-y-2.5 bg-cyan-950/25 border border-cyan-500/35 rounded-xl p-3">
+                    <div className="flex items-center justify-between text-xs font-bold text-cyan-300">
+                      <span>Pago Mixto (Parte Efectivo + Parte Digital)</span>
+                      <span className="font-mono">{fmt(tot)}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] text-slate-300 font-semibold block mb-1">Efectivo (COP)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={tot}
+                          value={modalMixCash}
+                          onChange={(e) => setModalMixCash(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-bold text-emerald-300 outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] text-slate-300 font-semibold block mb-1">
+                          {PAYMENT_METHOD_LABELS[modalMixSecondMethod] ?? modalMixSecondMethod} (COP)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          max={tot}
+                          value={otherVal}
+                          onChange={(e) => {
+                            const ov = Math.max(0, Math.min(tot, Number(e.target.value || 0)));
+                            setModalMixCash(String(Math.max(0, tot - ov)));
+                          }}
+                          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm font-mono font-bold text-sky-300 outline-none focus:border-cyan-500"
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {MIX_DIGITAL_METHODS.map((dm) => (
+                        <button
+                          key={dm.key}
+                          type="button"
+                          onClick={() => setModalMixSecondMethod(dm.key)}
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
+                            modalMixSecondMethod === dm.key
+                              ? 'bg-sky-500 text-slate-950 border-sky-400'
+                              : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
+                          }`}
+                        >
+                          {dm.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex gap-1.5">
+                      {[Math.round(tot / 2), 20000, 50000, 100000].map((v, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          disabled={v >= tot}
+                          onClick={() => setModalMixCash(String(v))}
+                          className="flex-1 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-mono text-slate-200 border border-slate-700 disabled:opacity-40"
+                        >
+                          {i === 0 ? '50%' : `$${v / 1000}k ef.`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {modalMethod === 'efectivo' && (
                 <div className="space-y-2">
@@ -2356,7 +2619,7 @@ export default function POSPage() {
                         </div>
                         <p className="text-[11px] text-slate-500">
                           {new Date(inv.completed_at ?? inv.created_at).toLocaleString('es-CO')} ·{' '}
-                          <span className="capitalize">{inv.payment_method ?? 'efectivo'}</span>
+                          <span>{formatPaymentSummary(inv)}</span>
                         </p>
                       </div>
                       <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
@@ -2463,10 +2726,12 @@ export default function POSPage() {
           }}
         />
       )}
-      <PrinterSettingsModal
-        open={printerModalOpen}
-        onClose={() => setPrinterModalOpen(false)}
-      />
+      {isAdmin && (
+        <PrinterSettingsModal
+          open={printerModalOpen}
+          onClose={() => setPrinterModalOpen(false)}
+        />
+      )}
     </SidebarLayout>
   );
 }
@@ -2488,11 +2753,23 @@ function DailySummaryPanel({
   useEffect(() => {
     (async () => {
       const today = getBogotaToday();
-      const { data: rawSales } = await supabase
+      const primary = await supabase
         .from('sales')
-        .select('total, subtotal, payment_method, status, completed_at, created_at')
+        .select('total, subtotal, payment_method, payment_breakdown, status, completed_at, created_at')
         .gte('created_at', `${today}T00:00:00-05:00`)
         .limit(500);
+
+      let rawSales = primary.data as
+        | { total: number | null; subtotal: number | null; payment_method: string | null; payment_breakdown?: PaymentSplitItem[] | null; status: string }[]
+        | null;
+      if (primary.error) {
+        const fb = await supabase
+          .from('sales')
+          .select('total, subtotal, payment_method, status, completed_at, created_at')
+          .gte('created_at', `${today}T00:00:00-05:00`)
+          .limit(500);
+        rawSales = (fb.data ?? []).map((r) => ({ ...r, payment_breakdown: null }));
+      }
 
       const sales = (rawSales ?? []).filter((s) =>
         ['completada', 'paid', 'completed'].includes(String(s.status))
@@ -2504,12 +2781,13 @@ function DailySummaryPanel({
       let totalRevenue = 0;
 
       for (const s of sales) {
-        const m = s.payment_method ?? 'efectivo';
-        if (!breakdown.has(m)) breakdown.set(m, { count: 0, total: 0 });
-        const entry = breakdown.get(m)!;
-        entry.count++;
-        entry.total += Number(s.total ?? 0);
         totalRevenue += Number(s.total ?? 0);
+        for (const sp of expandSalePayments(s)) {
+          if (!breakdown.has(sp.method)) breakdown.set(sp.method, { count: 0, total: 0 });
+          const entry = breakdown.get(sp.method)!;
+          entry.count++;
+          entry.total += sp.amount;
+        }
       }
 
       setData({
@@ -2529,6 +2807,7 @@ function DailySummaryPanel({
     bancolombia: 'Bancolombia',
     tarjeta: 'Datáfono',
     fiado: 'Fiado',
+    mixto: 'Mixto',
   };
 
   const PAY_COLORS: Record<string, string> = {
@@ -2538,6 +2817,7 @@ function DailySummaryPanel({
     bancolombia: 'bg-amber-500',
     tarjeta: 'bg-rose-500',
     fiado: 'bg-pink-500',
+    mixto: 'bg-cyan-500',
   };
 
   return (

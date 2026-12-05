@@ -31,11 +31,14 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { printFullCashSessionClose } from '@/lib/printer';
 import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
 import { loadPrinterSettings } from '@/lib/printerSettings';
+import { expandSalePayments, formatPaymentSummary, PaymentSplitItem } from '@/lib/paymentBreakdown';
+import { exportSalesAndExpensesExcel } from '@/lib/excelExport';
 import {
   buildWaiterLeaderboard,
   WaiterLeaderboardRow,
@@ -124,13 +127,24 @@ interface SaleRow {
   invoice_number: number;
   table_or_reference: string;
   payment_method: string | null;
+  payment_breakdown?: PaymentSplitItem[] | null;
   subtotal?: number;
+  discount?: number;
   tip_amount?: number;
   total: number;
   status: string;
   completed_at: string | null;
   paid_at?: string | null;
   created_at: string;
+}
+
+interface PeriodExpenseRow {
+  created_at: string;
+  category: string;
+  description: string;
+  amount: number;
+  from_cash_drawer: boolean;
+  profiles?: { full_name: string } | null;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -191,6 +205,7 @@ const PAYMENT_LABELS: Record<string, string> = {
   bancolombia: 'Bancolombia',
   tarjeta: 'Datáfono',
   fiado: 'Fiado',
+  mixto: 'Mixto',
 };
 
 const PAYMENT_COLORS: Record<string, string> = {
@@ -200,6 +215,7 @@ const PAYMENT_COLORS: Record<string, string> = {
   bancolombia: '#f59e0b',
   tarjeta: '#fb7185',
   fiado: '#ec4899',
+  mixto: '#06b6d4',
 };
 
 const ACTION_LABELS: Record<string, string> = {
@@ -257,7 +273,9 @@ export default function ReportesPage() {
   const [dailySales, setDailySales] = useState<DailySale[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethodGroup[]>([]);
   const [periodSales, setPeriodSales] = useState<SaleRow[]>([]);
+  const [periodExpenses, setPeriodExpenses] = useState<PeriodExpenseRow[]>([]);
   const [cancelledSales, setCancelledSales] = useState<SaleRow[]>([]);
+  const [exportingExcel, setExportingExcel] = useState(false);
   const [fiadosTotal, setFiadosTotal] = useState<number | null>(null);
   const [openCashSessions, setOpenCashSessions] = useState<CashSessionReport[]>([]);
   const [closedCashSessions, setClosedCashSessions] = useState<CashSessionReport[]>([]);
@@ -345,12 +363,25 @@ export default function ReportesPage() {
       bufferDate.setDate(bufferDate.getDate() - 3);
       const bufferIso = bufferDate.toISOString();
 
-      const { data: rawSales, error: salesErr } = await supabase
+      const primarySalesRes = await supabase
         .from('sales')
-        .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, completed_at, paid_at, created_at, cashier_id')
+        .select('id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, completed_at, paid_at, created_at, cashier_id')
         .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
         .order('created_at', { ascending: false })
         .limit(1000);
+
+      let rawSales = primarySalesRes.data;
+      let salesErr = primarySalesRes.error;
+      if (salesErr) {
+        const fbSalesRes = await supabase
+          .from('sales')
+          .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, completed_at, paid_at, created_at, cashier_id')
+          .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
+          .order('created_at', { ascending: false })
+          .limit(1000);
+        rawSales = fbSalesRes.data as typeof primarySalesRes.data;
+        salesErr = fbSalesRes.error;
+      }
 
       if (salesErr) {
         setLoadError(`Error consultando ventas: ${salesErr.message}`);
@@ -405,11 +436,12 @@ export default function ReportesPage() {
         dateArr.map((d) => ({ date: d, revenue: byDate[d].revenue, count: byDate[d].count }))
       );
 
-      // Métodos de pago
+      // Métodos de pago (desglosando pagos mixtos)
       const pmGroup: Record<string, number> = {};
       for (const row of completedRows) {
-        const pm = row.payment_method ?? 'efectivo';
-        pmGroup[pm] = (pmGroup[pm] ?? 0) + Number(row.total ?? row.subtotal ?? 0);
+        for (const sp of expandSalePayments(row)) {
+          pmGroup[sp.method] = (pmGroup[sp.method] ?? 0) + sp.amount;
+        }
       }
       setPaymentMethods(
         Object.entries(pmGroup).map(([payment_method, total]) => ({ payment_method, total }))
@@ -428,7 +460,17 @@ export default function ReportesPage() {
         setFiadosTotal(null);
       }
 
-      // 2) Intentar RPC get_sales_summary; si falla o no existe, calcular directo
+      // 2) Cargar gastos del período para Excel y respaldo
+      const expRes = await supabase
+        .from('expenses')
+        .select('created_at, category, description, amount, from_cash_drawer, profiles(full_name)')
+        .gte('created_at', `${from}T00:00:00-05:00`)
+        .lte('created_at', `${to}T23:59:59-05:00`)
+        .order('created_at', { ascending: false });
+      const expRows = (expRes.data ?? []) as unknown as PeriodExpenseRow[];
+      setPeriodExpenses(expRows);
+
+      // 3) Intentar RPC get_sales_summary; si falla o no existe, calcular directo
       const { data: rpcSummary, error: rpcErr } = await supabase.rpc('get_sales_summary', {
         p_date_from: from,
         p_date_to: to,
@@ -463,13 +505,7 @@ export default function ReportesPage() {
           }
         }
 
-        const { data: expRows } = await supabase
-          .from('expenses')
-          .select('amount, created_at')
-          .gte('created_at', `${from}T00:00:00-05:00`)
-          .lte('created_at', `${to}T23:59:59-05:00`);
-
-        const totalExpenses = (expRows ?? []).reduce((s, e) => s + Number(e.amount ?? 0), 0);
+        const totalExpenses = expRows.reduce((s, e) => s + Number(e.amount ?? 0), 0);
         const cancelledTotal = cancelledRows.reduce(
           (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
           0
@@ -734,7 +770,6 @@ export default function ReportesPage() {
             )
           `)
           .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-          .in('status', ['pendiente', 'completada', 'paid', 'completed'])
           .limit(1200),
       ]);
 
@@ -765,12 +800,41 @@ export default function ReportesPage() {
             )
           `)
           .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-          .in('status', ['pendiente', 'completada', 'paid', 'completed'])
           .limit(1200);
         rawSales = fallbackRes.data as typeof primaryRes.data;
+
+        if (fallbackRes.error) {
+          const basicRes = await supabase
+            .from('sales')
+            .select(`
+              id,
+              invoice_number,
+              table_or_reference,
+              subtotal,
+              tip_amount,
+              total,
+              status,
+              created_at,
+              completed_at,
+              paid_at,
+              sale_items (
+                id,
+                quantity,
+                unit_price,
+                subtotal,
+                products ( name )
+              )
+            `)
+            .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
+            .limit(1200);
+          rawSales = basicRes.data as typeof primaryRes.data;
+        }
       }
 
       const filtered = ((rawSales ?? []) as unknown as WaiterSaleInput[]).filter((row) => {
+        if (!['pendiente', 'completada', 'paid', 'completed'].includes(String(row.status))) {
+          return false;
+        }
         const ts = row.completed_at ?? row.paid_at ?? row.created_at;
         if (!ts) return false;
         const dStr = toBogotaDateStr(new Date(ts));
@@ -973,15 +1037,84 @@ export default function ReportesPage() {
               Total de ventas, facturas, pedidos anulados y eliminados
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setPrinterModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
+              disabled={exportingExcel}
+              onClick={async () => {
+                setExportingExcel(true);
+                try {
+                  await exportSalesAndExpensesExcel({
+                    dateFrom,
+                    dateTo,
+                    summary: {
+                      total_sales: summary?.total_sales ?? 0,
+                      total_revenue: summary?.total_revenue ?? 0,
+                      total_cost: summary?.total_cost ?? 0,
+                      gross_profit: summary?.gross_profit ?? 0,
+                      total_expenses: summary?.total_expenses ?? 0,
+                      net_cash: summary?.net_cash ?? 0,
+                    },
+                    sales: periodSales.map((s) => ({
+                      invoice_number: s.invoice_number,
+                      date_str: new Date(s.completed_at ?? s.paid_at ?? s.created_at).toLocaleString('es-CO'),
+                      table_or_reference: s.table_or_reference,
+                      payment_method: s.payment_method ?? 'efectivo',
+                      payment_breakdown: s.payment_breakdown ?? null,
+                      subtotal: Number(s.subtotal ?? s.total ?? 0),
+                      discount: Number(s.discount ?? 0),
+                      tip_amount: Number(s.tip_amount ?? 0),
+                      total: Number(s.total ?? s.subtotal ?? 0),
+                      status: ['completada', 'paid', 'completed'].includes(String(s.status)) ? 'Cobrada' : 'Anulada',
+                    })),
+                    expenses: periodExpenses.map((e) => ({
+                      created_at: e.created_at,
+                      category: e.category,
+                      description: e.description,
+                      amount: Number(e.amount ?? 0),
+                      from_cash_drawer: e.from_cash_drawer,
+                      user_name: e.profiles?.full_name ?? 'Caja',
+                    })),
+                    dailySales: dailySales.map((d) => ({ date: d.date, revenue: d.revenue })),
+                    paymentMethods: donutSegments,
+                    topProducts: barItems,
+                    waiters: waiterLeaderboard,
+                    cashSessions: [...openCashSessions, ...closedCashSessions].map((cs) => ({
+                      opened_at: cs.opened_at,
+                      closed_at: cs.closed_at,
+                      cashier_name: cs.profiles?.full_name ?? 'Caja',
+                      initial_cash: Number(cs.initial_cash ?? 0),
+                      expected_cash: Number(cs.expected_cash ?? 0),
+                      actual_cash: Number(cs.actual_cash ?? 0),
+                      difference: Number(cs.difference ?? 0),
+                      auto_closed: cs.auto_closed,
+                      notes: cs.notes,
+                    })),
+                  });
+                } catch (err) {
+                  console.error('Error exportando Excel de Reportes:', err);
+                  alert('No se pudo exportar el Excel de Reportes.');
+                } finally {
+                  setExportingExcel(false);
+                }
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-bold text-emerald-300 disabled:opacity-50"
+              title="Exportar ventas, gastos, tomadores y gráficos estadísticos en Excel (.xlsx)"
             >
-              <Printer className="w-3.5 h-3.5 text-cyan-400" />
-              Impresora ({printerWidthLabel})
+              {exportingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+              <span>{exportingExcel ? 'Exportando…' : 'Exportar Excel'}</span>
             </button>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setPrinterModalOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
+                title="Configurar impresora térmica — Solo Admin"
+              >
+                <Printer className="w-3.5 h-3.5 text-cyan-400" />
+                Impresora ({printerWidthLabel})
+              </button>
+            )}
             <button
               onClick={() => loadAll(dateFrom, dateTo)}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
@@ -1751,8 +1884,8 @@ export default function ReportesPage() {
                             {new Date(s.completed_at ?? s.paid_at ?? s.created_at).toLocaleString('es-CO')}
                           </td>
                           <td className="py-2.5 px-4 text-slate-200">{s.table_or_reference}</td>
-                          <td className="py-2.5 px-4 capitalize text-slate-300">
-                            {PAYMENT_LABELS[s.payment_method ?? ''] ?? s.payment_method ?? '—'}
+                          <td className="py-2.5 px-4 text-slate-300">
+                            {formatPaymentSummary(s)}
                           </td>
                           <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-100">
                             {fmt(s.total ?? s.subtotal ?? 0)}
@@ -2002,10 +2135,12 @@ export default function ReportesPage() {
           </div>
         )}
       </div>
-      <PrinterSettingsModal
-        open={printerModalOpen}
-        onClose={() => setPrinterModalOpen(false)}
-      />
+      {isAdmin && (
+        <PrinterSettingsModal
+          open={printerModalOpen}
+          onClose={() => setPrinterModalOpen(false)}
+        />
+      )}
     </SidebarLayout>
   );
 }

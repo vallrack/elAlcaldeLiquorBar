@@ -17,6 +17,11 @@ import {
   writeBluetoothBytes,
   writeSerialBytes,
 } from './escpos';
+import {
+  PAYMENT_METHOD_LABELS,
+  PaymentSplitItem,
+  expandSalePayments,
+} from './paymentBreakdown';
 
 export interface ReceiptData {
   sale_id?: string;
@@ -26,6 +31,7 @@ export interface ReceiptData {
   cashier: string;
   reference: string;
   payment_method: string;
+  payment_breakdown?: PaymentSplitItem[] | null;
   items: { name: string; quantity: number; subtotal: number }[];
   subtotal: number;
   discount: number;
@@ -310,6 +316,19 @@ export function generateThermalReceiptHtml(
         <span class="item-col-name">Método de Pago:</span>
         <span class="item-col-price text-bold">${escHtml((data.payment_method || 'efectivo').toUpperCase())}</span>
       </div>
+      ${
+        data.payment_method?.toLowerCase() === 'mixto' && Array.isArray(data.payment_breakdown) && data.payment_breakdown.length > 0
+          ? data.payment_breakdown
+              .map(
+                (p) => `
+        <div class="row small">
+          <span class="item-col-name">· ${escHtml(PAYMENT_METHOD_LABELS[p.method.toLowerCase()] ?? p.method)}:</span>
+          <span class="item-col-price">${fmt(p.amount)}</span>
+        </div>`
+              )
+              .join('')
+          : ''
+      }
       ${
         data.cash_received != null
           ? `
@@ -636,6 +655,16 @@ function buildSaleReceiptEscPos(
     b.align('center').bold(true).line('CUENTA ABIERTA - PENDIENTE').bold(false);
   } else {
     b.lr('Pago:', (data.payment_method || 'efectivo').toUpperCase());
+    if (
+      data.payment_method?.toLowerCase() === 'mixto' &&
+      Array.isArray(data.payment_breakdown) &&
+      data.payment_breakdown.length > 0
+    ) {
+      for (const p of data.payment_breakdown) {
+        const lbl = PAYMENT_METHOD_LABELS[p.method.toLowerCase()] ?? p.method;
+        b.lr(`  ${lbl}:`, fmt(p.amount));
+      }
+    }
     if (data.cash_received != null) {
       b.lr('Recibido:', fmt(data.cash_received));
       b.lr('Cambio:', fmt(data.change_given ?? 0));
@@ -1021,7 +1050,7 @@ export async function printFullCashSessionClose(
 ): Promise<void> {
   const { data: sales } = await supabaseClient
     .from('sales')
-    .select('payment_method, total, subtotal, status')
+    .select('payment_method, payment_breakdown, total, subtotal, status')
     .eq('cash_session_id', session.id);
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1031,11 +1060,14 @@ export async function printFullCashSessionClose(
 
   const map = new Map<string, { count: number; total: number }>();
   for (const s of completedSales) {
-    const m = s.payment_method ?? 'efectivo';
-    if (!map.has(m)) map.set(m, { count: 0, total: 0 });
-    const cur = map.get(m)!;
-    cur.count += 1;
-    cur.total += Number(s.total ?? s.subtotal ?? 0);
+    const parts = expandSalePayments(s);
+    for (const part of parts) {
+      const m = part.method;
+      if (!map.has(m)) map.set(m, { count: 0, total: 0 });
+      const cur = map.get(m)!;
+      cur.count += 1;
+      cur.total += part.amount;
+    }
   }
 
   const salesByMethod = Array.from(map.entries()).map(([method, v]) => ({

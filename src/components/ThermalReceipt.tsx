@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { ReceiptData } from '@/lib/printer';
+import { PAYMENT_METHOD_LABELS } from '@/lib/paymentBreakdown';
 import {
   PaperWidth,
   getPaperMetrics,
@@ -123,6 +124,13 @@ export function ThermalReceipt({ data }: Props) {
         ) : (
           <>
             <p>Método: {data.payment_method.toUpperCase()}</p>
+            {data.payment_method.toLowerCase() === 'mixto' &&
+              Array.isArray(data.payment_breakdown) &&
+              data.payment_breakdown.map((p, i) => (
+                <p key={i}>
+                  · {PAYMENT_METHOD_LABELS[p.method.toLowerCase()] ?? p.method}: {fmt(p.amount)}
+                </p>
+              ))}
             {data.cash_received != null && (
               <>
                 <p>Recibido: {fmt(data.cash_received)}</p>

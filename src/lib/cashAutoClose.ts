@@ -111,6 +111,29 @@ export function getLatestBogotaCutoffIso(timeHHMM: string): string {
  * Intenta primero vía RPC atómica y tiene respaldo directo si la migración SQL aún no corre.
  */
 export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
+  // 1. Llamar primero al endpoint de servidor (usa service_role y no depende de RLS ni de que falte migración SQL)
+  if (typeof window !== 'undefined' && navigator.onLine) {
+    try {
+      const res = await fetch('/api/caja/auto-close', {
+        method: 'POST',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const r = json?.result;
+        if (r) {
+          return {
+            closed_count: Number(r.closed_count ?? 0),
+            enabled: Boolean(r.enabled ?? true),
+            auto_close_time: formatTimeHHMM(r.auto_close_time),
+          };
+        }
+      }
+    } catch {
+      // sigue a RPC directa
+    }
+  }
+
   try {
     const { data, error } = await supabase.rpc('auto_close_expired_cash_sessions');
     if (!error && data) {
@@ -137,7 +160,7 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
   const { data: openSessions } = await supabase
     .from('cash_sessions')
     .select('id, expected_cash, initial_cash, opened_at, status')
-    .eq('status', 'abierta')
+    .in('status', ['abierta', 'open'])
     .lt('opened_at', cutoffIso);
 
   if (!openSessions || openSessions.length === 0) {
@@ -158,6 +181,7 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
         closed_at: new Date().toISOString(),
         actual_cash: expected,
         difference: 0,
+        auto_closed: true,
         notes: `Cierre automático programado (${settings.auto_close_time} hora Colombia) — sin cierre manual`,
       })
       .eq('id', sess.id);

@@ -15,6 +15,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
+import {
+  formatPaymentSummary,
+  PaymentSplitItem,
+} from '@/lib/paymentBreakdown';
+
 interface VerifiedInvoice {
   found: boolean;
   error?: string;
@@ -24,6 +29,7 @@ interface VerifiedInvoice {
   paid?: boolean;
   table_or_reference?: string;
   payment_method?: string;
+  payment_breakdown?: PaymentSplitItem[] | null;
   subtotal?: number;
   discount?: number;
   tip_amount?: number;
@@ -186,7 +192,13 @@ export default function ValidarFacturaPage() {
             <div>
               <p className="text-[10px] text-slate-500 uppercase font-bold">Método de Pago</p>
               <p className="font-bold text-slate-200 uppercase">
-                {isPaid ? data.payment_method || 'Efectivo' : 'Pendiente'}
+                {isPaid
+                  ? formatPaymentSummary({
+                      payment_method: data.payment_method,
+                      payment_breakdown: data.payment_breakdown,
+                      total: data.total,
+                    })
+                  : 'Pendiente'}
               </p>
             </div>
             <div>
