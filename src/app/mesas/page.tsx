@@ -14,6 +14,8 @@ import {
   CheckCircle2,
   Power,
   UtensilsCrossed,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
@@ -24,8 +26,15 @@ export interface BarTable {
   zone: string;
   display_order: number;
   active: boolean;
+  assigned_waiter_id?: string | null;
   created_at?: string;
   updated_at?: string;
+}
+
+interface StaffProfile {
+  id: string;
+  full_name: string;
+  role: string;
 }
 
 const DEFAULT_ZONES = ['Principal', 'Barra', 'Terraza', 'VIP', 'Segundo Piso'];
@@ -34,6 +43,7 @@ export default function MesasPage() {
   const router = useRouter();
   const [profile, setProfile] = useState<{ id: string; role: string; full_name: string } | null>(null);
   const [tables, setTables] = useState<BarTable[]>([]);
+  const [staffList, setStaffList] = useState<StaffProfile[]>([]);
   const [search, setSearch] = useState('');
   const [selectedZone, setSelectedZone] = useState<string>('all');
   const [loading, setLoading] = useState(true);
@@ -49,6 +59,12 @@ export default function MesasPage() {
   const [formCustomZone, setFormCustomZone] = useState('');
   const [formOrder, setFormOrder] = useState<number>(0);
   const [formActive, setFormActive] = useState(true);
+  const [formWaiterId, setFormWaiterId] = useState<string>('');
+
+  // Modal asignación múltiple
+  const [bulkAssignOpen, setBulkAssignOpen] = useState(false);
+  const [bulkWaiterId, setBulkWaiterId] = useState<string>('');
+  const [bulkSelectedTableIds, setBulkSelectedTableIds] = useState<string[]>([]);
 
   // Confirm delete
   const [deleteTarget, setDeleteTarget] = useState<BarTable | null>(null);
@@ -71,6 +87,22 @@ export default function MesasPage() {
     })();
   }, [router]);
 
+  const fetchStaff = useCallback(async () => {
+    const { data } = await supabase
+      .from('profiles')
+      .select('id, full_name, role, active')
+      .eq('active', true)
+      .order('full_name');
+    if (data) {
+      const sorted = (data as (StaffProfile & { active: boolean })[]).sort((a, b) => {
+        const aIsWaiter = a.role === 'toma_pedidos' ? 0 : 1;
+        const bIsWaiter = b.role === 'toma_pedidos' ? 0 : 1;
+        return aIsWaiter - bIsWaiter || a.full_name.localeCompare(b.full_name);
+      });
+      setStaffList(sorted);
+    }
+  }, []);
+
   /* ── Fetch tables ───────────────────────────────────────────────────────── */
   const fetchTables = useCallback(async () => {
     setLoading(true);
@@ -90,6 +122,7 @@ export default function MesasPage() {
 
   useEffect(() => {
     fetchTables();
+    fetchStaff();
 
     // Suscripción Realtime para actualizar inmediatamente
     const channel = supabase
@@ -102,7 +135,7 @@ export default function MesasPage() {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [fetchTables]);
+  }, [fetchTables, fetchStaff]);
 
   function notify(msg: string) {
     setNotice(msg);
@@ -118,6 +151,7 @@ export default function MesasPage() {
     setFormCustomZone('');
     setFormOrder(tables.length + 1);
     setFormActive(true);
+    setFormWaiterId('');
     setModalMode('create');
   }
 
@@ -131,7 +165,66 @@ export default function MesasPage() {
     setFormCustomZone(isStandard ? '' : t.zone);
     setFormOrder(t.display_order ?? 0);
     setFormActive(t.active);
+    setFormWaiterId(t.assigned_waiter_id || '');
     setModalMode('edit');
+  }
+
+  async function handleAssignTableWaiter(tableId: string, waiterId: string | null) {
+    setError(null);
+    const { error: rpcErr } = await supabase.rpc('assign_table_waiter', {
+      p_table_id: tableId,
+      p_waiter_id: waiterId || null,
+    });
+    if (rpcErr) {
+      const { error: updErr } = await supabase
+        .from('tables')
+        .update({ assigned_waiter_id: waiterId || null, updated_at: new Date().toISOString() })
+        .eq('id', tableId);
+      if (updErr) {
+        setError(updErr.message || rpcErr.message);
+        return;
+      }
+    }
+    setTables((prev) =>
+      prev.map((item) => (item.id === tableId ? { ...item, assigned_waiter_id: waiterId || null } : item))
+    );
+    const wName = waiterId ? staffList.find((s) => s.id === waiterId)?.full_name : null;
+    notify(wName ? `Mesa asignada a ${wName}.` : 'Mesa dejada sin asignación fija (libre).');
+  }
+
+  async function handleBulkAssignSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (bulkSelectedTableIds.length === 0) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const targetWaiter = bulkWaiterId || null;
+      for (const tId of bulkSelectedTableIds) {
+        const { error: rpcErr } = await supabase.rpc('assign_table_waiter', {
+          p_table_id: tId,
+          p_waiter_id: targetWaiter,
+        });
+        if (rpcErr) {
+          const { error: updErr } = await supabase
+            .from('tables')
+            .update({ assigned_waiter_id: targetWaiter, updated_at: new Date().toISOString() })
+            .eq('id', tId);
+          if (updErr) throw updErr;
+        }
+      }
+      setBulkAssignOpen(false);
+      await fetchTables();
+      const wName = targetWaiter ? staffList.find((s) => s.id === targetWaiter)?.full_name : null;
+      notify(
+        wName
+          ? `${bulkSelectedTableIds.length} mesa(s) asignadas a ${wName}.`
+          : `${bulkSelectedTableIds.length} mesa(s) liberadas (sin asignación).`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Error asignando mesas');
+    } finally {
+      setBusy(false);
+    }
   }
 
   /* ── Save (Create / Update) ─────────────────────────────────────────────── */
@@ -145,12 +238,14 @@ export default function MesasPage() {
     const finalZone = formZone === 'Otro' ? formCustomZone.trim() || 'Principal' : formZone;
 
     try {
+      const waiterVal = formWaiterId || null;
       if (modalMode === 'create') {
         const { error: insErr } = await supabase.from('tables').insert({
           name: formName.trim(),
           zone: finalZone,
           display_order: Number(formOrder || 0),
           active: formActive,
+          assigned_waiter_id: waiterVal,
         });
         if (insErr) throw insErr;
         notify(`Mesa "${formName.trim()}" creada con éxito.`);
@@ -162,6 +257,7 @@ export default function MesasPage() {
             zone: finalZone,
             display_order: Number(formOrder || 0),
             active: formActive,
+            assigned_waiter_id: waiterVal,
             updated_at: new Date().toISOString(),
           })
           .eq('id', editTarget.id);
@@ -243,13 +339,27 @@ export default function MesasPage() {
               Crea y organiza las mesas fijas del bar. Las meseras solo podrán tomar pedidos en las mesas activas aquí registradas.
             </p>
           </div>
-          <button
-            onClick={openCreate}
-            className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-brand-500 hover:from-amber-400 hover:to-brand-400 text-slate-950 font-black text-xs flex items-center gap-2 shadow-lg shadow-amber-500/20 active:scale-95 transition-all"
-          >
-            <Plus className="w-4 h-4 stroke-[3]" />
-            Nueva Mesa
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBulkWaiterId(staffList.find((s) => s.role === 'toma_pedidos')?.id ?? '');
+                setBulkSelectedTableIds([]);
+                setBulkAssignOpen(true);
+              }}
+              className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center gap-2 active:scale-95 transition-all"
+            >
+              <Users className="w-4 h-4" />
+              Asignar Mesas (Opcional)
+            </button>
+            <button
+              onClick={openCreate}
+              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-brand-500 hover:from-amber-400 hover:to-brand-400 text-slate-950 font-black text-xs flex items-center gap-2 shadow-lg shadow-amber-500/20 active:scale-95 transition-all"
+            >
+              <Plus className="w-4 h-4 stroke-[3]" />
+              Nueva Mesa
+            </button>
+          </div>
         </div>
 
         {/* ── Notificaciones ── */}
@@ -364,7 +474,30 @@ export default function MesasPage() {
                   />
                 </div>
 
-                <div className="flex items-center justify-between pt-3 border-t border-slate-800/80 gap-2">
+                <div className="space-y-1.5 pt-2 border-t border-slate-800/70">
+                  <label className="text-[10px] font-bold text-slate-400 flex items-center gap-1 uppercase tracking-wider">
+                    <UserCheck className="w-3 h-3 text-cyan-400" />
+                    Tomador asignado (opcional)
+                  </label>
+                  <select
+                    value={t.assigned_waiter_id || ''}
+                    onChange={(e) => handleAssignTableWaiter(t.id, e.target.value || null)}
+                    className={`w-full rounded-lg px-2.5 py-1.5 text-xs font-semibold border outline-none transition-colors ${
+                      t.assigned_waiter_id
+                        ? 'bg-cyan-950/30 border-cyan-500/40 text-cyan-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-400'
+                    }`}
+                  >
+                    <option value="">Sin asignar (libre / verbal)</option>
+                    {staffList.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.full_name} ({s.role === 'toma_pedidos' ? 'Tomador' : s.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 gap-2">
                   <button
                     type="button"
                     onClick={() => handleToggleActive(t)}
@@ -482,6 +615,24 @@ export default function MesasPage() {
                 </div>
               )}
 
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Tomador de pedidos asignado (opcional)
+                </label>
+                <select
+                  value={formWaiterId}
+                  onChange={(e) => setFormWaiterId(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                >
+                  <option value="">Sin asignar (cualquier mesera / verbal)</option>
+                  {staffList.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.full_name} ({s.role === 'toma_pedidos' ? 'Tomador' : s.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="flex items-center gap-2 pt-1">
                 <input
                   type="checkbox"
@@ -510,6 +661,118 @@ export default function MesasPage() {
                 >
                   {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   {modalMode === 'create' ? 'Crear Mesa' : 'Guardar Cambios'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal Asignación Rápida Múltiple de Mesas ── */}
+      {bulkAssignOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center shrink-0">
+              <div>
+                <h3 className="font-bold text-slate-100 text-sm flex items-center gap-2">
+                  <Users className="w-4 h-4 text-cyan-400" />
+                  Asignar Mesas a Tomador de Pedidos (Opcional)
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Elige un tomador y marca una o varias mesas para asignárselas. También puedes liberar mesas.
+                </p>
+              </div>
+              <button onClick={() => setBulkAssignOpen(false)} className="text-slate-400 hover:text-slate-100 p-1">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleBulkAssignSave} className="p-5 space-y-4 overflow-y-auto flex-1">
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1.5">
+                  Tomador de pedidos
+                </label>
+                <select
+                  value={bulkWaiterId}
+                  onChange={(e) => setBulkWaiterId(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-slate-100 outline-none focus:border-cyan-500"
+                >
+                  <option value="">-- Liberar mesas (sin asignación fija) --</option>
+                  {staffList.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.full_name} ({s.role === 'toma_pedidos' ? 'Tomador' : s.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="text-xs font-bold text-slate-300">
+                    Selecciona una o varias mesas ({bulkSelectedTableIds.length} elegidas)
+                  </label>
+                  <div className="flex gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setBulkSelectedTableIds(tables.map((t) => t.id))}
+                      className="text-cyan-400 hover:underline font-semibold"
+                    >
+                      Todas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkSelectedTableIds([])}
+                      className="text-slate-400 hover:underline font-semibold"
+                    >
+                      Ninguna
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
+                  {tables.map((t) => {
+                    const checked = bulkSelectedTableIds.includes(t.id);
+                    const curOwner = t.assigned_waiter_id
+                      ? staffList.find((s) => s.id === t.assigned_waiter_id)?.full_name
+                      : null;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() =>
+                          setBulkSelectedTableIds((prev) =>
+                            checked ? prev.filter((id) => id !== t.id) : [...prev, t.id]
+                          )
+                        }
+                        className={`p-2.5 rounded-xl border text-left transition-all ${
+                          checked
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                            : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <p className="text-xs font-bold truncate">{t.name}</p>
+                        <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                          {curOwner ? `Actual: ${curOwner}` : 'Libre'}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setBulkAssignOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-700 text-slate-300 text-xs font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || bulkSelectedTableIds.length === 0}
+                  className="px-5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs flex items-center gap-1.5 disabled:opacity-40"
+                >
+                  {busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Guardar Asignación
                 </button>
               </div>
             </form>

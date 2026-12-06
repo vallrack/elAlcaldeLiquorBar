@@ -62,6 +62,8 @@ import {
   Timer,
   Receipt,
   User,
+  Users,
+  Edit3,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
@@ -112,12 +114,27 @@ interface PendingItem {
 
 interface TableGroup {
   tableRef: string;
+  baseTable: string;
+  customerName: string;
   orders: PendingOrder[];
   totalAmount: number;
   totalOrders: number;
   oldestAt: string;
   isNew: boolean;
   waiterNames: string[];
+}
+
+interface BarTableOption {
+  id: string;
+  name: string;
+  zone: string;
+  assigned_waiter_id?: string | null;
+}
+
+interface StaffOption {
+  id: string;
+  full_name: string;
+  role: string;
 }
 
 interface FiadoCustomer {
@@ -189,20 +206,33 @@ function getBogotaToday(): string {
 function groupByTable(orders: PendingOrder[], newIds: Set<string>): TableGroup[] {
   const map = new Map<string, PendingOrder[]>();
   for (const ord of orders) {
-    const key = ord.table_or_reference.trim();
-    if (!map.has(key)) map.set(key, []);
-    map.get(key)!.push(ord);
+    const baseKey = ord.table_or_reference.split('—')[0].trim() || 'Mostrador';
+    if (!map.has(baseKey)) map.set(baseKey, []);
+    map.get(baseKey)!.push(ord);
   }
   return Array.from(map.entries())
-    .map(([tableRef, grpOrders]) => {
+    .map(([baseTable, grpOrders]) => {
       const waiterSet = new Set<string>();
+      const customerSet = new Set<string>();
       for (const o of grpOrders) {
         if (o.waiter_name && o.waiter_name.trim()) {
-          waiterSet.add(o.waiter_name.trim());
+          o.waiter_name
+            .split(',')
+            .map((w) => w.trim())
+            .filter(Boolean)
+            .forEach((w) => waiterSet.add(w));
+        }
+        if (o.table_or_reference.includes('—')) {
+          const cName = o.table_or_reference.split('—').slice(1).join('—').trim();
+          if (cName) customerSet.add(cName);
         }
       }
+      const customerName = Array.from(customerSet).join(', ');
+      const tableRef = customerName ? `${baseTable} — ${customerName}` : baseTable;
       return {
         tableRef,
+        baseTable,
+        customerName,
         orders: grpOrders.sort(
           (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
         ),
@@ -303,6 +333,12 @@ export default function POSPage() {
     raw: string;
   } | null>(null);
   const [registeredTables, setRegisteredTables] = useState<string[]>([]);
+  const [tableRecords, setTableRecords] = useState<BarTableOption[]>([]);
+  const [staffProfiles, setStaffProfiles] = useState<StaffOption[]>([]);
+  const [assignTablesOpen, setAssignTablesOpen] = useState(false);
+  const [assignBusyId, setAssignBusyId] = useState<string | null>(null);
+  const [editingCustomer, setEditingCustomer] = useState<{ baseTable: string; value: string } | null>(null);
+  const [savingCustomer, setSavingCustomer] = useState(false);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
   const { can } = useRolePermissions(profile?.role);
@@ -333,14 +369,46 @@ export default function POSPage() {
   }, []);
 
   const fetchPending = useCallback(async () => {
-    const [{ data }, { data: profs }] = await Promise.all([
+    const [salesPrimary, { data: profs }] = await Promise.all([
       supabase
+        .from('sales')
+        .select('id, invoice_number, table_or_reference, subtotal, tip_amount, created_at, waiter_id, created_by, sale_items(waiter_id)')
+        .eq('status', 'pendiente')
+        .order('created_at', { ascending: true }),
+      supabase.from('profiles').select('id, full_name, role, active').eq('active', true),
+    ]);
+
+    let data = salesPrimary.data as
+      | {
+          id: string;
+          invoice_number: number;
+          table_or_reference: string;
+          subtotal: number;
+          tip_amount?: number;
+          created_at: string;
+          waiter_id?: string | null;
+          created_by?: string | null;
+          sale_items?: { waiter_id?: string | null }[];
+        }[]
+      | null;
+    if (salesPrimary.error) {
+      const fb = await supabase
         .from('sales')
         .select('id, invoice_number, table_or_reference, subtotal, tip_amount, created_at, waiter_id, created_by')
         .eq('status', 'pendiente')
-        .order('created_at', { ascending: true }),
-      supabase.from('profiles').select('id, full_name'),
-    ]);
+        .order('created_at', { ascending: true });
+      data = fb.data as typeof data;
+    }
+
+    if (profs) {
+      const sortedStaff = (profs as (StaffOption & { active?: boolean })[]).sort((a, b) => {
+        const aW = a.role === 'toma_pedidos' ? 0 : 1;
+        const bW = b.role === 'toma_pedidos' ? 0 : 1;
+        return aW - bW || a.full_name.localeCompare(b.full_name);
+      });
+      setStaffProfiles(sortedStaff);
+    }
+
     if (data) {
       const nameMap = new Map<string, string>(
         (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
@@ -348,10 +416,20 @@ export default function POSPage() {
       setPendingOrders((prev) => {
         const itemsMap = new Map(prev.map((p) => [p.id, p.items]));
         return data.map((d) => {
+          const itemOwnerNames = Array.from(
+            new Set(
+              (d.sale_items ?? [])
+                .map((it) => (it.waiter_id ? nameMap.get(it.waiter_id) : null))
+                .filter((n): n is string => Boolean(n))
+            )
+          );
           const ownerId = d.waiter_id || d.created_by || null;
+          const fallbackName = ownerId ? nameMap.get(ownerId) ?? 'Mesero' : null;
+          const waiterLabel =
+            itemOwnerNames.length > 0 ? itemOwnerNames.join(', ') : fallbackName;
           return {
             ...d,
-            waiter_name: ownerId ? nameMap.get(ownerId) ?? 'Mesero' : null,
+            waiter_name: waiterLabel,
             items: itemsMap.get(d.id),
           };
         });
@@ -374,18 +452,94 @@ export default function POSPage() {
 
   const fetchTables = useCallback(async () => {
     try {
-      const { data } = await supabase
+      const primary = await supabase
         .from('tables')
-        .select('name')
+        .select('id, name, zone, assigned_waiter_id')
         .eq('active', true)
         .order('display_order');
-      if (data && data.length > 0) {
-        setRegisteredTables(data.map((t) => t.name));
+      if (!primary.error && primary.data) {
+        const list = primary.data as BarTableOption[];
+        setTableRecords(list);
+        setRegisteredTables(list.map((t) => t.name));
+        return;
+      }
+      const fb = await supabase
+        .from('tables')
+        .select('id, name, zone')
+        .eq('active', true)
+        .order('display_order');
+      if (fb.data) {
+        const list = (fb.data as BarTableOption[]).map((t) => ({ ...t, assigned_waiter_id: null }));
+        setTableRecords(list);
+        setRegisteredTables(list.map((t) => t.name));
       }
     } catch {
       // Tabla tables opcional si no se ha ejecutado migración aún
     }
   }, []);
+
+  async function handleAssignWaiterPos(tableId: string, waiterId: string | null) {
+    setAssignBusyId(tableId);
+    try {
+      const { error: rpcErr } = await supabase.rpc('assign_table_waiter', {
+        p_table_id: tableId,
+        p_waiter_id: waiterId || null,
+      });
+      if (rpcErr) {
+        const { error: updErr } = await supabase
+          .from('tables')
+          .update({ assigned_waiter_id: waiterId || null, updated_at: new Date().toISOString() })
+          .eq('id', tableId);
+        if (updErr) throw updErr;
+      }
+      setTableRecords((prev) =>
+        prev.map((t) => (t.id === tableId ? { ...t, assigned_waiter_id: waiterId || null } : t))
+      );
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'No se pudo asignar el tomador a la mesa.');
+    } finally {
+      setAssignBusyId(null);
+    }
+  }
+
+  async function handleSaveCustomerEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingCustomer) return;
+    setSavingCustomer(true);
+    try {
+      const cleanCustomer = editingCustomer.value.trim();
+      const newRef = cleanCustomer
+        ? `${editingCustomer.baseTable} — ${cleanCustomer}`
+        : editingCustomer.baseTable;
+
+      const { error: rpcErr } = await supabase.rpc('update_table_customer_name', {
+        p_base_table: editingCustomer.baseTable,
+        p_customer_name: cleanCustomer,
+      });
+      if (rpcErr) {
+        const targetIds = pendingOrders
+          .filter(
+            (o) =>
+              o.table_or_reference === editingCustomer.baseTable ||
+              o.table_or_reference.startsWith(`${editingCustomer.baseTable} —`)
+          )
+          .map((o) => o.id);
+        if (targetIds.length > 0) {
+          const { error: updErr } = await supabase
+            .from('sales')
+            .update({ table_or_reference: newRef })
+            .in('id', targetIds);
+          if (updErr) throw updErr;
+        }
+      }
+      setEditingCustomer(null);
+      await fetchPending();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'No se pudo actualizar el nombre del cliente.');
+    } finally {
+      setSavingCustomer(false);
+    }
+  }
 
   const fetchActiveSession = useCallback(async () => {
     const { data: sess } = await supabase
@@ -731,12 +885,23 @@ export default function POSPage() {
       }
 
       const tipNum = Number(tipAmount || 0);
-      const { data: orderData, error: orderErr } = await supabase.rpc('create_order', {
+      let { data: orderData, error: orderErr } = await supabase.rpc('create_order', {
         p_idempotency_key: crypto.randomUUID(),
         p_table_or_reference: reference.trim() || 'Mostrador',
         p_items: cart.map((c) => ({ product_id: c.product_id, quantity: c.quantity, unit_price: c.price })),
         p_tip: tipNum,
+        p_allow_merge: false,
       });
+      if (orderErr && (orderErr.message?.includes('p_allow_merge') || orderErr.code === 'PGRST202')) {
+        const retry = await supabase.rpc('create_order', {
+          p_idempotency_key: crypto.randomUUID(),
+          p_table_or_reference: reference.trim() || 'Mostrador',
+          p_items: cart.map((c) => ({ product_id: c.product_id, quantity: c.quantity, unit_price: c.price })),
+          p_tip: tipNum,
+        });
+        orderData = retry.data;
+        orderErr = retry.error;
+      }
       if (orderErr) throw orderErr;
 
       const discNum = Number(discount || 0);
@@ -1446,6 +1611,16 @@ export default function POSPage() {
 
             <button
               type="button"
+              onClick={() => setAssignTablesOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 rounded-lg text-xs font-bold text-cyan-300"
+              title="Asignar mesas a tomadores de pedidos (opcional)"
+            >
+              <Users className="w-3.5 h-3.5 text-cyan-400" />
+              Asignar Mesas
+            </button>
+
+            <button
+              type="button"
               onClick={openInvoicesModal}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-bold text-amber-300"
               title="Buscar e imprimir factura según la mesa"
@@ -1916,13 +2091,35 @@ export default function POSPage() {
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <p className={`text-sm font-black truncate ${group.isNew ? 'text-amber-300' : 'text-slate-100'}`}>
-                              {group.tableRef.split('—')[0].trim()}
+                              {group.baseTable}
                             </p>
-                            {group.tableRef.includes('—') && (
+                            {group.customerName ? (
                               <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-200 border border-sky-500/35 text-[10px] font-bold truncate max-w-[140px]">
-                                Cliente: {group.tableRef.split('—').slice(1).join('—').trim()}
+                                Cliente: {group.customerName}
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded-full bg-slate-800/80 text-slate-400 border border-slate-700 text-[9px] font-semibold">
+                                Sin cliente
                               </span>
                             )}
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingCustomer({ baseTable: group.baseTable, value: group.customerName });
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.stopPropagation();
+                                  setEditingCustomer({ baseTable: group.baseTable, value: group.customerName });
+                                }
+                              }}
+                              className="p-1 rounded-md bg-slate-800 hover:bg-sky-500/20 text-slate-300 hover:text-sky-300 border border-slate-700 cursor-pointer"
+                              title="Editar nombre del cliente de esta mesa"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                            </span>
                             {group.isNew && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[9px] font-black uppercase tracking-wider">
                                 ¡Nuevo!
@@ -2745,6 +2942,123 @@ export default function POSPage() {
           open={printerModalOpen}
           onClose={() => setPrinterModalOpen(false)}
         />
+      )}
+
+      {/* ── Modal: Editar Nombre del Cliente en Mesa ── */}
+      {editingCustomer && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-sm rounded-2xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 bg-slate-950 border-b border-slate-800 flex justify-between items-center">
+              <h3 className="font-bold text-slate-100 text-sm flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-sky-400" />
+                Cliente de {editingCustomer.baseTable}
+              </h3>
+              <button onClick={() => setEditingCustomer(null)} className="text-slate-400 hover:text-slate-100">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCustomerEdit} className="p-5 space-y-4">
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Nombre del cliente (dejar vacío para quitar)
+                </label>
+                <input
+                  type="text"
+                  autoFocus
+                  value={editingCustomer.value}
+                  onChange={(e) => setEditingCustomer({ ...editingCustomer, value: e.target.value })}
+                  placeholder="Ej: Carlos Pérez"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-slate-100 outline-none focus:border-sky-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingCustomer(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-700 text-slate-300 text-xs font-bold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingCustomer}
+                  className="px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-black flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {savingCustomer && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Guardar Cliente
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal: Asignar Mesas a Tomadores de Pedidos (Opcional) ── */}
+      {assignTablesOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 w-full max-w-xl rounded-2xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col">
+            <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex justify-between items-center shrink-0">
+              <div>
+                <h3 className="font-bold text-slate-100 text-sm flex items-center gap-2">
+                  <Users className="w-4 h-4 text-cyan-400" />
+                  Asignación Opcional de Mesas a Tomadores
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Un mismo tomador puede tener una o varias mesas. Si las dejan &quot;Sin asignar&quot;, se trabajan libremente / verbal.
+                </p>
+              </div>
+              <button onClick={() => setAssignTablesOpen(false)} className="text-slate-400 hover:text-slate-100 p-1">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+              {tableRecords.length === 0 ? (
+                <p className="text-center text-xs text-slate-500 py-8">No hay mesas activas registradas.</p>
+              ) : (
+                tableRecords.map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex flex-wrap items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-slate-100">{t.name}</p>
+                      <p className="text-[10px] text-slate-500">{t.zone}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {assignBusyId === t.id && <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />}
+                      <select
+                        value={t.assigned_waiter_id || ''}
+                        disabled={assignBusyId === t.id}
+                        onChange={(e) => handleAssignWaiterPos(t.id, e.target.value || null)}
+                        className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border outline-none ${
+                          t.assigned_waiter_id
+                            ? 'bg-cyan-950/30 border-cyan-500/40 text-cyan-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        <option value="">Sin asignar (libre)</option>
+                        {staffProfiles.map((sp) => (
+                          <option key={sp.id} value={sp.id}>
+                            {sp.full_name} ({sp.role === 'toma_pedidos' ? 'Tomador' : sp.role})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="px-5 py-3 bg-slate-950 border-t border-slate-800 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setAssignTablesOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </SidebarLayout>
   );
