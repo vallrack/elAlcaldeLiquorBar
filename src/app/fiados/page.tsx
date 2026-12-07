@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
+import { PaginationBar, paginateSlice } from '@/components/Pagination';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -162,6 +163,11 @@ export default function FiadosPage() {
   // Cargo / Abono form
   const [txForm, setTxForm] = useState({ amount: '', description: '' });
 
+  // Paginación
+  const [fiadosPage, setFiadosPage] = useState(1);
+  const [fiadosPageSize, setFiadosPageSize] = useState(8);
+  const [txPage, setTxPage] = useState(1);
+
   // ─── Auth ─────────────────────────────────────────────────────────────────
 
   useEffect(() => {
@@ -251,7 +257,10 @@ export default function FiadosPage() {
         notes: fiado.notes ?? '',
       });
     }
-    if (type === 'historial' && fiado) void loadTransactions(fiado.id);
+    if (type === 'historial' && fiado) {
+      setTxPage(1);
+      void loadTransactions(fiado.id);
+    }
   }
 
   function closeModal() {
@@ -373,6 +382,13 @@ export default function FiadosPage() {
 
   const totalDeuda = fiados.reduce((s, f) => s + (f.total_debt ?? 0), 0);
   const conDeuda = fiados.filter((f) => f.total_debt > 0).length;
+  const filteredFiados = fiados.filter(
+    (f) =>
+      f.customer_name.toLowerCase().includes(search.toLowerCase()) ||
+      (f.phone && f.phone.includes(search))
+  );
+  const { paged: pagedFiados } = paginateSlice(filteredFiados, fiadosPage, fiadosPageSize);
+  const { paged: pagedTx } = paginateSlice(transactions, txPage, 10);
 
   // ─── Copy SQL ─────────────────────────────────────────────────────────────
 
@@ -449,7 +465,10 @@ export default function FiadosPage() {
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setFiadosPage(1);
+                }}
                 placeholder="Buscar cliente o teléfono…"
                 className="bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 outline-none focus:border-rose-500 w-full sm:w-56"
               />
@@ -498,14 +517,9 @@ export default function FiadosPage() {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {fiados
-              .filter(
-                (f) =>
-                  f.customer_name.toLowerCase().includes(search.toLowerCase()) ||
-                  (f.phone && f.phone.includes(search))
-              )
-              .map((fiado) => (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {pagedFiados.map((fiado) => (
                 <div
                   key={fiado.id}
                   className="bg-slate-900 border border-slate-800 rounded-2xl p-4 hover:border-slate-700 transition-colors"
@@ -587,6 +601,19 @@ export default function FiadosPage() {
                   </div>
                 </div>
               ))}
+            </div>
+            <PaginationBar
+              page={fiadosPage}
+              pageSize={fiadosPageSize}
+              totalItems={filteredFiados.length}
+              onPageChange={setFiadosPage}
+              onPageSizeChange={(s) => {
+                setFiadosPageSize(s);
+                setFiadosPage(1);
+              }}
+              pageSizeOptions={[8, 16, 32]}
+              className="rounded-2xl border border-slate-800"
+            />
           </div>
         )}
       </div>
@@ -954,7 +981,7 @@ export default function FiadosPage() {
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {transactions.map((tx) => (
+                  {pagedTx.map((tx) => (
                     <div
                       key={tx.id}
                       className={`flex items-start gap-3 rounded-xl px-4 py-3 ${tx.type === 'cargo'
@@ -988,6 +1015,14 @@ export default function FiadosPage() {
                       </span>
                     </div>
                   ))}
+                  <PaginationBar
+                    page={txPage}
+                    pageSize={10}
+                    totalItems={transactions.length}
+                    onPageChange={setTxPage}
+                    compact
+                    className="mt-2 rounded-xl border border-slate-800"
+                  />
                 </div>
               )}
             </div>

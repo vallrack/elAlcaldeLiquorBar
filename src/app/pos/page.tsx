@@ -302,6 +302,7 @@ export default function POSPage() {
   const [invoicesModalPage, setInvoicesModalPage] = useState(1);
   const [posCatalogPage, setPosCatalogPage] = useState(1);
   const [posCatalogPageSize, setPosCatalogPageSize] = useState(15);
+  const [comandasPage, setComandasPage] = useState(1);
 
   useEffect(() => {
     setPosCatalogPage(1);
@@ -2090,7 +2091,7 @@ export default function POSPage() {
                     <CheckCircle2 className="w-8 h-8 mb-1.5 stroke-[1.5]" />
                     Sin comandas pendientes — todo al día
                   </div>
-                ) : tableGroups.map((group) => (
+                ) : paginateSlice(tableGroups, comandasPage, 8).paged.map((group) => (
                   <div
                     key={group.tableRef}
                     className={`rounded-xl border overflow-hidden transition-all ${
@@ -2301,6 +2302,13 @@ export default function POSPage() {
                   </div>
                 ))}
               </div>
+              <PaginationBar
+                page={comandasPage}
+                pageSize={8}
+                totalItems={tableGroups.length}
+                onPageChange={setComandasPage}
+                compact
+              />
             </div>
 
             {/* Resumen del día */}

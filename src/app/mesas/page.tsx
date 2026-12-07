@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
+import { PaginationBar, paginateSlice } from '@/components/Pagination';
 
 export interface BarTable {
   id: string;
@@ -68,6 +69,11 @@ export default function MesasPage() {
 
   // Confirm delete
   const [deleteTarget, setDeleteTarget] = useState<BarTable | null>(null);
+
+  // Paginación
+  const [mesasPage, setMesasPage] = useState(1);
+  const [mesasPageSize, setMesasPageSize] = useState(8);
+  const [bulkMesasPage, setBulkMesasPage] = useState(1);
 
   /* ── Auth check ─────────────────────────────────────────────────────────── */
   useEffect(() => {
@@ -324,6 +330,9 @@ export default function MesasPage() {
     return matchesSearch && matchesZone;
   });
 
+  const { paged: pagedMesas } = paginateSlice(filtered, mesasPage, mesasPageSize);
+  const { paged: pagedBulkMesas } = paginateSlice(tables, bulkMesasPage, 9);
+
   return (
     <SidebarLayout role={profile?.role} fullName={profile?.full_name}>
       <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-6">
@@ -345,6 +354,7 @@ export default function MesasPage() {
               onClick={() => {
                 setBulkWaiterId(staffList.find((s) => s.role === 'toma_pedidos')?.id ?? '');
                 setBulkSelectedTableIds([]);
+                setBulkMesasPage(1);
                 setBulkAssignOpen(true);
               }}
               className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-cyan-500/40 text-cyan-300 font-bold text-xs flex items-center gap-2 active:scale-95 transition-all"
@@ -385,7 +395,10 @@ export default function MesasPage() {
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setMesasPage(1);
+              }}
               placeholder="Buscar mesa o zona…"
               className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-10 pr-4 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-amber-500"
             />
@@ -393,7 +406,10 @@ export default function MesasPage() {
 
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 scrollbar-none">
             <button
-              onClick={() => setSelectedZone('all')}
+              onClick={() => {
+                setSelectedZone('all');
+                setMesasPage(1);
+              }}
               className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                 selectedZone === 'all'
                   ? 'bg-amber-500 text-slate-950 shadow-md'
@@ -405,7 +421,10 @@ export default function MesasPage() {
             {allZones.map((z) => (
               <button
                 key={z}
-                onClick={() => setSelectedZone(z)}
+                onClick={() => {
+                  setSelectedZone(z);
+                  setMesasPage(1);
+                }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                   selectedZone === z
                     ? 'bg-amber-500 text-slate-950 shadow-md'
@@ -443,8 +462,9 @@ export default function MesasPage() {
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
-            {filtered.map((t) => (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5">
+              {pagedMesas.map((t) => (
               <div
                 key={t.id}
                 className={`p-4 rounded-2xl border transition-all flex flex-col justify-between gap-3 ${
@@ -530,7 +550,20 @@ export default function MesasPage() {
                   </div>
                 </div>
               </div>
-            ))}
+              ))}
+            </div>
+            <PaginationBar
+              page={mesasPage}
+              pageSize={mesasPageSize}
+              totalItems={filtered.length}
+              onPageChange={setMesasPage}
+              onPageSizeChange={(s) => {
+                setMesasPageSize(s);
+                setMesasPage(1);
+              }}
+              pageSizeOptions={[8, 12, 24]}
+              className="rounded-2xl border border-slate-800"
+            />
           </div>
         )}
       </div>
@@ -727,8 +760,8 @@ export default function MesasPage() {
                     </button>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
-                  {tables.map((t) => {
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {pagedBulkMesas.map((t) => {
                     const checked = bulkSelectedTableIds.includes(t.id);
                     const curOwner = t.assigned_waiter_id
                       ? staffList.find((s) => s.id === t.assigned_waiter_id)?.full_name
@@ -756,6 +789,14 @@ export default function MesasPage() {
                     );
                   })}
                 </div>
+                <PaginationBar
+                  page={bulkMesasPage}
+                  pageSize={9}
+                  totalItems={tables.length}
+                  onPageChange={setBulkMesasPage}
+                  compact
+                  className="mt-2 rounded-xl border border-slate-800"
+                />
               </div>
 
               <div className="flex justify-end gap-2 pt-3 border-t border-slate-800">

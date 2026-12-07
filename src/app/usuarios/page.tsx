@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
+import { PaginationBar, paginateSlice } from '@/components/Pagination';
 
 interface Profile {
   id: string;
@@ -89,6 +90,10 @@ export default function UsuariosPage() {
 
   // Confirm delete
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
+
+  // Paginación
+  const [usersPage, setUsersPage] = useState(1);
+  const [usersPageSize, setUsersPageSize] = useState(10);
 
   useEffect(() => {
     (async () => {
@@ -323,6 +328,7 @@ export default function UsuariosPage() {
       (ROLE_LABELS[u.role as UserRole] ?? u.role).toLowerCase().includes(q)
     );
   });
+  const { paged: pagedUsers } = paginateSlice(filteredUsers, usersPage, usersPageSize);
 
   if (loading) return (
     <div className="min-h-screen bg-slate-950 flex items-center justify-center">
@@ -348,7 +354,10 @@ export default function UsuariosPage() {
               <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setUsersPage(1);
+                }}
                 placeholder="Buscar usuario, rol, correo…"
                 className="bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 outline-none focus:border-brand-500 w-full sm:w-52"
               />
@@ -373,7 +382,7 @@ export default function UsuariosPage() {
 
         {/* Tarjetas en móvil */}
         <div className="md:hidden space-y-2.5">
-          {filteredUsers.map((u) => {
+          {pagedUsers.map((u) => {
             const canManageTarget = canManageUser(u);
             return (
               <div
@@ -461,7 +470,7 @@ export default function UsuariosPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
-                {filteredUsers.map((u) => {
+                {pagedUsers.map((u) => {
                   const canManageTarget = canManageUser(u);
                   return (
                     <tr key={u.id} className={`hover:bg-slate-800/50 transition-colors ${!u.active ? 'opacity-50' : ''}`}>
@@ -541,7 +550,30 @@ export default function UsuariosPage() {
               </tbody>
             </table>
           </div>
+          <PaginationBar
+            page={usersPage}
+            pageSize={usersPageSize}
+            totalItems={filteredUsers.length}
+            onPageChange={setUsersPage}
+            onPageSizeChange={(s) => {
+              setUsersPageSize(s);
+              setUsersPage(1);
+            }}
+            pageSizeOptions={[10, 20, 50]}
+          />
         </div>
+        <PaginationBar
+          page={usersPage}
+          pageSize={usersPageSize}
+          totalItems={filteredUsers.length}
+          onPageChange={setUsersPage}
+          onPageSizeChange={(s) => {
+            setUsersPageSize(s);
+            setUsersPage(1);
+          }}
+          pageSizeOptions={[10, 20, 50]}
+          className="md:hidden rounded-2xl border border-slate-800"
+        />
       </div>
 
       {/* ── Modal Crear / Editar ── */}
