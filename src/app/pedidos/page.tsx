@@ -9,9 +9,10 @@
  * - Botón "Mesas Activas" para ver el consumo acumulado pendiente de cada mesa.
  */
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { SidebarLayout } from '@/components/SidebarLayout';
+import { autoCloseExpiredCashSessions } from '@/lib/cashAutoClose';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
 import { ScannedProductModal } from '@/components/ScannedProductModal';
 import { QuickProductRegisterModal } from '@/components/QuickProductRegisterModal';
@@ -187,6 +188,8 @@ export default function PedidosPage() {
     return () => window.removeEventListener('alb-printer-settings-changed', sync);
   }, []);
   const [loadingShiftData, setLoadingShiftData] = useState(false);
+  const [hasOpenCashSession, setHasOpenCashSession] = useState(true);
+  const prevOpenSessionIdRef = useRef<string | null>(null);
   const [shiftTab, setShiftTab] = useState<'stats' | 'calculator' | 'orders'>('stats');
   const [statsProductMetric, setStatsProductMetric] = useState<'revenue' | 'qty'>('revenue');
   const [quickRegisterBarcode, setQuickRegisterBarcode] = useState<string | null>(null);
@@ -324,11 +327,45 @@ export default function PedidosPage() {
     }
   }, []);
 
+  const resetWaiterShiftUi = useCallback(async () => {
+    setCart([]);
+    await clearActiveCart();
+    setCustomerName('');
+    setTipMode('0');
+    setTipAmount('');
+    setOnlyMyMesas(false);
+    setEditingCustomer(null);
+    setShowCart(false);
+    setExpandedTableKey(null);
+  }, []);
+
   const fetchWaiterShiftData = useCallback(async () => {
     if (!profile?.id) return;
     setLoadingShiftData(true);
     try {
-      const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      const { data: openSess } = await supabase
+        .from('cash_sessions')
+        .select('id, opened_at')
+        .in('status', ['abierta', 'open'])
+        .order('opened_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!openSess) {
+        const hadOpen = Boolean(prevOpenSessionIdRef.current);
+        prevOpenSessionIdRef.current = null;
+        setHasOpenCashSession(false);
+        setWaiterSales([]);
+        if (hadOpen) {
+          await resetWaiterShiftUi();
+          showToast('Turno de caja cerrado — todo se reinició en $0.');
+        }
+        return;
+      }
+
+      prevOpenSessionIdRef.current = openSess.id;
+      setHasOpenCashSession(true);
+
       const { data, error } = await supabase
         .from('sales')
         .select(`
@@ -340,6 +377,7 @@ export default function PedidosPage() {
           discount,
           tip_amount,
           status,
+          cash_session_id,
           created_at,
           completed_at,
           waiter_id,
@@ -356,7 +394,7 @@ export default function PedidosPage() {
             )
           )
         `)
-        .gte('created_at', since)
+        .or(`cash_session_id.eq.${openSess.id},created_at.gte.${openSess.opened_at}`)
         .order('created_at', { ascending: false });
 
       if (!error && data) {
@@ -410,7 +448,7 @@ export default function PedidosPage() {
             )
           `)
           .or(`waiter_id.eq.${profile.id},created_by.eq.${profile.id}`)
-          .gte('created_at', since)
+          .gte('created_at', openSess.opened_at)
           .order('created_at', { ascending: false });
         if (fallbackData) {
           setWaiterSales(
@@ -425,7 +463,7 @@ export default function PedidosPage() {
     } finally {
       setLoadingShiftData(false);
     }
-  }, [profile?.id]);
+  }, [profile?.id, resetWaiterShiftUi]);
 
   const waiterShiftMetrics = useMemo(() => {
     const completedOrders = waiterSales.filter((s) =>
@@ -619,6 +657,9 @@ export default function PedidosPage() {
       const saved = await loadActiveCart();
       if (saved.length) setCart(saved);
 
+      if (navigator.onLine) {
+        await autoCloseExpiredCashSessions();
+      }
       await Promise.all([fetchProducts(), fetchCategories(), fetchPending(), fetchMesas()]);
     })();
 
@@ -634,12 +675,26 @@ export default function PedidosPage() {
         fetchWaiterShiftData();
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'tables' }, () => fetchMesas())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_sessions' }, () => {
+        fetchWaiterShiftData();
+        fetchPending();
+        fetchMesas();
+      })
       .subscribe();
+
+    const autoClosePoll = setInterval(async () => {
+      if (!navigator.onLine) return;
+      const res = await autoCloseExpiredCashSessions();
+      if (res.closed_count > 0) {
+        await Promise.all([fetchWaiterShiftData(), fetchPending(), fetchMesas(), fetchProducts()]);
+      }
+    }, 60_000);
 
     return () => {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       supabase.removeChannel(channel);
+      clearInterval(autoClosePoll);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1782,6 +1837,11 @@ export default function PedidosPage() {
                   </div>
                 ) : (
                   <>
+                    {!hasOpenCashSession && (
+                      <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-3 text-xs text-amber-200">
+                        Sin turno de caja abierto. Al cerrarse la caja (manual o automáticamente), el contador se reinicia en <strong>$0</strong> hasta la próxima apertura de turno.
+                      </div>
+                    )}
                     {/* ── PESTAÑA 1: GRÁFICOS Y ESTADÍSTICAS ── */}
                     {shiftTab === 'stats' && (
                       <div className="space-y-4">

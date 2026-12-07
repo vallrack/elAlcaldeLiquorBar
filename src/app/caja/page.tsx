@@ -7,6 +7,7 @@ import {
   autoCloseExpiredCashSessions,
   getCashAutoCloseSettings,
   CashAutoCloseSettings,
+  resetShiftOperationalState,
 } from '@/lib/cashAutoClose';
 import {
   Coins,
@@ -323,6 +324,7 @@ export default function CajaPage() {
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [expensesPage, setExpensesPage] = useState(1);
   const [historyPage, setHistoryPage] = useState(1);
+  const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
 
   // Cierre automático programado
   const [autoCloseSettings, setAutoCloseSettings] = useState<CashAutoCloseSettings>({
@@ -398,6 +400,12 @@ export default function CajaPage() {
       }
 
       setSession(data ?? null);
+
+      const { count: pendCount } = await supabase
+        .from('sales')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'pendiente');
+      setPendingOrdersCount(pendCount ?? 0);
 
       if (data) {
         const expRes = await supabase
@@ -540,8 +548,13 @@ export default function CajaPage() {
       (async () => {
         const res = await autoCloseExpiredCashSessions();
         if (res.closed_count > 0) {
+          const cancelled = res.reset_result?.cancelled_pending_count ?? 0;
+          const released = res.reset_result?.released_tables_count ?? 0;
           setScheduleNotice(
-            `Se cerró automáticamente ${res.closed_count} turno(s) vencido(s) según el horario (${res.auto_close_time}).`
+            `Se cerró automáticamente ${res.closed_count} turno(s) vencido(s) (${res.auto_close_time}).` +
+              (cancelled > 0 || released > 0
+                ? ` Turno reiniciado: ${cancelled} comanda(s) pendiente(s) anulada(s) y ${released} mesa(s) liberada(s).`
+                : '')
           );
         }
         const cfg = await getCashAutoCloseSettings();
@@ -556,6 +569,7 @@ export default function CajaPage() {
             `Turno cerrado automáticamente por horario cumplido (${res.auto_close_time} hora Colombia).`
           );
           await fetchSession();
+          await fetchHistory();
         }
       }, 60_000);
 
@@ -786,11 +800,15 @@ export default function CajaPage() {
     const actual = Number(actualCash);
     const difference = actual - (session.expected_cash ?? 0);
 
-    const { error: err } = await supabase.rpc('close_cash_session', {
+    const { data: closeRpcData, error: err } = await supabase.rpc('close_cash_session', {
       p_session_id: session.id,
       p_actual_cash: actual,
       p_notes: closeNotes,
     });
+    let resetInfo = (closeRpcData as {
+      reset_result?: { cancelled_pending_count?: number; released_tables_count?: number };
+    } | null)?.reset_result;
+
     if (err) {
       // Fallback directo si la RPC falla
       const { error: updErr } = await supabase
@@ -810,6 +828,21 @@ export default function CajaPage() {
         return;
       }
     }
+
+    if (!resetInfo) {
+      resetInfo = await resetShiftOperationalState(
+        closeNotes || 'Cierre manual de caja',
+        profile?.id ?? null
+      );
+    }
+
+    setPendingOrdersCount(0);
+    if ((resetInfo?.cancelled_pending_count ?? 0) > 0 || (resetInfo?.released_tables_count ?? 0) > 0) {
+      setScheduleNotice(
+        `Turno reiniciado desde cero: ${resetInfo?.cancelled_pending_count ?? 0} comanda(s) pendiente(s) anulada(s) con reintegro de stock y ${resetInfo?.released_tables_count ?? 0} mesa(s) liberada(s).`
+      );
+    }
+
     setClosedResult({
       ...session,
       actual_cash: actual,
@@ -822,6 +855,8 @@ export default function CajaPage() {
     setClosedShiftWaiters([...shiftWaiters]);
     setSession(null);
     setExpenses([]);
+    setShiftSales([]);
+    setShiftWaiters([]);
     setActualCash('');
     setCloseNotes('');
     setBusy(false);
@@ -1379,6 +1414,14 @@ export default function CajaPage() {
                         <Lock className="w-4 h-4 text-rose-400" />
                         Cerrar turno — Arqueo ciego
                       </h2>
+                      {pendingOrdersCount > 0 && (
+                        <div className="mb-4 bg-amber-950/40 border border-amber-500/40 rounded-xl p-3 text-xs text-amber-200 flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                          <span>
+                            Hay <strong>{pendingOrdersCount}</strong> comanda(s) pendiente(s) sin cobrar. Al cerrar el turno se anularán devolviendo su inventario, se liberarán las asignaciones de mesas y el sistema iniciará en cero para el próximo turno.
+                          </span>
+                        </div>
+                      )}
                       <form onSubmit={handleClose} className="space-y-4">
                         <div>
                           <label className="text-xs font-bold text-slate-300 block mb-1">

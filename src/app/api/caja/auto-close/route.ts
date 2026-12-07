@@ -70,6 +70,14 @@ async function runAutoClose() {
   // 1. Intentar RPC atómico
   const { data: rpcData, error: rpcErr } = await supabaseAdmin.rpc('auto_close_expired_cash_sessions');
   if (!rpcErr && rpcData) {
+    // Si la RPC aún corresponde a la migración 013 (sin reset_result), garantizar reinicio del turno aquí
+    const closedCnt = Number((rpcData as { closed_count?: number }).closed_count ?? 0);
+    if (closedCnt > 0 && !(rpcData as { reset_result?: unknown }).reset_result) {
+      await resetShiftOnServer(
+        supabaseAdmin,
+        `Cierre automático programado (${formatTimeHHMM((rpcData as { auto_close_time?: string }).auto_close_time)} hora Colombia)`
+      );
+    }
     return NextResponse.json({ ok: true, result: rpcData, method: 'rpc' });
   }
 
@@ -148,6 +156,14 @@ async function runAutoClose() {
     }
   }
 
+  let resetResult = { cancelled_pending_count: 0, released_tables_count: 0 };
+  if (closedCount > 0) {
+    resetResult = await resetShiftOnServer(
+      supabaseAdmin,
+      `Cierre automático programado (${autoCloseTime} hora Colombia)`
+    );
+  }
+
   return NextResponse.json({
     ok: true,
     result: {
@@ -155,9 +171,151 @@ async function runAutoClose() {
       enabled: true,
       auto_close_time: autoCloseTime,
       cutoff_utc: cutoffIso,
+      reset_result: resetResult,
     },
     method: 'fallback',
   });
+}
+
+async function resetShiftOnServer(
+  supabaseAdmin: NonNullable<ReturnType<typeof getAdminClient>>,
+  reason: string
+): Promise<{ cancelled_pending_count: number; released_tables_count: number }> {
+  // Intentar RPC 015 primero
+  const { data: rpcReset, error: rpcResetErr } = await supabaseAdmin.rpc(
+    'reset_shift_operational_state',
+    { p_reason: reason, p_actor_id: null }
+  );
+  if (!rpcResetErr && rpcReset) {
+    return {
+      cancelled_pending_count: Number(rpcReset.cancelled_pending_count ?? 0),
+      released_tables_count: Number(rpcReset.released_tables_count ?? 0),
+    };
+  }
+
+  let cancelledCount = 0;
+  let releasedTables = 0;
+
+  const { data: stillOpen } = await supabaseAdmin
+    .from('cash_sessions')
+    .select('id')
+    .in('status', ['abierta', 'open'])
+    .limit(1);
+  if (stillOpen && stillOpen.length > 0) {
+    return { cancelled_pending_count: 0, released_tables_count: 0 };
+  }
+
+  const { data: pendingSales } = await supabaseAdmin
+    .from('sales')
+    .select('id, invoice_number, table_or_reference, subtotal, stock_deducted')
+    .eq('status', 'pendiente');
+
+  for (const s of pendingSales ?? []) {
+    if (s.stock_deducted) {
+      const { data: items } = await supabaseAdmin
+        .from('sale_items')
+        .select('product_id, quantity, products(is_combo)')
+        .eq('sale_id', s.id);
+      for (const it of (items ?? []) as unknown as {
+        product_id: string;
+        quantity: number;
+        products?: { is_combo?: boolean } | null;
+      }[]) {
+        if (it.products?.is_combo) {
+          const { data: comps } = await supabaseAdmin
+            .from('combo_items')
+            .select('component_product_id, quantity_deducted')
+            .eq('parent_combo_id', it.product_id);
+          for (const c of comps ?? []) {
+            const { data: prod } = await supabaseAdmin
+              .from('products')
+              .select('stock')
+              .eq('id', c.component_product_id)
+              .maybeSingle();
+            if (prod) {
+              const before = Number(prod.stock ?? 0);
+              const qty = Number(it.quantity ?? 0) * Number(c.quantity_deducted ?? 0);
+              const after = before + qty;
+              await supabaseAdmin
+                .from('products')
+                .update({ stock: after, updated_at: new Date().toISOString() })
+                .eq('id', c.component_product_id);
+              await supabaseAdmin.from('stock_movements').insert({
+                product_id: c.component_product_id,
+                type: 'cancellation',
+                quantity: qty,
+                stock_before: before,
+                stock_after: after,
+                reason: `Reintegro por cierre de turno (Comanda #${s.invoice_number})`,
+                reference_id: s.id,
+              });
+            }
+          }
+        } else {
+          const { data: prod } = await supabaseAdmin
+            .from('products')
+            .select('stock')
+            .eq('id', it.product_id)
+            .maybeSingle();
+          if (prod) {
+            const before = Number(prod.stock ?? 0);
+            const qty = Number(it.quantity ?? 0);
+            const after = before + qty;
+            await supabaseAdmin
+              .from('products')
+              .update({ stock: after, updated_at: new Date().toISOString() })
+              .eq('id', it.product_id);
+            await supabaseAdmin.from('stock_movements').insert({
+              product_id: it.product_id,
+              type: 'cancellation',
+              quantity: qty,
+              stock_before: before,
+              stock_after: after,
+              reason: `Reintegro por cierre de turno (Comanda #${s.invoice_number})`,
+              reference_id: s.id,
+            });
+          }
+        }
+      }
+    }
+
+    const { error: updErr } = await supabaseAdmin
+      .from('sales')
+      .update({ status: 'anulada', stock_deducted: false })
+      .eq('id', s.id);
+    if (!updErr) {
+      cancelledCount += 1;
+      try {
+        await supabaseAdmin.from('audit_logs').insert({
+          action: 'CANCEL_PENDING_ON_CASH_CLOSE',
+          entity: 'sales',
+          target_entity: 'sales',
+          target_id: s.id,
+          details: {
+            invoice: s.invoice_number,
+            table: s.table_or_reference,
+            subtotal: s.subtotal,
+          },
+          reason,
+        });
+      } catch {
+        // noop
+      }
+    }
+  }
+
+  try {
+    const { data: releasedRows } = await supabaseAdmin
+      .from('tables')
+      .update({ assigned_waiter_id: null, updated_at: new Date().toISOString() })
+      .not('assigned_waiter_id', 'is', null)
+      .select('id');
+    releasedTables = releasedRows?.length ?? 0;
+  } catch {
+    // noop
+  }
+
+  return { cancelled_pending_count: cancelledCount, released_tables_count: releasedTables };
 }
 
 export async function GET() {

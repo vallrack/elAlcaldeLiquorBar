@@ -30,6 +30,7 @@ import {
   autoCloseExpiredCashSessions,
   getCashAutoCloseSettings,
   CashAutoCloseSettings,
+  resetShiftOperationalState,
 } from '@/lib/cashAutoClose';
 import { ThermalReceipt } from '@/components/ThermalReceipt';
 import { SidebarLayout } from '@/components/SidebarLayout';
@@ -277,6 +278,7 @@ export default function POSPage() {
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<ActiveCashSession | null>(null);
+  const prevActiveSessionIdRef = useRef<string | null>(null);
   const [autoCloseCfg, setAutoCloseCfg] = useState<CashAutoCloseSettings>({
     auto_close_enabled: true,
     auto_close_time: '03:00',
@@ -554,6 +556,24 @@ export default function POSPage() {
     }
   }
 
+  const resetPosShiftUi = useCallback(async () => {
+    setCart([]);
+    await clearActiveCart();
+    setReference('Mostrador');
+    setPaymentMethod('efectivo');
+    setCashReceived('');
+    setMixCash('');
+    setDiscount('');
+    setSelectedFiadoId('');
+    setNewFiadoName('');
+    setExpandedTable(null);
+    setNewOrderIds(new Set());
+    setRecentInvoices([]);
+    setCheckoutTarget(null);
+    setEditingCustomer(null);
+    setInvoicesModalOpen(false);
+  }, []);
+
   const fetchActiveSession = useCallback(async () => {
     const { data: sess } = await supabase
       .from('cash_sessions')
@@ -563,14 +583,21 @@ export default function POSPage() {
       .limit(1)
       .maybeSingle();
 
+    const prevId = prevActiveSessionIdRef.current;
     if (sess) {
+      prevActiveSessionIdRef.current = sess.id;
       setActiveSessionId(sess.id);
       setActiveSession(sess as ActiveCashSession);
     } else {
+      prevActiveSessionIdRef.current = null;
       setActiveSessionId(null);
       setActiveSession(null);
+      if (prevId) {
+        await resetPosShiftUi();
+        setSummaryTick((t) => t + 1);
+      }
     }
-  }, []);
+  }, [resetPosShiftUi]);
 
   const fetchClosePaymentBreakdown = useCallback(async (sessionId: string) => {
     try {
@@ -665,7 +692,7 @@ export default function POSPage() {
       setAutoCloseCfg(cfg);
       if (autoRes.closed_count > 0) {
         setAutoCloseBanner(
-          `Se cerró automáticamente ${autoRes.closed_count} turno(s) vencido(s) por horario (${autoRes.auto_close_time} hora Colombia).`
+          `Se cerró automáticamente ${autoRes.closed_count} turno(s) vencido(s) por horario (${autoRes.auto_close_time} hora Colombia). Turno reiniciado en cero.`
         );
       }
 
@@ -713,9 +740,10 @@ export default function POSPage() {
       const res = await autoCloseExpiredCashSessions();
       if (res.closed_count > 0) {
         setAutoCloseBanner(
-          `Turno cerrado automáticamente por horario cumplido (${res.auto_close_time} hora Colombia).`
+          `Turno cerrado automáticamente por horario cumplido (${res.auto_close_time} hora Colombia). Todo se reinició para el nuevo turno.`
         );
         await fetchActiveSession();
+        await Promise.all([fetchPending(), fetchTables(), fetchProducts()]);
       }
       setSummaryTick((t) => t + 1);
     }, 60_000);
@@ -1352,11 +1380,15 @@ export default function POSPage() {
     const expected = Number(activeSession.expected_cash ?? activeSession.initial_cash ?? 0);
     const diff = actual - expected;
 
-    const { error: err } = await supabase.rpc('close_cash_session', {
+    const { data: closeRpcData, error: err } = await supabase.rpc('close_cash_session', {
       p_session_id: activeSession.id,
       p_actual_cash: actual,
       p_notes: closeCashNotes,
     });
+    let resetInfo = (closeRpcData as {
+      reset_result?: { cancelled_pending_count?: number; released_tables_count?: number };
+    } | null)?.reset_result;
+
     if (err) {
       const { error: updErr } = await supabase
         .from('cash_sessions')
@@ -1375,11 +1407,23 @@ export default function POSPage() {
       }
     }
 
+    if (!resetInfo) {
+      resetInfo = await resetShiftOperationalState(
+        closeCashNotes || 'Cierre manual desde Caja POS',
+        profile?.id ?? null
+      );
+    }
+
     setCashActionBusy(false);
     setCloseCashModalOpen(false);
     setCloseActualCash('');
     setCloseCashNotes('');
-    setAutoCloseBanner(`✓ Turno cerrado correctamente. Diferencia de arqueo: ${fmt(diff)}`);
+    setAutoCloseBanner(
+      `✓ Turno cerrado correctamente. Diferencia: ${fmt(diff)}. ` +
+        ((resetInfo?.cancelled_pending_count ?? 0) > 0 || (resetInfo?.released_tables_count ?? 0) > 0
+          ? `Turno reiniciado (${resetInfo?.cancelled_pending_count ?? 0} comanda(s) pendiente(s) anulada(s), ${resetInfo?.released_tables_count ?? 0} mesa(s) liberada(s)).`
+          : 'Sistema reiniciado para iniciar el próximo turno desde cero.')
+    );
 
     if (canPrintTickets) {
       openCashCloseInDedicatedWindow({
@@ -1396,7 +1440,10 @@ export default function POSPage() {
       });
     }
 
+    await resetPosShiftUi();
     await fetchActiveSession();
+    await Promise.all([fetchPending(), fetchTables(), fetchProducts()]);
+    setSummaryTick((t) => t + 1);
   }
 
   /* ── Imprimir pre-cuenta / factura de una mesa o comanda pendiente ───────── */
@@ -1445,15 +1492,21 @@ export default function POSPage() {
     }
   }
 
-  /* ── Cargar e imprimir facturas ya cobradas según la mesa ────────────────── */
+  /* ── Cargar e imprimir facturas ya cobradas del turno actual por mesa ────── */
   async function openInvoicesModal() {
     setInvoicesModalOpen(true);
+    if (!activeSessionId) {
+      setRecentInvoices([]);
+      setLoadingInvoices(false);
+      return;
+    }
     setLoadingInvoices(true);
     const primary = await supabase
       .from('sales')
       .select(
         'id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, cash_received, change_given, completed_at, created_at, status'
       )
+      .eq('cash_session_id', activeSessionId)
       .order('created_at', { ascending: false })
       .limit(120);
     let data = primary.data as (CompletedInvoiceRow & { status: string })[] | null;
@@ -1463,6 +1516,7 @@ export default function POSPage() {
         .select(
           'id, invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, cash_received, change_given, completed_at, created_at, status'
         )
+        .eq('cash_session_id', activeSessionId)
         .order('created_at', { ascending: false })
         .limit(120);
       data = (fb.data ?? []) as (CompletedInvoiceRow & { status: string })[];
@@ -2656,6 +2710,11 @@ export default function POSPage() {
                   </div>
                 </div>
               )}
+              {pendingOrders.length > 0 && (
+                <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200">
+                  Hay <strong>{pendingOrders.length}</strong> comanda(s) pendiente(s) sin cobrar. Al cerrar caja se anularán reintegrando su inventario y se liberarán las mesas para iniciar el nuevo turno desde cero.
+                </div>
+              )}
               <div>
                 <label className="text-xs font-bold text-slate-300 block mb-1">
                   Efectivo contado físicamente (COP)
@@ -2684,6 +2743,11 @@ export default function POSPage() {
                   </p>
                 )}
               </div>
+              {pendingOrders.length > 0 && (
+                <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200">
+                  Hay <strong>{pendingOrders.length}</strong> comanda(s) pendiente(s) sin cobrar. Al cerrar caja se anularán reintegrando su inventario y se liberarán las mesas para iniciar el nuevo turno desde cero.
+                </div>
+              )}
               <div>
                 <label className="text-xs font-bold text-slate-300 block mb-1">
                   Notas del cierre (opcional)
@@ -2740,6 +2804,11 @@ export default function POSPage() {
               </button>
             </div>
             <form onSubmit={handleQuickOpenCash} className="p-5 space-y-4">
+              {pendingOrders.length > 0 && (
+                <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200">
+                  Hay <strong>{pendingOrders.length}</strong> comanda(s) pendiente(s) sin cobrar. Al cerrar caja se anularán reintegrando su inventario y se liberarán las mesas para iniciar el nuevo turno desde cero.
+                </div>
+              )}
               <div>
                 <label className="text-xs font-bold text-slate-300 block mb-1">
                   Efectivo inicial en caja (COP)
@@ -3007,6 +3076,11 @@ export default function POSPage() {
               </button>
             </div>
             <form onSubmit={handleSaveCustomerEdit} className="p-5 space-y-4">
+              {pendingOrders.length > 0 && (
+                <div className="bg-amber-950/40 border border-amber-500/40 rounded-xl p-2.5 text-[11px] text-amber-200">
+                  Hay <strong>{pendingOrders.length}</strong> comanda(s) pendiente(s) sin cobrar. Al cerrar caja se anularán reintegrando su inventario y se liberarán las mesas para iniciar el nuevo turno desde cero.
+                </div>
+              )}
               <div>
                 <label className="text-xs font-bold text-slate-300 block mb-1">
                   Nombre del cliente (dejar vacío para quitar)
@@ -3139,7 +3213,6 @@ function DailySummaryPanel({
         return;
       }
 
-      const today = getBogotaToday();
       const primary = await supabase
         .from('sales')
         .select('total, subtotal, payment_method, payment_breakdown, status, completed_at, paid_at, created_at')
@@ -3167,13 +3240,9 @@ function DailySummaryPanel({
         rawSales = (fb.data ?? []).map((r) => ({ ...r, payment_breakdown: null }));
       }
 
-      const sales = (rawSales ?? []).filter((s) => {
-        if (!['completada', 'paid', 'completed'].includes(String(s.status))) return false;
-        const ts = s.completed_at ?? s.paid_at ?? s.created_at;
-        if (!ts) return false;
-        const dStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date(ts));
-        return dStr === today;
-      });
+      const sales = (rawSales ?? []).filter((s) =>
+        ['completada', 'paid', 'completed'].includes(String(s.status))
+      );
 
       const breakdown = new Map<string, { count: number; total: number }>();
       let totalRevenue = 0;

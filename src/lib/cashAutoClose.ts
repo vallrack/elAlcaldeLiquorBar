@@ -10,6 +10,10 @@ export interface AutoCloseResult {
   closed_count: number;
   enabled: boolean;
   auto_close_time: string;
+  reset_result?: {
+    cancelled_pending_count: number;
+    released_tables_count: number;
+  };
 }
 
 const DEFAULT_TIME = '03:00';
@@ -107,6 +111,164 @@ export function getLatestBogotaCutoffIso(timeHHMM: string): string {
 }
 
 /**
+ * Reinicia el estado operativo al cerrar la caja (anula comandas pendientes
+ * reintegrando stock y libera asignaciones fijas de mesas para que el nuevo
+ * turno arranque limpio desde cero).
+ * Intenta primero vía RPC `reset_shift_operational_state` (migración 015) y
+ * posee respaldo directo en cliente.
+ */
+export async function resetShiftOperationalState(
+  reason: string,
+  actorId?: string | null
+): Promise<{ cancelled_pending_count: number; released_tables_count: number }> {
+  try {
+    const { data, error } = await supabase.rpc('reset_shift_operational_state', {
+      p_reason: reason,
+      p_actor_id: actorId ?? null,
+    });
+    if (!error && data) {
+      return {
+        cancelled_pending_count: Number(data.cancelled_pending_count ?? 0),
+        released_tables_count: Number(data.released_tables_count ?? 0),
+      };
+    }
+  } catch {
+    // Fallback JS si la migración 015 aún no se ha aplicado
+  }
+
+  let cancelledCount = 0;
+  let releasedTables = 0;
+
+  try {
+    const { data: openSess } = await supabase
+      .from('cash_sessions')
+      .select('id')
+      .in('status', ['abierta', 'open'])
+      .limit(1);
+    if (openSess && openSess.length > 0) {
+      return { cancelled_pending_count: 0, released_tables_count: 0 };
+    }
+
+    const { data: pendingSales } = await supabase
+      .from('sales')
+      .select('id, invoice_number, table_or_reference, subtotal, stock_deducted')
+      .eq('status', 'pendiente');
+
+    for (const s of pendingSales ?? []) {
+      if (s.stock_deducted) {
+        const { data: items } = await supabase
+          .from('sale_items')
+          .select('product_id, quantity, products(is_combo)')
+          .eq('sale_id', s.id);
+
+        for (const it of (items ?? []) as unknown as {
+          product_id: string;
+          quantity: number;
+          products?: { is_combo?: boolean } | null;
+        }[]) {
+          if (it.products?.is_combo) {
+            const { data: comps } = await supabase
+              .from('combo_items')
+              .select('component_product_id, quantity_deducted')
+              .eq('parent_combo_id', it.product_id);
+            for (const c of comps ?? []) {
+              const { data: prod } = await supabase
+                .from('products')
+                .select('stock')
+                .eq('id', c.component_product_id)
+                .maybeSingle();
+              if (prod) {
+                const before = Number(prod.stock ?? 0);
+                const qty = Number(it.quantity ?? 0) * Number(c.quantity_deducted ?? 0);
+                const after = before + qty;
+                await supabase
+                  .from('products')
+                  .update({ stock: after, updated_at: new Date().toISOString() })
+                  .eq('id', c.component_product_id);
+                await supabase.from('stock_movements').insert({
+                  product_id: c.component_product_id,
+                  type: 'cancellation',
+                  quantity: qty,
+                  stock_before: before,
+                  stock_after: after,
+                  reason: `Reintegro por cierre de turno (Comanda #${s.invoice_number})`,
+                  reference_id: s.id,
+                  user_id: actorId ?? null,
+                });
+              }
+            }
+          } else {
+            const { data: prod } = await supabase
+              .from('products')
+              .select('stock')
+              .eq('id', it.product_id)
+              .maybeSingle();
+            if (prod) {
+              const before = Number(prod.stock ?? 0);
+              const qty = Number(it.quantity ?? 0);
+              const after = before + qty;
+              await supabase
+                .from('products')
+                .update({ stock: after, updated_at: new Date().toISOString() })
+                .eq('id', it.product_id);
+              await supabase.from('stock_movements').insert({
+                product_id: it.product_id,
+                type: 'cancellation',
+                quantity: qty,
+                stock_before: before,
+                stock_after: after,
+                reason: `Reintegro por cierre de turno (Comanda #${s.invoice_number})`,
+                reference_id: s.id,
+                user_id: actorId ?? null,
+              });
+            }
+          }
+        }
+      }
+
+      const { error: updSaleErr } = await supabase
+        .from('sales')
+        .update({ status: 'anulada', stock_deducted: false })
+        .eq('id', s.id);
+      if (!updSaleErr) {
+        cancelledCount += 1;
+        try {
+          await supabase.from('audit_logs').insert({
+            user_id: actorId ?? null,
+            action: 'CANCEL_PENDING_ON_CASH_CLOSE',
+            entity: 'sales',
+            target_entity: 'sales',
+            target_id: s.id,
+            details: {
+              invoice: s.invoice_number,
+              table: s.table_or_reference,
+              subtotal: s.subtotal,
+            },
+            reason,
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const { data: releasedRows } = await supabase
+      .from('tables')
+      .update({ assigned_waiter_id: null, updated_at: new Date().toISOString() })
+      .not('assigned_waiter_id', 'is', null)
+      .select('id');
+    releasedTables = releasedRows?.length ?? 0;
+  } catch {
+    // ignore fallback errors
+  }
+
+  return {
+    cancelled_pending_count: cancelledCount,
+    released_tables_count: releasedTables,
+  };
+}
+
+/**
  * Ejecuta el cierre automático de turnos abiertos que superaron la hora programada.
  * Intenta primero vía RPC atómica y tiene respaldo directo si la migración SQL aún no corre.
  */
@@ -126,6 +288,7 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
             closed_count: Number(r.closed_count ?? 0),
             enabled: Boolean(r.enabled ?? true),
             auto_close_time: formatTimeHHMM(r.auto_close_time),
+            reset_result: r.reset_result,
           };
         }
       }
@@ -137,10 +300,21 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
   try {
     const { data, error } = await supabase.rpc('auto_close_expired_cash_sessions');
     if (!error && data) {
+      const closedCount = Number(data.closed_count ?? 0);
+      let resetResult = data.reset_result as
+        | { cancelled_pending_count: number; released_tables_count: number }
+        | undefined;
+      if (closedCount > 0 && !resetResult) {
+        resetResult = await resetShiftOperationalState(
+          `Cierre automático programado (${formatTimeHHMM(data.auto_close_time)} hora Colombia)`,
+          null
+        );
+      }
       return {
-        closed_count: Number(data.closed_count ?? 0),
+        closed_count: closedCount,
         enabled: Boolean(data.enabled ?? true),
         auto_close_time: formatTimeHHMM(data.auto_close_time),
+        reset_result: resetResult,
       };
     }
   } catch {
@@ -189,9 +363,18 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
     if (!updErr) closedCount += 1;
   }
 
+  let resetResult: { cancelled_pending_count: number; released_tables_count: number } | undefined;
+  if (closedCount > 0) {
+    resetResult = await resetShiftOperationalState(
+      `Cierre automático programado (${settings.auto_close_time} hora Colombia)`,
+      null
+    );
+  }
+
   return {
     closed_count: closedCount,
     enabled: true,
     auto_close_time: settings.auto_close_time,
+    reset_result: resetResult,
   };
 }
