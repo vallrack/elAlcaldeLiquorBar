@@ -776,6 +776,7 @@ export default function CajaPage() {
     if (!profile) return;
     setBusy(true);
     setFormError(null);
+    await resetShiftOperationalState('Limpieza previa al abrir nuevo turno', profile.id);
     const { error: err } = await supabase.from('cash_sessions').insert({
       cashier_id: profile.id,
       user_id: profile.id,

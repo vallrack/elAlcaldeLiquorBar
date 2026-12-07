@@ -384,11 +384,38 @@ export default function POSPage() {
   }, []);
 
   const fetchPending = useCallback(async () => {
+    const { data: openSess } = await supabase
+      .from('cash_sessions')
+      .select('id, opened_at')
+      .in('status', ['abierta', 'open'])
+      .order('opened_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!openSess) {
+      // Si la caja está cerrada, limpiar cualquier comanda huérfana de turnos previos
+      const { count: staleCount } = await supabase
+        .from('sales')
+        .select('id', { count: 'exact', head: true })
+        .eq('status', 'pendiente');
+
+      if ((staleCount ?? 0) > 0) {
+        await resetShiftOperationalState('Limpieza automática — turno cerrado previo', null);
+        void fetchTables();
+        void fetchProducts();
+      }
+      setPendingOrders([]);
+      setNewOrderIds(new Set());
+      setExpandedTable(null);
+      return;
+    }
+
     const [salesPrimary, { data: profs }] = await Promise.all([
       supabase
         .from('sales')
         .select('id, invoice_number, table_or_reference, subtotal, tip_amount, created_at, waiter_id, created_by, sale_items(waiter_id)')
         .eq('status', 'pendiente')
+        .gte('created_at', openSess.opened_at)
         .order('created_at', { ascending: true }),
       supabase.from('profiles').select('id, full_name, role, active').eq('active', true),
     ]);
@@ -411,6 +438,7 @@ export default function POSPage() {
         .from('sales')
         .select('id, invoice_number, table_or_reference, subtotal, tip_amount, created_at, waiter_id, created_by')
         .eq('status', 'pendiente')
+        .gte('created_at', openSess.opened_at)
         .order('created_at', { ascending: true });
       data = fb.data as typeof data;
     }
@@ -424,32 +452,33 @@ export default function POSPage() {
       setStaffProfiles(sortedStaff);
     }
 
-    if (data) {
-      const nameMap = new Map<string, string>(
-        (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
-      );
-      setPendingOrders((prev) => {
-        const itemsMap = new Map(prev.map((p) => [p.id, p.items]));
-        return data.map((d) => {
-          const itemOwnerNames = Array.from(
-            new Set(
-              (d.sale_items ?? [])
-                .map((it) => (it.waiter_id ? nameMap.get(it.waiter_id) : null))
-                .filter((n): n is string => Boolean(n))
-            )
-          );
-          const ownerId = d.waiter_id || d.created_by || null;
-          const fallbackName = ownerId ? nameMap.get(ownerId) ?? 'Mesero' : null;
-          const waiterLabel =
-            itemOwnerNames.length > 0 ? itemOwnerNames.join(', ') : fallbackName;
-          return {
-            ...d,
-            waiter_name: waiterLabel,
-            items: itemsMap.get(d.id),
-          };
+      if (data) {
+        const nameMap = new Map<string, string>(
+          (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
+        );
+        setPendingOrders((prev) => {
+          const itemsMap = new Map(prev.map((p) => [p.id, p.items]));
+          return data.map((d) => {
+            const itemOwnerNames = Array.from(
+              new Set(
+                (d.sale_items ?? [])
+                  .map((it) => (it.waiter_id ? nameMap.get(it.waiter_id) : null))
+                  .filter((n): n is string => Boolean(n))
+              )
+            );
+            const ownerId = d.waiter_id || d.created_by || null;
+            const fallbackName = ownerId ? nameMap.get(ownerId) ?? 'Mesero' : null;
+            const waiterLabel =
+              itemOwnerNames.length > 0 ? itemOwnerNames.join(', ') : fallbackName;
+            return {
+              ...d,
+              waiter_name: waiterLabel,
+              items: itemsMap.get(d.id),
+            };
+          });
         });
-      });
-    }
+      }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const fetchFiados = useCallback(async () => {
@@ -728,6 +757,8 @@ export default function POSPage() {
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'cash_sessions' }, () => {
         void fetchActiveSession();
+        void fetchPending();
+        void fetchTables();
       })
       .subscribe();
 
@@ -1353,6 +1384,7 @@ export default function POSPage() {
     if (!profile) return;
     setCashActionBusy(true);
     setCashModalError(null);
+    await resetShiftOperationalState('Limpieza previa al abrir nuevo turno', profile.id);
     const initial = Number(openInitialCash || 0);
     const { error: err } = await supabase.from('cash_sessions').insert({
       cashier_id: profile.id,
@@ -1369,6 +1401,8 @@ export default function POSPage() {
     setOpenInitialCash('');
     setOpenCashModalOpen(false);
     await fetchActiveSession();
+    await Promise.all([fetchPending(), fetchTables(), fetchProducts()]);
+    setSummaryTick((t) => t + 1);
   }
 
   async function handleQuickCloseCash(e: React.FormEvent) {
@@ -2140,7 +2174,12 @@ export default function POSPage() {
               </div>
 
               <div className="flex-1 overflow-y-auto scrollbar-none p-2.5 space-y-2">
-                {tableGroups.length === 0 ? (
+                {!activeSessionId ? (
+                  <div className="flex flex-col items-center justify-center h-32 text-slate-500 text-xs text-center px-4">
+                    <CheckCircle2 className="w-8 h-8 mb-1.5 stroke-[1.5] text-slate-600" />
+                    Sin turno abierto — las comandas inician en cero al abrir caja
+                  </div>
+                ) : tableGroups.length === 0 ? (
                   <div className="flex flex-col items-center justify-center h-32 text-slate-600 text-xs">
                     <CheckCircle2 className="w-8 h-8 mb-1.5 stroke-[1.5]" />
                     Sin comandas pendientes — todo al día

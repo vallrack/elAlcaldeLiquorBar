@@ -289,6 +289,19 @@ export default function PedidosPage() {
 
   const fetchPending = useCallback(async () => {
     try {
+      const { data: openSess } = await supabase
+        .from('cash_sessions')
+        .select('id, opened_at')
+        .in('status', ['abierta', 'open'])
+        .order('opened_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (!openSess) {
+        setPendingOrders([]);
+        return;
+      }
+
       const { data, error } = await supabase
         .from('sales')
         .select(`
@@ -310,6 +323,7 @@ export default function PedidosPage() {
           )
         `)
         .eq('status', 'pendiente')
+        .gte('created_at', openSess.opened_at)
         .order('created_at', { ascending: false });
 
       if (!error && data) {
@@ -319,6 +333,7 @@ export default function PedidosPage() {
           .from('sales')
           .select('id, invoice_number, table_or_reference, subtotal, created_at')
           .eq('status', 'pendiente')
+          .gte('created_at', openSess.opened_at)
           .order('created_at', { ascending: false });
         if (simple) setPendingOrders(simple as unknown as PendingTableOrder[]);
       }
