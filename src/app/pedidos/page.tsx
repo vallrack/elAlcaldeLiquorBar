@@ -62,6 +62,7 @@ import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
 import { loadPrinterSettings } from '@/lib/printerSettings';
 import { extractWaiterContributions, WaiterSaleInput } from '@/lib/waiterSales';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
+import { PaginationBar, paginateSlice } from '@/components/Pagination';
 
 interface WaiterSaleItem {
   id: string;
@@ -152,6 +153,8 @@ export default function PedidosPage() {
   const [customerName, setCustomerName] = useState('');
   const [search, setSearch] = useState('');
   const [activeCat, setActiveCat] = useState<string | null>(null);
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogPageSize, setCatalogPageSize] = useState(15);
   const [isOnline, setIsOnline] = useState(true);
   const [sending, setSending] = useState(false);
   const [toast, setToast] = useState('');
@@ -1254,7 +1257,10 @@ export default function PedidosPage() {
                   <input
                     type="text"
                     value={search}
-                    onChange={(e) => setSearch(e.target.value)}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setCatalogPage(1);
+                    }}
                     placeholder="Buscar licor, cerveza, combo…"
                     className="w-full bg-slate-900 border border-slate-700 focus:border-brand-500 rounded-xl pl-9 pr-4 py-2 text-sm text-slate-100 placeholder-slate-500 outline-none"
                   />
@@ -1272,7 +1278,10 @@ export default function PedidosPage() {
 
               <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
                 <button
-                  onClick={() => setActiveCat(null)}
+                  onClick={() => {
+                    setActiveCat(null);
+                    setCatalogPage(1);
+                  }}
                   className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all ${!activeCat ? 'bg-brand-500 text-slate-950' : 'bg-slate-900 text-slate-400 border border-slate-800'
                     }`}
                 >
@@ -1281,7 +1290,10 @@ export default function PedidosPage() {
                 {categories.map((cat) => (
                   <button
                     key={cat.id}
-                    onClick={() => setActiveCat(cat.id)}
+                    onClick={() => {
+                      setActiveCat(cat.id);
+                      setCatalogPage(1);
+                    }}
                     className={`px-3 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition-all ${activeCat === cat.id ? 'bg-brand-500 text-slate-950' : 'bg-slate-900 text-slate-400 border border-slate-800'
                       }`}
                   >
@@ -1291,8 +1303,12 @@ export default function PedidosPage() {
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto scrollbar-none p-3 pb-24 md:pb-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 content-start">
-              {filtered.map((prod) => {
+            {(() => {
+              const { paged: pagedProds, safePage: safeCatalogPage } = paginateSlice(filtered, catalogPage, catalogPageSize);
+              return (
+              <div className="flex-1 flex flex-col overflow-hidden">
+                <div className="flex-1 overflow-y-auto scrollbar-none p-3 pb-24 md:pb-3 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-2.5 content-start">
+                  {pagedProds.map((prod) => {
                 const inCart = cart.find((c) => c.product_id === prod.id);
                 const outOfStock = !prod.is_combo && prod.stock <= 0;
                 return (
@@ -1346,7 +1362,20 @@ export default function PedidosPage() {
                   Sin productos para mostrar.
                 </div>
               )}
-            </div>
+                </div>
+                <PaginationBar
+                  compact
+                  page={safeCatalogPage}
+                  pageSize={catalogPageSize}
+                  totalItems={filtered.length}
+                  onPageChange={setCatalogPage}
+                  onPageSizeChange={setCatalogPageSize}
+                  pageSizeOptions={[15, 25, 40]}
+                  className="shrink-0 mb-14 md:mb-0"
+                />
+              </div>
+              );
+            })()}
           </div>
 
           {/* Panel Comanda (escritorio) */}

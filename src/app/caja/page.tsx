@@ -32,6 +32,7 @@ import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
 import { loadPrinterSettings } from '@/lib/printerSettings';
 import { expandSalePayments, PaymentSplitItem } from '@/lib/paymentBreakdown';
 import { exportSalesAndExpensesExcel } from '@/lib/excelExport';
+import { PaginationBar, paginateSlice } from '@/components/Pagination';
 import {
   buildWaiterLeaderboard,
   WaiterLeaderboardRow,
@@ -320,6 +321,8 @@ export default function CajaPage() {
   // Historial
   const [closedSessions, setClosedSessions] = useState<CashSession[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [expensesPage, setExpensesPage] = useState(1);
+  const [historyPage, setHistoryPage] = useState(1);
 
   // Cierre automático programado
   const [autoCloseSettings, setAutoCloseSettings] = useState<CashAutoCloseSettings>({
@@ -1319,7 +1322,10 @@ export default function CajaPage() {
                         <p className="py-8 text-center text-slate-500 text-xs">
                           Sin gastos registrados en este turno.
                         </p>
-                      ) : (
+                      ) : (() => {
+                        const { paged: pagedExpenses, safePage: safeExpPage } = paginateSlice(expenses, expensesPage, 10);
+                        return (
+                        <>
                         <div className="overflow-x-auto">
                           <table className="w-full text-xs">
                             <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider">
@@ -1332,7 +1338,7 @@ export default function CajaPage() {
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-800">
-                              {expenses.map((exp) => (
+                              {pagedExpenses.map((exp) => (
                                 <tr key={exp.id} className="hover:bg-slate-800/40">
                                   <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
                                     {new Date(exp.created_at).toLocaleTimeString('es-CO')}
@@ -1356,7 +1362,15 @@ export default function CajaPage() {
                             </tbody>
                           </table>
                         </div>
-                      )}
+                        <PaginationBar
+                          page={safeExpPage}
+                          pageSize={10}
+                          totalItems={expenses.length}
+                          onPageChange={setExpensesPage}
+                        />
+                        </>
+                        );
+                      })()}
                     </div>
 
                     {/* Close session form */}
@@ -1454,7 +1468,10 @@ export default function CajaPage() {
               <p className="py-10 text-center text-slate-500 text-sm">
                 No hay turnos cerrados registrados.
               </p>
-            ) : (
+            ) : (() => {
+              const { paged: pagedClosedSessions, safePage: safeHistPage } = paginateSlice(closedSessions, historyPage, 12);
+              return (
+              <>
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
@@ -1471,11 +1488,11 @@ export default function CajaPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {closedSessions.map((s, i) => (
+                    {pagedClosedSessions.map((s, i) => (
                       <ClosedSessionRow
                         key={s.id}
                         session={s}
-                        isLast={i === closedSessions.length - 1}
+                        isLast={i === pagedClosedSessions.length - 1}
                       />
                     ))}
                   </tbody>
@@ -1510,7 +1527,15 @@ export default function CajaPage() {
                   </tfoot>
                 </table>
               </div>
-            )}
+              <PaginationBar
+                page={safeHistPage}
+                pageSize={12}
+                totalItems={closedSessions.length}
+                onPageChange={setHistoryPage}
+              />
+              </>
+              );
+            })()}
           </div>
         )}
       </div>

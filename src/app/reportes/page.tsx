@@ -39,6 +39,7 @@ import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
 import { loadPrinterSettings } from '@/lib/printerSettings';
 import { expandSalePayments, formatPaymentSummary, PaymentSplitItem } from '@/lib/paymentBreakdown';
 import { exportSalesAndExpensesExcel } from '@/lib/excelExport';
+import { PaginationBar, paginateSlice } from '@/components/Pagination';
 import {
   buildWaiterLeaderboard,
   WaiterLeaderboardRow,
@@ -297,6 +298,12 @@ export default function ReportesPage() {
   const [expandedWaiterId, setExpandedWaiterId] = useState<string | null>(null);
   const [waiterDateFilter, setWaiterDateFilter] = useState<string>('ALL');
   const [openWaiterDates, setOpenWaiterDates] = useState<Record<string, boolean>>({});
+  const [cierresPage, setCierresPage] = useState(1);
+  const [facturasPage, setFacturasPage] = useState(1);
+  const [facturasPageSize, setFacturasPageSize] = useState(15);
+  const [cancelledPage, setCancelledPage] = useState(1);
+  const [deletedPage, setDeletedPage] = useState(1);
+  const [auditPage, setAuditPage] = useState(1);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
   const [printerWidthLabel, setPrinterWidthLabel] = useState('58mm');
 
@@ -1984,7 +1991,10 @@ export default function ReportesPage() {
                 <div className="py-12 text-center text-slate-500 text-xs">
                   No se encontraron turnos cerrados en el rango seleccionado ({dateFrom} a {dateTo}).
                 </div>
-              ) : (
+              ) : (() => {
+                const { paged: pagedCierres, safePage: safeCierresPage } = paginateSlice(closedCashSessions, cierresPage, 12);
+                return (
+                <>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
@@ -2000,7 +2010,7 @@ export default function ReportesPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
-                      {closedCashSessions.map((sess) => {
+                      {pagedCierres.map((sess) => {
                         const diff = sess.difference ?? 0;
                         return (
                           <tr
@@ -2090,7 +2100,15 @@ export default function ReportesPage() {
                     )}
                   </table>
                 </div>
-              )}
+                <PaginationBar
+                  page={safeCierresPage}
+                  pageSize={12}
+                  totalItems={closedCashSessions.length}
+                  onPageChange={setCierresPage}
+                />
+                </>
+                );
+              })()}
             </div>
           </div>
         )}
@@ -2114,8 +2132,11 @@ export default function ReportesPage() {
               <p className="py-8 text-center text-slate-500 text-xs">
                 Sin facturas registradas en el rango seleccionado.
               </p>
-            ) : (
-              <div className="overflow-x-auto max-h-[32rem] overflow-y-auto">
+            ) : (() => {
+              const { paged: pagedFacturas, safePage: safeFacturasPage } = paginateSlice(periodSales, facturasPage, facturasPageSize);
+              return (
+              <>
+              <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
                     <tr>
@@ -2131,7 +2152,7 @@ export default function ReportesPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {periodSales.map((s) => {
+                    {pagedFacturas.map((s) => {
                       const isCompleted = ['completada', 'paid', 'completed'].includes(String(s.status));
                       return (
                         <tr
@@ -2195,7 +2216,17 @@ export default function ReportesPage() {
                   </tbody>
                 </table>
               </div>
-            )}
+              <PaginationBar
+                page={safeFacturasPage}
+                pageSize={facturasPageSize}
+                totalItems={periodSales.length}
+                onPageChange={setFacturasPage}
+                onPageSizeChange={setFacturasPageSize}
+                pageSizeOptions={[15, 30, 50]}
+              />
+              </>
+              );
+            })()}
           </div>
         )}
 
@@ -2223,8 +2254,11 @@ export default function ReportesPage() {
                 <p className="py-8 text-center text-slate-500 text-xs">
                   No hay pedidos ni facturas anuladas en el rango seleccionado.
                 </p>
-              ) : (
-                <div className="overflow-x-auto max-h-80 overflow-y-auto">
+              ) : (() => {
+                const { paged: pagedCancelled, safePage: safeCancelledPage } = paginateSlice(cancelledSales, cancelledPage, 12);
+                return (
+                <>
+                <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
                       <tr>
@@ -2237,7 +2271,7 @@ export default function ReportesPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
-                      {cancelledSales.map((s) => {
+                      {pagedCancelled.map((s) => {
                         const audit = cancelAuditBySaleId.get(s.id);
                         return (
                           <tr key={s.id} className="hover:bg-rose-950/10">
@@ -2263,7 +2297,15 @@ export default function ReportesPage() {
                     </tbody>
                   </table>
                 </div>
-              )}
+                <PaginationBar
+                  page={safeCancelledPage}
+                  pageSize={12}
+                  totalItems={cancelledSales.length}
+                  onPageChange={setCancelledPage}
+                />
+                </>
+                );
+              })()}
             </div>
 
             {/* Sub-sección 2: Pedidos Eliminados Permanentemente */}
@@ -2284,8 +2326,11 @@ export default function ReportesPage() {
                 <p className="py-8 text-center text-slate-500 text-xs">
                   No hay pedidos eliminados en el rango seleccionado.
                 </p>
-              ) : (
-                <div className="overflow-x-auto max-h-80 overflow-y-auto">
+              ) : (() => {
+                const { paged: pagedDeleted, safePage: safeDeletedPage } = paginateSlice(deletedOrdersAudit, deletedPage, 12);
+                return (
+                <>
+                <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
                       <tr>
@@ -2299,7 +2344,7 @@ export default function ReportesPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800">
-                      {deletedOrdersAudit.map((log) => (
+                      {pagedDeleted.map((log) => (
                         <tr key={log.id} className="hover:bg-red-950/15">
                           <td className="py-2.5 px-4 font-mono font-bold text-red-400">
                             {log.details?.invoice ? `#${log.details.invoice}` : '—'}
@@ -2329,7 +2374,15 @@ export default function ReportesPage() {
                     </tbody>
                   </table>
                 </div>
-              )}
+                <PaginationBar
+                  page={safeDeletedPage}
+                  pageSize={12}
+                  totalItems={deletedOrdersAudit.length}
+                  onPageChange={setDeletedPage}
+                />
+                </>
+                );
+              })()}
             </div>
           </div>
         )}
@@ -2349,8 +2402,11 @@ export default function ReportesPage() {
                   <Skeleton key={i} className="h-9" />
                 ))}
               </div>
-            ) : (
-              <div className="overflow-x-auto max-h-[32rem] overflow-y-auto">
+            ) : (() => {
+              const { paged: pagedAudit, safePage: safeAuditPage } = paginateSlice(auditLogs, auditPage, 15);
+              return (
+              <>
+              <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
                     <tr>
@@ -2369,7 +2425,7 @@ export default function ReportesPage() {
                         </td>
                       </tr>
                     ) : (
-                      auditLogs.map((log) => (
+                      pagedAudit.map((log) => (
                         <tr key={log.id} className="hover:bg-slate-800/40">
                           <td className="py-2 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
                             {new Date(log.created_at).toLocaleString('es-CO')}
@@ -2392,7 +2448,15 @@ export default function ReportesPage() {
                   </tbody>
                 </table>
               </div>
-            )}
+              <PaginationBar
+                page={safeAuditPage}
+                pageSize={15}
+                totalItems={auditLogs.length}
+                onPageChange={setAuditPage}
+              />
+              </>
+              );
+            })()}
           </div>
         )}
       </div>

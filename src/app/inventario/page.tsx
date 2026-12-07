@@ -32,6 +32,7 @@ import {
 import { useRouter } from 'next/navigation';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
 import { exportInventoryExcel } from '@/lib/excelExport';
+import { PaginationBar, paginateSlice } from '@/components/Pagination';
 
 interface Category {
   id: string;
@@ -112,6 +113,11 @@ export default function InventarioPage() {
   const [view, setView] = useState<'catalog' | 'categories' | 'movements'>('catalog');
   const [search, setSearch] = useState('');
   const [showInactive, setShowInactive] = useState(false);
+  const [catalogPage, setCatalogPage] = useState(1);
+  const [catalogPageSize, setCatalogPageSize] = useState(12);
+  const [catPage, setCatPage] = useState(1);
+  const [kardexPage, setKardexPage] = useState(1);
+  const [kardexPageSize, setKardexPageSize] = useState(15);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -569,7 +575,10 @@ export default function InventarioPage() {
                   <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
                     value={search}
-                    onChange={(e) => setSearch(e.target.value)}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                      setCatalogPage(1);
+                    }}
                     placeholder="Buscar producto o código…"
                     className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-xs text-slate-100 outline-none focus:border-brand-500"
                   />
@@ -578,7 +587,10 @@ export default function InventarioPage() {
                   <input
                     type="checkbox"
                     checked={showInactive}
-                    onChange={(e) => setShowInactive(e.target.checked)}
+                    onChange={(e) => {
+                      setShowInactive(e.target.checked);
+                      setCatalogPage(1);
+                    }}
                     className="rounded accent-brand-500"
                   />
                   Ver inactivos
@@ -628,11 +640,13 @@ export default function InventarioPage() {
         </div>
 
         {/* Catálogo: Tarjetas en móvil + Tabla en escritorio */}
-        {view === 'catalog' && (
+        {view === 'catalog' && (() => {
+          const { paged: pagedCatalog, safePage: safeCatPage } = paginateSlice(filtered, catalogPage, catalogPageSize);
+          return (
           <>
             {/* Vista tarjetas móvil */}
             <div className="md:hidden space-y-2.5">
-              {filtered.map((p) => {
+              {pagedCatalog.map((p) => {
                 const low = !p.is_combo && p.stock <= p.min_stock_alert;
                 const catName =
                   p.categories?.name ??
@@ -759,7 +773,7 @@ export default function InventarioPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800">
-                    {filtered.map((p) => {
+                    {pagedCatalog.map((p) => {
                       const low = !p.is_combo && p.stock <= p.min_stock_alert;
                       const catName =
                         p.categories?.name ??
@@ -858,12 +872,36 @@ export default function InventarioPage() {
                   </tbody>
                 </table>
               </div>
+              <PaginationBar
+                page={safeCatPage}
+                pageSize={catalogPageSize}
+                totalItems={filtered.length}
+                onPageChange={setCatalogPage}
+                onPageSizeChange={setCatalogPageSize}
+                pageSizeOptions={[12, 24, 50]}
+              />
+            </div>
+
+            <div className="md:hidden bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
+              <PaginationBar
+                compact
+                page={safeCatPage}
+                pageSize={catalogPageSize}
+                totalItems={filtered.length}
+                onPageChange={setCatalogPage}
+                onPageSizeChange={setCatalogPageSize}
+                pageSizeOptions={[12, 24, 50]}
+                className="border-t-0"
+              />
             </div>
           </>
-        )}
+          );
+        })()}
 
         {/* Tabla de Categorías */}
-        {view === 'categories' && (
+        {view === 'categories' && (() => {
+          const { paged: pagedCats, safePage: safeCatListPage } = paginateSlice(categories, catPage, 12);
+          return (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl max-w-3xl">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -876,7 +914,7 @@ export default function InventarioPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {categories.map((cat) => {
+                  {pagedCats.map((cat) => {
                     const count = products.filter((p) => p.category_id === cat.id && p.active).length;
                     return (
                       <tr key={cat.id} className="hover:bg-slate-800/50">
@@ -916,11 +954,20 @@ export default function InventarioPage() {
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              page={safeCatListPage}
+              pageSize={12}
+              totalItems={categories.length}
+              onPageChange={setCatPage}
+            />
           </div>
-        )}
+          );
+        })()}
 
         {/* Tabla Kardex */}
-        {view === 'movements' && (
+        {view === 'movements' && (() => {
+          const { paged: pagedMovements, safePage: safeKardexPage } = paginateSlice(movements, kardexPage, kardexPageSize);
+          return (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -937,7 +984,7 @@ export default function InventarioPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {movements.map((m) => {
+                  {pagedMovements.map((m) => {
                     const delta = Number(m.stock_after ?? 0) - Number(m.stock_before ?? 0);
                     const signedQty = delta !== 0 ? delta : Number(m.quantity ?? 0);
                     const typeLabels: Record<string, string> = {
@@ -981,8 +1028,17 @@ export default function InventarioPage() {
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              page={safeKardexPage}
+              pageSize={kardexPageSize}
+              totalItems={movements.length}
+              onPageChange={setKardexPage}
+              onPageSizeChange={setKardexPageSize}
+              pageSizeOptions={[15, 30, 50]}
+            />
           </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* Modal Producto */}

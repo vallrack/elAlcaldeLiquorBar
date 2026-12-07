@@ -69,6 +69,7 @@ import { useRouter } from 'next/navigation';
 import { QrBarcodeScannerModal } from '@/components/QrBarcodeScannerModal';
 import { ScannedProductModal } from '@/components/ScannedProductModal';
 import { QuickProductRegisterModal } from '@/components/QuickProductRegisterModal';
+import { PaginationBar, paginateSlice } from '@/components/Pagination';
 import { parseScannedCode, ScannableProduct } from '@/lib/qrPayload';
 import { hasPermission, loadRolePermissionsMap, useRolePermissions } from '@/lib/permissions';
 import {
@@ -298,6 +299,17 @@ export default function POSPage() {
   const [recentInvoices, setRecentInvoices] = useState<CompletedInvoiceRow[]>([]);
   const [loadingInvoices, setLoadingInvoices] = useState(false);
   const [invoiceTableFilter, setInvoiceTableFilter] = useState<string>('TODAS');
+  const [invoicesModalPage, setInvoicesModalPage] = useState(1);
+  const [posCatalogPage, setPosCatalogPage] = useState(1);
+  const [posCatalogPageSize, setPosCatalogPageSize] = useState(15);
+
+  useEffect(() => {
+    setPosCatalogPage(1);
+  }, [search]);
+
+  useEffect(() => {
+    setInvoicesModalPage(1);
+  }, [invoiceTableFilter, invoicesModalOpen]);
 
   const [isOnline, setIsOnline]           = useState(true);
   const [processing, setProcessing]       = useState(false);
@@ -1723,7 +1735,7 @@ export default function POSPage() {
             </div>
 
             <div className="flex-1 overflow-y-auto scrollbar-none grid grid-cols-2 xl:grid-cols-3 gap-2 content-start">
-              {filteredProducts.map((prod) => (
+              {paginateSlice(filteredProducts, posCatalogPage, posCatalogPageSize).paged.map((prod) => (
                 <button
                   key={prod.id}
                   onClick={() => addToCart(prod)}
@@ -1761,6 +1773,19 @@ export default function POSPage() {
                 </div>
               )}
             </div>
+            <PaginationBar
+              page={posCatalogPage}
+              pageSize={posCatalogPageSize}
+              totalItems={filteredProducts.length}
+              onPageChange={setPosCatalogPage}
+              onPageSizeChange={(s) => {
+                setPosCatalogPageSize(s);
+                setPosCatalogPage(1);
+              }}
+              pageSizeOptions={[15, 24, 36]}
+              compact
+              className="mt-2 pt-2 border-t border-slate-800/80 shrink-0"
+            />
           </div>
 
           {/* Columna 2: Caja Directa / Carrito */}
@@ -2778,7 +2803,10 @@ export default function POSPage() {
                   <button
                     key={tName}
                     type="button"
-                    onClick={() => setInvoiceTableFilter(tName)}
+                    onClick={() => {
+                      setInvoiceTableFilter(tName);
+                      setInvoicesModalPage(1);
+                    }}
                     className={`px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
                       invoiceTableFilter === tName
                         ? 'bg-amber-500 text-slate-950'
@@ -2812,7 +2840,10 @@ export default function POSPage() {
                       </p>
                     );
                   }
-                  return list.map((inv) => (
+                  const { paged: pagedInvoices } = paginateSlice(list, invoicesModalPage, 10);
+                  return (
+                    <>
+                      {pagedInvoices.map((inv) => (
                     <div
                       key={inv.id}
                       className="flex items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5"
@@ -2860,7 +2891,17 @@ export default function POSPage() {
                         )}
                       </div>
                     </div>
-                  ));
+                      ))}
+                      <PaginationBar
+                        page={invoicesModalPage}
+                        pageSize={10}
+                        totalItems={list.length}
+                        onPageChange={setInvoicesModalPage}
+                        compact
+                        className="pt-2 border-t border-slate-800"
+                      />
+                    </>
+                  );
                 })()
               )}
             </div>
