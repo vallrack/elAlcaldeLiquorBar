@@ -32,6 +32,7 @@ import {
   ChevronRight,
   Clock,
   FileSpreadsheet,
+  Search,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { printFullCashSessionClose } from '@/lib/printer';
@@ -171,7 +172,53 @@ function getDateRange(preset: string): { from: string; to: string } {
     const [y, m] = toStr.split('-');
     return { from: `${y}-${m}-01`, to: toStr };
   }
+  if (preset === 'mes_anterior') {
+    const [y, m] = toStr.split('-').map(Number);
+    const prevMonth = m === 1 ? 12 : m - 1;
+    const prevYear = m === 1 ? y - 1 : y;
+    const lastDay = new Date(prevYear, prevMonth, 0).getDate();
+    return {
+      from: `${prevYear}-${String(prevMonth).padStart(2, '0')}-01`,
+      to: `${prevYear}-${String(prevMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`,
+    };
+  }
+  if (preset === 'trimestre') {
+    const d = new Date(now.getTime() - 89 * 24 * 60 * 60 * 1000);
+    return { from: toBogotaDateStr(d), to: toStr };
+  }
+  if (preset === 'anio') {
+    const [y] = toStr.split('-');
+    return { from: `${y}-01-01`, to: toStr };
+  }
   return { from: toStr, to: toStr };
+}
+
+type PeriodGroupMode = 'day' | 'week' | 'month';
+
+function getBogotaWeekRange(ymd: string): { monday: string; sunday: string; label: string } {
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return { monday: ymd, sunday: ymd, label: ymd };
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const dow = (dt.getUTCDay() + 6) % 7; // 0=Lunes ... 6=Domingo
+  const mon = new Date(dt.getTime() - dow * 86_400_000);
+  const sun = new Date(mon.getTime() + 6 * 86_400_000);
+  const monStr = mon.toISOString().slice(0, 10);
+  const sunStr = sun.toISOString().slice(0, 10);
+  const fmtShort = (dateObj: Date) =>
+    dateObj.toLocaleDateString('es-CO', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+  const label = `Sem ${fmtShort(mon)} – ${fmtShort(sun)} ${sun.getUTCFullYear()}`;
+  return { monday: monStr, sunday: sunStr, label };
+}
+
+function getBogotaMonthInfo(ymd: string): { monthKey: string; label: string } {
+  const [y, m] = ymd.split('-').map(Number);
+  if (!y || !m) return { monthKey: ymd.slice(0, 7), label: ymd.slice(0, 7) };
+  const dt = new Date(Date.UTC(y, m - 1, 15, 12, 0, 0));
+  const raw = dt.toLocaleDateString('es-CO', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return {
+    monthKey: `${y}-${String(m).padStart(2, '0')}`,
+    label: raw.charAt(0).toUpperCase() + raw.slice(1),
+  };
 }
 
 function generateDateArray(from: string, to: string): string[] {
@@ -251,7 +298,7 @@ function Skeleton({ className = '' }: { className?: string }) {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-type Preset = 'hoy' | 'semana' | 'mes' | 'custom';
+type Preset = 'hoy' | 'semana' | 'mes' | 'mes_anterior' | 'trimestre' | 'anio' | 'custom';
 type ReportTab = 'resumen' | 'tomadores' | 'cierres' | 'facturas' | 'anulados' | 'auditoria';
 
 export default function ReportesPage() {
@@ -296,8 +343,14 @@ export default function ReportesPage() {
   const [waiterLeaderboard, setWaiterLeaderboard] = useState<WaiterLeaderboardRow[]>([]);
   const [loadingWaiters, setLoadingWaiters] = useState(true);
   const [expandedWaiterId, setExpandedWaiterId] = useState<string | null>(null);
+  const [waiterGroupMode, setWaiterGroupMode] = useState<PeriodGroupMode>('day');
   const [waiterDateFilter, setWaiterDateFilter] = useState<string>('ALL');
+  const [waiterSearch, setWaiterSearch] = useState('');
+  const [waitersPage, setWaitersPage] = useState(1);
+  const [waiterPeriodPages, setWaiterPeriodPages] = useState<Record<string, number>>({});
+  const [waiterOrderPages, setWaiterOrderPages] = useState<Record<string, number>>({});
   const [openWaiterDates, setOpenWaiterDates] = useState<Record<string, boolean>>({});
+  const [chartGroupMode, setChartGroupMode] = useState<'auto' | PeriodGroupMode>('auto');
   const [cierresPage, setCierresPage] = useState(1);
   const [facturasPage, setFacturasPage] = useState(1);
   const [facturasPageSize, setFacturasPageSize] = useState(15);
@@ -378,7 +431,7 @@ export default function ReportesPage() {
         .select('id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, completed_at, paid_at, created_at, cashier_id')
         .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
         .order('created_at', { ascending: false })
-        .limit(1000);
+        .limit(5000);
 
       let rawSales = primarySalesRes.data;
       let salesErr = primarySalesRes.error;
@@ -388,7 +441,7 @@ export default function ReportesPage() {
           .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, completed_at, paid_at, created_at, cashier_id')
           .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
           .order('created_at', { ascending: false })
-          .limit(1000);
+          .limit(5000);
         rawSales = fbSalesRes.data as typeof primarySalesRes.data;
         salesErr = fbSalesRes.error;
       }
@@ -427,7 +480,7 @@ export default function ReportesPage() {
         (a, b) =>
           new Date(b.completed_at ?? b.paid_at ?? b.created_at).getTime() -
           new Date(a.completed_at ?? a.paid_at ?? a.created_at).getTime()
-      ).slice(0, 150));
+      ));
       setCancelledSales(cancelledRows);
 
       // Agrupar ventas por día (zona horaria Bogotá)
@@ -780,7 +833,7 @@ export default function ReportesPage() {
             )
           `)
           .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-          .limit(1200),
+          .limit(5000),
       ]);
 
       let rawSales = primaryRes.data;
@@ -810,7 +863,7 @@ export default function ReportesPage() {
             )
           `)
           .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-          .limit(1200);
+          .limit(5000);
         rawSales = fallbackRes.data as typeof primaryRes.data;
 
         if (fallbackRes.error) {
@@ -836,7 +889,7 @@ export default function ReportesPage() {
               )
             `)
             .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-            .limit(1200);
+            .limit(5000);
           rawSales = basicRes.data as typeof primaryRes.data;
         }
       }
@@ -918,64 +971,133 @@ export default function ReportesPage() {
     return map;
   }, [auditLogs]);
 
-  const availableWaiterDates = useMemo(() => {
-    const map = new Map<string, number>();
+  const getPeriodKeyAndLabel = useCallback(
+    (ymd: string, mode: PeriodGroupMode): { key: string; label: string } => {
+      if (mode === 'week') {
+        const w = getBogotaWeekRange(ymd);
+        return { key: w.monday, label: w.label };
+      }
+      if (mode === 'month') {
+        const m = getBogotaMonthInfo(ymd);
+        return { key: m.monthKey, label: m.label };
+      }
+      return { key: ymd, label: formatSpanishDate(ymd) };
+    },
+    []
+  );
+
+  const availableWaiterPeriods = useMemo(() => {
+    const map = new Map<string, { label: string; total: number }>();
     for (const w of waiterLeaderboard) {
       for (const c of w.contributions) {
         const dStr = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
-        map.set(dStr, (map.get(dStr) ?? 0) + (c.status === 'completed' ? c.totalWithTip : 0));
+        const { key, label } = getPeriodKeyAndLabel(dStr, waiterGroupMode);
+        const cur = map.get(key) ?? { label, total: 0 };
+        cur.total += c.status === 'completed' ? c.totalWithTip : 0;
+        map.set(key, cur);
       }
     }
     return Array.from(map.entries())
       .sort(([a], [b]) => b.localeCompare(a))
-      .map(([date, total]) => ({ date, total }));
-  }, [waiterLeaderboard]);
+      .map(([key, v]) => ({ key, label: v.label, total: v.total }));
+  }, [waiterLeaderboard, waiterGroupMode, getPeriodKeyAndLabel]);
 
   const displayedWaiterLeaderboard = useMemo(() => {
-    if (waiterDateFilter === 'ALL') return waiterLeaderboard;
-    return waiterLeaderboard
-      .map((w) => {
-        const dayContribs = w.contributions.filter(
-          (c) => toBogotaDateStr(new Date(c.completedAt ?? c.createdAt)) === waiterDateFilter
-        );
-        if (dayContribs.length === 0) return null;
-        let completedTotal = 0;
-        let completedNet = 0;
-        let completedTips = 0;
-        let completedCount = 0;
-        let pendingTotal = 0;
-        let pendingCount = 0;
-        let itemsSoldCount = 0;
-        const tablesSet = new Set<string>();
-        for (const c of dayContribs) {
-          tablesSet.add(c.tableRef);
-          if (c.status === 'completed') {
-            completedTotal += c.totalWithTip;
-            completedNet += c.netSalesAmount;
-            completedTips += c.tipShare;
-            completedCount += 1;
-            itemsSoldCount += c.items.reduce((acc, it) => acc + Number(it.quantity ?? 0), 0);
-          } else if (c.status === 'pending') {
-            pendingTotal += c.totalWithTip;
-            pendingCount += 1;
-          }
-        }
-        return {
-          ...w,
-          completedTotal,
-          completedNet,
-          completedTips,
-          completedCount,
-          pendingTotal,
-          pendingCount,
-          itemsSoldCount,
-          tablesServed: Array.from(tablesSet),
-          contributions: dayContribs,
-        };
-      })
-      .filter((w): w is WaiterLeaderboardRow => Boolean(w))
-      .sort((a, b) => b.completedTotal - a.completedTotal || b.pendingTotal - a.pendingTotal);
-  }, [waiterLeaderboard, waiterDateFilter]);
+    const q = waiterSearch.trim().toLowerCase();
+    const baseList =
+      waiterDateFilter === 'ALL'
+        ? waiterLeaderboard
+        : waiterLeaderboard
+            .map((w) => {
+              const periodContribs = w.contributions.filter((c) => {
+                const dStr = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
+                return getPeriodKeyAndLabel(dStr, waiterGroupMode).key === waiterDateFilter;
+              });
+              if (periodContribs.length === 0) return null;
+              let completedTotal = 0;
+              let completedNet = 0;
+              let completedTips = 0;
+              let completedCount = 0;
+              let pendingTotal = 0;
+              let pendingCount = 0;
+              let itemsSoldCount = 0;
+              const tablesSet = new Set<string>();
+              for (const c of periodContribs) {
+                tablesSet.add(c.tableRef);
+                if (c.status === 'completed') {
+                  completedTotal += c.totalWithTip;
+                  completedNet += c.netSalesAmount;
+                  completedTips += c.tipShare;
+                  completedCount += 1;
+                  itemsSoldCount += c.items.reduce((acc, it) => acc + Number(it.quantity ?? 0), 0);
+                } else if (c.status === 'pending') {
+                  pendingTotal += c.totalWithTip;
+                  pendingCount += 1;
+                }
+              }
+              return {
+                ...w,
+                completedTotal,
+                completedNet,
+                completedTips,
+                completedCount,
+                pendingTotal,
+                pendingCount,
+                itemsSoldCount,
+                tablesServed: Array.from(tablesSet),
+                contributions: periodContribs,
+              };
+            })
+            .filter((w): w is WaiterLeaderboardRow => Boolean(w));
+
+    const filteredByQuery = q
+      ? baseList.filter(
+          (w) =>
+            w.waiterName.toLowerCase().includes(q) ||
+            w.role.toLowerCase().includes(q) ||
+            w.tablesServed.some((t) => t.toLowerCase().includes(q))
+        )
+      : baseList;
+
+    return [...filteredByQuery].sort(
+      (a, b) => b.completedTotal - a.completedTotal || b.pendingTotal - a.pendingTotal
+    );
+  }, [waiterLeaderboard, waiterDateFilter, waiterGroupMode, waiterSearch, getPeriodKeyAndLabel]);
+
+  const effectiveChartMode: PeriodGroupMode =
+    chartGroupMode === 'auto'
+      ? dailySales.length > 120
+        ? 'month'
+        : dailySales.length > 35
+          ? 'week'
+          : 'day'
+      : chartGroupMode;
+
+  const groupedLinePoints = useMemo(() => {
+    if (effectiveChartMode === 'day') {
+      return dailySales.map((d) => ({ label: d.date.slice(5), value: d.revenue }));
+    }
+    const map = new Map<string, { label: string; value: number }>();
+    for (const d of dailySales) {
+      let key = d.date;
+      let label = d.date.slice(5);
+      if (effectiveChartMode === 'week') {
+        const w = getBogotaWeekRange(d.date);
+        key = w.monday;
+        label = w.monday.slice(5);
+      } else if (effectiveChartMode === 'month') {
+        const m = getBogotaMonthInfo(d.date);
+        key = m.monthKey;
+        label = m.monthKey;
+      }
+      const cur = map.get(key) ?? { label, value: 0 };
+      cur.value += d.revenue;
+      map.set(key, cur);
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, v]) => v);
+  }, [dailySales, effectiveChartMode]);
 
   function formatSpanishDate(ymd: string): string {
     const [y, m, d] = ymd.split('-').map(Number);
@@ -990,17 +1112,31 @@ export default function ReportesPage() {
 
   // ─── Preset handler ───────────────────────────────────────────────────────
 
+  function resetReportFiltersAndPages() {
+    setWaiterDateFilter('ALL');
+    setWaitersPage(1);
+    setWaiterPeriodPages({});
+    setWaiterOrderPages({});
+    setCierresPage(1);
+    setFacturasPage(1);
+    setCancelledPage(1);
+    setDeletedPage(1);
+    setAuditPage(1);
+  }
+
   function applyPreset(p: Preset) {
     setPreset(p);
     if (p !== 'custom') {
       const { from, to } = getDateRange(p);
       setDateFrom(from);
       setDateTo(to);
+      resetReportFiltersAndPages();
       loadAll(from, to);
     }
   }
 
   function handleFilter() {
+    resetReportFiltersAndPages();
     loadAll(dateFrom, dateTo);
   }
 
@@ -1078,10 +1214,7 @@ export default function ReportesPage() {
 
   // ─── Chart data ───────────────────────────────────────────────────────────
 
-  const linePoints = dailySales.map((d) => ({
-    label: d.date.slice(5), // MM-DD
-    value: d.revenue,
-  }));
+  const linePoints = groupedLinePoints;
 
   const donutSegments = paymentMethods.map((pm) => ({
     label: PAYMENT_LABELS[pm.payment_method] ?? pm.payment_method,
@@ -1098,6 +1231,9 @@ export default function ReportesPage() {
     { key: 'hoy', label: 'Hoy' },
     { key: 'semana', label: 'Esta semana' },
     { key: 'mes', label: 'Este mes' },
+    { key: 'mes_anterior', label: 'Mes anterior' },
+    { key: 'trimestre', label: 'Últimos 3 meses' },
+    { key: 'anio', label: 'Este año' },
     { key: 'custom', label: 'Personalizado' },
   ];
 
@@ -1535,31 +1671,95 @@ export default function ReportesPage() {
                   <Users className="w-4 h-4 text-cyan-400" />
                   <div>
                     <h2 className="font-bold text-sm text-slate-200">
-                      Ventas por Tomador de Pedidos ({waiterDateFilter === 'ALL' ? `${dateFrom} → ${dateTo}` : formatSpanishDate(waiterDateFilter)})
+                      Ventas por Tomador de Pedidos (
+                      {waiterDateFilter === 'ALL'
+                        ? `${dateFrom} → ${dateTo}`
+                        : availableWaiterPeriods.find((p) => p.key === waiterDateFilter)?.label ??
+                          waiterDateFilter}
+                      )
                     </h2>
                     <p className="text-[11px] text-slate-400">
-                      Filtra por una fecha específica o despliega cada persona para ver el detalle agrupado día a día.
+                      Agrupa y despliega por días, semanas o meses; filtra por período específico sin saturar la vista.
                     </p>
                   </div>
                 </div>
 
-                {availableWaiterDates.length > 0 && (
-                  <div className="flex items-center gap-2">
-                    <Calendar className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                    <select
-                      value={waiterDateFilter}
-                      onChange={(e) => setWaiterDateFilter(e.target.value)}
-                      className="bg-slate-950 border border-cyan-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 outline-none focus:border-cyan-400"
-                    >
-                      <option value="ALL">Todas las fechas ({availableWaiterDates.length} días)</option>
-                      {availableWaiterDates.map((d) => (
-                        <option key={d.date} value={d.date}>
-                          {formatSpanishDate(d.date)} · {fmt(d.total)}
-                        </option>
-                      ))}
-                    </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Buscador rápido */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                    <input
+                      type="text"
+                      value={waiterSearch}
+                      onChange={(e) => {
+                        setWaiterSearch(e.target.value);
+                        setWaitersPage(1);
+                      }}
+                      placeholder="Buscar tomador o mesa…"
+                      className="bg-slate-950 border border-slate-700 rounded-xl pl-8 pr-3 py-1.5 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-cyan-500 w-44"
+                    />
                   </div>
-                )}
+
+                  {/* Selector de agrupación: Días / Semanas / Meses */}
+                  <div className="flex bg-slate-950 p-0.5 rounded-xl border border-slate-800">
+                    {(
+                      [
+                        { key: 'day', label: 'Días' },
+                        { key: 'week', label: 'Semanas' },
+                        { key: 'month', label: 'Meses' },
+                      ] as { key: PeriodGroupMode; label: string }[]
+                    ).map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={() => {
+                          setWaiterGroupMode(m.key);
+                          setWaiterDateFilter('ALL');
+                          setWaitersPage(1);
+                          setWaiterPeriodPages({});
+                          setWaiterOrderPages({});
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                          waiterGroupMode === m.key
+                            ? 'bg-cyan-500 text-slate-950 shadow'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Filtro de período acorde al modo */}
+                  {availableWaiterPeriods.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      <select
+                        value={waiterDateFilter}
+                        onChange={(e) => {
+                          setWaiterDateFilter(e.target.value);
+                          setWaitersPage(1);
+                          setWaiterPeriodPages({});
+                          setWaiterOrderPages({});
+                        }}
+                        className="bg-slate-950 border border-cyan-500/40 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-100 outline-none focus:border-cyan-400 max-w-[230px]"
+                      >
+                        <option value="ALL">
+                          {waiterGroupMode === 'day'
+                            ? `Todos los días (${availableWaiterPeriods.length})`
+                            : waiterGroupMode === 'week'
+                              ? `Todas las semanas (${availableWaiterPeriods.length})`
+                              : `Todos los meses (${availableWaiterPeriods.length})`}
+                        </option>
+                        {availableWaiterPeriods.map((p) => (
+                          <option key={p.key} value={p.key}>
+                            {p.label} · {fmt(p.total)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {loadingWaiters ? (
@@ -1570,182 +1770,250 @@ export default function ReportesPage() {
                 </div>
               ) : displayedWaiterLeaderboard.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-500">
-                  No hay pedidos registrados en este período / fecha.
+                  No hay pedidos registrados en este período / filtro.
                 </div>
               ) : (
-                <div className="divide-y divide-slate-800">
-                  {displayedWaiterLeaderboard.map((w, idx) => {
-                    const expanded = expandedWaiterId === w.waiterId;
-                    // Agrupar las órdenes de este tomador por fecha (Bogotá)
-                    const byDateMap = new Map<string, typeof w.contributions>();
-                    for (const c of w.contributions) {
-                      const dKey = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
-                      if (!byDateMap.has(dKey)) byDateMap.set(dKey, []);
-                      byDateMap.get(dKey)!.push(c);
-                    }
-                    const dateGroups = Array.from(byDateMap.entries())
-                      .sort(([a], [b]) => b.localeCompare(a))
-                      .map(([dKey, list]) => ({
-                        date: dKey,
-                        items: list.sort(
-                          (a, b) =>
-                            new Date(b.completedAt ?? b.createdAt).getTime() -
-                            new Date(a.completedAt ?? a.createdAt).getTime()
-                        ),
-                        completedSum: list
-                          .filter((x) => x.status === 'completed')
-                          .reduce((acc, x) => acc + x.totalWithTip, 0),
-                        tipsSum: list
-                          .filter((x) => x.status === 'completed')
-                          .reduce((acc, x) => acc + x.tipShare, 0),
-                      }));
+                <>
+                  <div className="divide-y divide-slate-800">
+                    {(() => {
+                      const { paged: pagedWaiters, safePage: wSafePage } = paginateSlice(
+                        displayedWaiterLeaderboard,
+                        waitersPage,
+                        10
+                      );
+                      return pagedWaiters.map((w, idx) => {
+                        const rankNum = (wSafePage - 1) * 10 + idx + 1;
+                        const expanded = expandedWaiterId === w.waiterId;
+                        // Agrupar las órdenes de este tomador por Día, Semana o Mes según waiterGroupMode
+                        const byPeriodMap = new Map<
+                          string,
+                          { label: string; items: typeof w.contributions }
+                        >();
+                        for (const c of w.contributions) {
+                          const dStr = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
+                          const { key, label } = getPeriodKeyAndLabel(dStr, waiterGroupMode);
+                          if (!byPeriodMap.has(key)) {
+                            byPeriodMap.set(key, { label, items: [] });
+                          }
+                          byPeriodMap.get(key)!.items.push(c);
+                        }
+                        const periodGroups = Array.from(byPeriodMap.entries())
+                          .sort(([a], [b]) => b.localeCompare(a))
+                          .map(([pKey, grp]) => ({
+                            key: pKey,
+                            label: grp.label,
+                            items: grp.items.sort(
+                              (a, b) =>
+                                new Date(b.completedAt ?? b.createdAt).getTime() -
+                                new Date(a.completedAt ?? a.createdAt).getTime()
+                            ),
+                            completedSum: grp.items
+                              .filter((x) => x.status === 'completed')
+                              .reduce((acc, x) => acc + x.totalWithTip, 0),
+                            tipsSum: grp.items
+                              .filter((x) => x.status === 'completed')
+                              .reduce((acc, x) => acc + x.tipShare, 0),
+                          }));
 
-                    return (
-                      <div key={w.waiterId} className="bg-slate-900/60">
-                        <button
-                          type="button"
-                          onClick={() => setExpandedWaiterId(expanded ? null : w.waiterId)}
-                          className="w-full px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-800/40 text-left transition-colors"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <span className="w-6 h-6 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-xs font-black flex items-center justify-center shrink-0">
-                              {idx + 1}
-                            </span>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span className="font-bold text-sm text-slate-100">{w.waiterName}</span>
-                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400 uppercase font-bold">
-                                  {w.role === 'toma_pedidos' ? 'Tomador' : w.role}
+                        const curPeriodPage = waiterPeriodPages[w.waiterId] ?? 1;
+                        const { paged: pagedPeriods } = paginateSlice(periodGroups, curPeriodPage, 6);
+                        const periodUnitLabel =
+                          waiterGroupMode === 'day'
+                            ? periodGroups.length === 1
+                              ? 'día'
+                              : 'días'
+                            : waiterGroupMode === 'week'
+                              ? periodGroups.length === 1
+                                ? 'semana'
+                                : 'semanas'
+                              : periodGroups.length === 1
+                                ? 'mes'
+                                : 'meses';
+
+                        return (
+                          <div key={w.waiterId} className="bg-slate-900/60">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedWaiterId(expanded ? null : w.waiterId)}
+                              className="w-full px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-800/40 text-left transition-colors"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <span className="w-6 h-6 rounded-full bg-cyan-500/15 border border-cyan-500/30 text-cyan-300 text-xs font-black flex items-center justify-center shrink-0">
+                                  {rankNum}
                                 </span>
-                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 font-semibold">
-                                  {dateGroups.length} {dateGroups.length === 1 ? 'fecha' : 'fechas'}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-slate-400 mt-0.5">
-                                {w.completedCount} cobrada(s) · {w.pendingCount} abierta(s) · {w.itemsSoldCount} prod. ·{' '}
-                                {w.tablesServed.length} mesa(s)
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-4 ml-auto">
-                            {w.pendingTotal > 0 && (
-                              <div className="text-right">
-                                <p className="text-[10px] text-amber-400/80 uppercase font-bold">En mesa</p>
-                                <p className="text-xs font-mono font-bold text-amber-300">{fmt(w.pendingTotal)}</p>
-                              </div>
-                            )}
-                            {w.completedTips > 0 && (
-                              <div className="text-right hidden sm:block">
-                                <p className="text-[10px] text-sky-400/80 uppercase font-bold">Propinas</p>
-                                <p className="text-xs font-mono font-bold text-sky-300">{fmt(w.completedTips)}</p>
-                              </div>
-                            )}
-                            <div className="text-right">
-                              <p className="text-[10px] text-emerald-400/80 uppercase font-bold">Total Cobrado</p>
-                              <p className="text-base font-mono font-black text-emerald-400">{fmt(w.completedTotal)}</p>
-                            </div>
-                            {expanded ? (
-                              <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-                            ) : (
-                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                            )}
-                          </div>
-                        </button>
-
-                        {expanded && (
-                          <div className="px-4 pb-4 pt-2 bg-slate-950/60 border-t border-slate-800/70 space-y-2.5">
-                            {dateGroups.map((dg, dIdx) => {
-                              const dateKey = `${w.waiterId}::${dg.date}`;
-                              const isDateOpen = openWaiterDates[dateKey] ?? (dIdx === 0 || waiterDateFilter !== 'ALL');
-                              return (
-                                <div key={dg.date} className="border border-slate-800 rounded-xl overflow-hidden bg-slate-900/70">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setOpenWaiterDates((prev) => ({
-                                        ...prev,
-                                        [dateKey]: !isDateOpen,
-                                      }))
-                                    }
-                                    className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-800/60 text-left transition-colors"
-                                  >
-                                    <div className="flex items-center gap-2">
-                                      <Calendar className="w-3.5 h-3.5 text-cyan-400" />
-                                      <span className="text-xs font-bold text-slate-100 capitalize">
-                                        {formatSpanishDate(dg.date)}
-                                      </span>
-                                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-semibold">
-                                        {dg.items.length} orden(es)
-                                      </span>
-                                      {dg.tipsSum > 0 && (
-                                        <span className="text-[10px] text-sky-300 font-mono">
-                                          · Prop: {fmt(dg.tipsSum)}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-xs font-mono font-black text-emerald-400">
-                                        {fmt(dg.completedSum)}
-                                      </span>
-                                      {isDateOpen ? (
-                                        <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                                      ) : (
-                                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                                      )}
-                                    </div>
-                                  </button>
-
-                                  {isDateOpen && (
-                                    <div className="p-2.5 border-t border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-2 max-h-72 overflow-y-auto bg-slate-950/60">
-                                      {dg.items.map((c) => (
-                                        <div
-                                          key={`${c.saleId}-${c.waiterId}`}
-                                          className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs flex items-start justify-between gap-2"
-                                        >
-                                          <div className="min-w-0">
-                                            <div className="flex items-center gap-1.5 flex-wrap">
-                                              <span className="font-mono font-bold text-amber-400">#{c.invoiceNumber}</span>
-                                              <span className="text-slate-200 font-semibold truncate">{c.tableRef}</span>
-                                              <span
-                                                className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${
-                                                  c.status === 'completed'
-                                                    ? 'bg-emerald-500/15 text-emerald-300'
-                                                    : 'bg-amber-500/15 text-amber-300'
-                                                }`}
-                                              >
-                                                {c.status === 'completed' ? 'Cobrada' : 'Pendiente'}
-                                              </span>
-                                              {c.isSharedTable && (
-                                                <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold">
-                                                  Mesa compartida
-                                                </span>
-                                              )}
-                                            </div>
-                                            <p className="text-[10px] text-slate-500 mt-0.5">
-                                              {new Date(c.completedAt ?? c.createdAt).toLocaleTimeString('es-CO', {
-                                                hour: '2-digit',
-                                                minute: '2-digit',
-                                              })}
-                                              {c.tipShare > 0 ? ` · Propina: ${fmt(c.tipShare)}` : ''}
-                                            </p>
-                                          </div>
-                                          <span className="font-mono font-black text-slate-100 shrink-0">
-                                            {fmt(c.totalWithTip)}
-                                          </span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-bold text-sm text-slate-100">{w.waiterName}</span>
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-400 uppercase font-bold">
+                                      {w.role === 'toma_pedidos' ? 'Tomador' : w.role}
+                                    </span>
+                                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/25 text-cyan-300 font-semibold">
+                                      {periodGroups.length} {periodUnitLabel}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-slate-400 mt-0.5">
+                                    {w.completedCount} cobrada(s) · {w.pendingCount} abierta(s) · {w.itemsSoldCount} prod. ·{' '}
+                                    {w.tablesServed.length} mesa(s)
+                                  </p>
                                 </div>
-                              );
-                            })}
+                              </div>
+
+                              <div className="flex items-center gap-4 ml-auto">
+                                {w.pendingTotal > 0 && (
+                                  <div className="text-right">
+                                    <p className="text-[10px] text-amber-400/80 uppercase font-bold">En mesa</p>
+                                    <p className="text-xs font-mono font-bold text-amber-300">{fmt(w.pendingTotal)}</p>
+                                  </div>
+                                )}
+                                {w.completedTips > 0 && (
+                                  <div className="text-right hidden sm:block">
+                                    <p className="text-[10px] text-sky-400/80 uppercase font-bold">Propinas</p>
+                                    <p className="text-xs font-mono font-bold text-sky-300">{fmt(w.completedTips)}</p>
+                                  </div>
+                                )}
+                                <div className="text-right">
+                                  <p className="text-[10px] text-emerald-400/80 uppercase font-bold">Total Cobrado</p>
+                                  <p className="text-base font-mono font-black text-emerald-400">{fmt(w.completedTotal)}</p>
+                                </div>
+                                {expanded ? (
+                                  <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                                ) : (
+                                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                                )}
+                              </div>
+                            </button>
+
+                            {expanded && (
+                              <div className="px-4 pb-4 pt-2 bg-slate-950/60 border-t border-slate-800/70 space-y-2.5">
+                                {pagedPeriods.map((dg, dIdx) => {
+                                  const dateKey = `${w.waiterId}::${waiterGroupMode}::${dg.key}`;
+                                  const isDateOpen =
+                                    openWaiterDates[dateKey] ?? (dIdx === 0 || waiterDateFilter !== 'ALL');
+                                  const curOrderPage = waiterOrderPages[dateKey] ?? 1;
+                                  const { paged: pagedOrders } = paginateSlice(dg.items, curOrderPage, 8);
+                                  return (
+                                    <div key={dg.key} className="border border-slate-800 rounded-xl overflow-hidden bg-slate-900/70">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setOpenWaiterDates((prev) => ({
+                                            ...prev,
+                                            [dateKey]: !isDateOpen,
+                                          }))
+                                        }
+                                        className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-800/60 text-left transition-colors"
+                                      >
+                                        <div className="flex items-center gap-2">
+                                          <Calendar className="w-3.5 h-3.5 text-cyan-400" />
+                                          <span className="text-xs font-bold text-slate-100 capitalize">
+                                            {dg.label}
+                                          </span>
+                                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-semibold">
+                                            {dg.items.length} orden(es)
+                                          </span>
+                                          {dg.tipsSum > 0 && (
+                                            <span className="text-[10px] text-sky-300 font-mono">
+                                              · Prop: {fmt(dg.tipsSum)}
+                                            </span>
+                                          )}
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                          <span className="text-xs font-mono font-black text-emerald-400">
+                                            {fmt(dg.completedSum)}
+                                          </span>
+                                          {isDateOpen ? (
+                                            <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                                          ) : (
+                                            <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                                          )}
+                                        </div>
+                                      </button>
+
+                                      {isDateOpen && (
+                                        <div className="border-t border-slate-800 bg-slate-950/60">
+                                          <div className="p-2.5 grid grid-cols-1 md:grid-cols-2 gap-2">
+                                            {pagedOrders.map((c) => (
+                                              <div
+                                                key={`${c.saleId}-${c.waiterId}`}
+                                                className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs flex items-start justify-between gap-2"
+                                              >
+                                                <div className="min-w-0">
+                                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                                    <span className="font-mono font-bold text-amber-400">#{c.invoiceNumber}</span>
+                                                    <span className="text-slate-200 font-semibold truncate">{c.tableRef}</span>
+                                                    <span
+                                                      className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${
+                                                        c.status === 'completed'
+                                                          ? 'bg-emerald-500/15 text-emerald-300'
+                                                          : 'bg-amber-500/15 text-amber-300'
+                                                      }`}
+                                                    >
+                                                      {c.status === 'completed' ? 'Cobrada' : 'Pendiente'}
+                                                    </span>
+                                                    {c.isSharedTable && (
+                                                      <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold">
+                                                        Mesa compartida
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                  <p className="text-[10px] text-slate-500 mt-0.5">
+                                                    {new Date(c.completedAt ?? c.createdAt).toLocaleDateString('es-CO', {
+                                                      day: '2-digit',
+                                                      month: 'short',
+                                                    })}{' '}
+                                                    ·{' '}
+                                                    {new Date(c.completedAt ?? c.createdAt).toLocaleTimeString('es-CO', {
+                                                      hour: '2-digit',
+                                                      minute: '2-digit',
+                                                    })}
+                                                    {c.tipShare > 0 ? ` · Propina: ${fmt(c.tipShare)}` : ''}
+                                                  </p>
+                                                </div>
+                                                <span className="font-mono font-black text-slate-100 shrink-0">
+                                                  {fmt(c.totalWithTip)}
+                                                </span>
+                                              </div>
+                                            ))}
+                                          </div>
+                                          <PaginationBar
+                                            page={curOrderPage}
+                                            pageSize={8}
+                                            totalItems={dg.items.length}
+                                            onPageChange={(nextP) =>
+                                              setWaiterOrderPages((prev) => ({ ...prev, [dateKey]: nextP }))
+                                            }
+                                            compact
+                                          />
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+
+                                <PaginationBar
+                                  page={curPeriodPage}
+                                  pageSize={6}
+                                  totalItems={periodGroups.length}
+                                  onPageChange={(nextP) =>
+                                    setWaiterPeriodPages((prev) => ({ ...prev, [w.waiterId]: nextP }))
+                                  }
+                                  compact
+                                  className="rounded-xl border border-slate-800"
+                                />
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                        );
+                      });
+                    })()}
+                  </div>
+                  <PaginationBar
+                    page={waitersPage}
+                    pageSize={10}
+                    totalItems={displayedWaiterLeaderboard.length}
+                    onPageChange={setWaitersPage}
+                  />
+                </>
               )}
             </div>
           </div>
@@ -1757,10 +2025,40 @@ export default function ReportesPage() {
             {/* Charts row: line + donut */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5">
-                <h2 className="text-sm font-bold text-slate-200 mb-4 flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-amber-400" />
-                  Ventas por día
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                  <h2 className="text-sm font-bold text-slate-200 flex items-center gap-2">
+                    <TrendingUp className="w-4 h-4 text-amber-400" />
+                    Ventas por{' '}
+                    {effectiveChartMode === 'month'
+                      ? 'mes'
+                      : effectiveChartMode === 'week'
+                        ? 'semana'
+                        : 'día'}
+                  </h2>
+                  <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                    {(
+                      [
+                        { key: 'auto', label: 'Auto' },
+                        { key: 'day', label: 'Días' },
+                        { key: 'week', label: 'Semanas' },
+                        { key: 'month', label: 'Meses' },
+                      ] as { key: 'auto' | PeriodGroupMode; label: string }[]
+                    ).map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={() => setChartGroupMode(m.key)}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${
+                          chartGroupMode === m.key
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 {loadingCharts ? (
                   <Skeleton className="h-36" />
                 ) : (
