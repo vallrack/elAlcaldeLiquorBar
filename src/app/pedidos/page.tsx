@@ -54,6 +54,7 @@ import {
   PieChart,
   Activity,
   Sparkles,
+  Lock,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { openWaiterShiftInDedicatedWindow } from '@/lib/printer';
@@ -693,8 +694,37 @@ export default function PedidosPage() {
     );
   }
 
+  const isPrivilegedForTables =
+    profile?.role === 'super_admin' ||
+    profile?.role === 'admin' ||
+    profile?.role === 'cajero';
+
+  const isMesaBlocked = useCallback(
+    (m?: MesaItem | null): boolean => {
+      if (!m || !m.assignedWaiterId || isPrivilegedForTables) return false;
+      if (!profile?.id) return false;
+      return m.assignedWaiterId !== profile.id;
+    },
+    [isPrivilegedForTables, profile?.id]
+  );
+
+  // Si la mesa seleccionada queda asignada a otro tomador, cambiar automáticamente a una mesa libre/propia
+  useEffect(() => {
+    if (mesas.length === 0 || !profile?.id) return;
+    if (!mesa || isMesaBlocked(mesa)) {
+      const firstAllowed = mesas.find((m) => !isMesaBlocked(m)) || null;
+      setMesa(firstAllowed);
+    }
+  }, [mesas, mesa, profile?.id, isMesaBlocked]);
+
   async function handleSend() {
     if (cart.length === 0 || sending) return;
+    if (mesa && isMesaBlocked(mesa)) {
+      showToast(
+        `🔒 ${mesa.label} está asignada a ${mesa.assignedWaiterName || 'otro tomador'}. No puedes atenderla.`
+      );
+      return;
+    }
     setSending(true);
 
     const tableName = mesa?.label || 'General';
@@ -1083,29 +1113,51 @@ export default function PedidosPage() {
                 const activeCount = countOrdersForMesa(m.label);
                 const mesaCustomers = activeCount > 0 ? getCustomersForMesa(m.label) : [];
                 const isMine = Boolean(profile?.id && m.assignedWaiterId === profile.id);
+                const blocked = isMesaBlocked(m);
                 return (
                   <button
                     key={m.id}
-                    onClick={() => setMesa(m)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all shrink-0 ${mesa?.id === m.id
-                      ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30'
-                      : activeCount > 0
-                        ? 'bg-amber-950/40 border border-amber-500/40 text-amber-200 hover:bg-amber-950/60'
-                        : isMine
-                          ? 'bg-cyan-950/40 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-950/60'
-                          : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
-                      }`}
+                    type="button"
+                    onClick={() => {
+                      if (blocked) {
+                        showToast(
+                          `🔒 ${m.label} está asignada a ${m.assignedWaiterName || 'otro tomador'}.`
+                        );
+                        return;
+                      }
+                      setMesa(m);
+                    }}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all shrink-0 ${
+                      blocked
+                        ? 'bg-slate-950/70 border border-slate-800/80 text-slate-500 opacity-60 cursor-not-allowed'
+                        : mesa?.id === m.id
+                          ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/30'
+                          : activeCount > 0
+                            ? 'bg-amber-950/40 border border-amber-500/40 text-amber-200 hover:bg-amber-950/60'
+                            : isMine
+                              ? 'bg-cyan-950/40 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-950/60'
+                              : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                    }`}
+                    title={
+                      blocked
+                        ? `Mesa asignada exclusivamente a ${m.assignedWaiterName || 'otro tomador'}`
+                        : m.assignedWaiterName
+                          ? `Atendida por: ${m.assignedWaiterName}`
+                          : 'Mesa libre (cualquier tomador puede atenderla)'
+                    }
                   >
-                    <span>{m.icon}</span>
+                    <span>{blocked ? '🔒' : m.icon}</span>
                     <span>{m.label}</span>
                     {m.assignedWaiterName && (
                       <span
                         className={`text-[9px] px-1.5 py-0.2 rounded-md font-bold ${
-                          mesa?.id === m.id
-                            ? 'bg-slate-950/20 text-slate-950'
-                            : isMine
-                              ? 'bg-cyan-500/20 text-cyan-300'
-                              : 'bg-slate-800 text-slate-300'
+                          blocked
+                            ? 'bg-rose-950/60 text-rose-300 border border-rose-500/30'
+                            : mesa?.id === m.id
+                              ? 'bg-slate-950/20 text-slate-950'
+                              : isMine
+                                ? 'bg-cyan-500/20 text-cyan-300'
+                                : 'bg-slate-800 text-slate-300'
                         }`}
                         title={`Asignada a: ${m.assignedWaiterName}`}
                       >
@@ -1302,6 +1354,7 @@ export default function PedidosPage() {
             <ComandaPanel
               cart={cart}
               mesa={mesa}
+              mesaBlocked={isMesaBlocked(mesa)}
               customerName={customerName}
               subtotal={subtotal}
               tipAmount={tipAmount}
@@ -1335,6 +1388,7 @@ export default function PedidosPage() {
               <ComandaPanel
                 cart={cart}
                 mesa={mesa}
+                mesaBlocked={isMesaBlocked(mesa)}
                 customerName={customerName}
                 subtotal={subtotal}
                 tipAmount={tipAmount}
@@ -1448,25 +1502,41 @@ export default function PedidosPage() {
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const targetMesa = mesas.find(
-                                  (m) => m.label.toLowerCase() === group.cleanTableName.toLowerCase()
+                            {(() => {
+                              const targetMesa = mesas.find(
+                                (m) => m.label.toLowerCase() === group.cleanTableName.toLowerCase()
+                              );
+                              const blocked = Boolean(targetMesa && isMesaBlocked(targetMesa));
+                              if (blocked) {
+                                return (
+                                  <span
+                                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-400 font-bold text-[11px] flex items-center gap-1"
+                                    title={`Asignada a ${targetMesa?.assignedWaiterName || 'otro tomador'}`}
+                                  >
+                                    <Lock className="w-3 h-3 text-rose-400" />
+                                    <span>De {targetMesa?.assignedWaiterName?.split(' ')[0] || 'otro'}</span>
+                                  </span>
                                 );
-                                if (targetMesa) {
-                                  setMesa(targetMesa);
-                                } else {
-                                  setCustomerName(group.cleanTableName);
-                                }
-                                setShowActiveTables(false);
-                              }}
-                              className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition-all shadow flex items-center gap-1"
-                              title="Agregar más pedidos a esta mesa"
-                            >
-                              <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                              <span>Pedir</span>
-                            </button>
+                              }
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (targetMesa) {
+                                      setMesa(targetMesa);
+                                    } else {
+                                      setCustomerName(group.cleanTableName);
+                                    }
+                                    setShowActiveTables(false);
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition-all shadow flex items-center gap-1"
+                                  title="Agregar más pedidos a esta mesa"
+                                >
+                                  <Plus className="w-3.5 h-3.5 stroke-[3]" />
+                                  <span>Pedir</span>
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() => setExpandedTableKey(isExpanded ? null : group.cleanTableName)}
@@ -2190,7 +2260,8 @@ export default function PedidosPage() {
 
 interface ComandaPanelProps {
   cart: CartItem[];
-  mesa: { id: string; label: string; icon: string } | null;
+  mesa: MesaItem | null;
+  mesaBlocked?: boolean;
   customerName: string;
   subtotal: number;
   tipAmount: string;
@@ -2209,6 +2280,7 @@ interface ComandaPanelProps {
 function ComandaPanel({
   cart,
   mesa,
+  mesaBlocked = false,
   customerName,
   subtotal,
   tipAmount,
@@ -2387,13 +2459,25 @@ function ComandaPanel({
           <span className="text-xs font-bold text-slate-400">TOTAL ESTIMADO:</span>
           <span className="text-2xl font-black font-mono text-amber-400">${total.toLocaleString('es-CO')}</span>
         </div>
+        {mesaBlocked && mesa && (
+          <div className="bg-rose-950/50 border border-rose-500/40 rounded-lg px-3 py-2 text-[11px] text-rose-200 font-semibold flex items-center gap-1.5">
+            <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span>
+              {mesa.label} asignada a {mesa.assignedWaiterName || 'otro tomador'}. Elige una mesa libre o tuya.
+            </span>
+          </div>
+        )}
         <button
-          disabled={cart.length === 0 || sending}
+          disabled={cart.length === 0 || sending || mesaBlocked}
           onClick={onSend}
           className="w-full py-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 disabled:opacity-40 shadow-lg shadow-emerald-500/20 transition-all active:scale-[0.98]"
         >
           <Send className="w-4 h-4" />
-          {sending ? 'Enviando…' : 'ENVIAR COMANDA A CAJA'}
+          {mesaBlocked
+            ? 'MESA ASIGNADA A OTRO TOMADOR'
+            : sending
+              ? 'Enviando…'
+              : 'ENVIAR COMANDA A CAJA'}
         </button>
       </div>
     </>

@@ -116,6 +116,9 @@ DECLARE
     v_base_table TEXT;
     v_customer_part TEXT;
     v_new_ref TEXT;
+    v_actor_role TEXT;
+    v_table_rec RECORD;
+    v_assigned_name TEXT;
 BEGIN
     -- Idempotencia previa (tanto en sales como en anexos a comandas existentes)
     SELECT id INTO v_existing_id FROM public.sales WHERE idempotency_key = p_idempotency_key;
@@ -139,6 +142,34 @@ BEGIN
         v_customer_part := trim(substr(v_raw_ref, position('—' in v_raw_ref) + 1));
     ELSE
         v_customer_part := '';
+    END IF;
+
+    -- Validar regla de asignación opcional:
+    -- Si la mesa NO tiene tomador asignado, cualquiera puede atenderla.
+    -- Si la mesa SÍ tiene tomador asignado, otros toma_pedidos quedan bloqueados (solo el asignado, cajero o admin pueden).
+    IF v_actor_id IS NOT NULL AND lower(v_base_table) NOT IN ('', 'mostrador') THEN
+        SELECT role::text INTO v_actor_role
+        FROM public.profiles
+        WHERE id = v_actor_id;
+
+        IF v_actor_role = 'toma_pedidos' THEN
+            SELECT t.id, t.name, t.assigned_waiter_id
+            INTO v_table_rec
+            FROM public.tables t
+            WHERE t.active = true
+              AND lower(trim(t.name)) = lower(v_base_table)
+            LIMIT 1;
+
+            IF FOUND AND v_table_rec.assigned_waiter_id IS NOT NULL AND v_table_rec.assigned_waiter_id <> v_actor_id THEN
+                SELECT full_name INTO v_assigned_name
+                FROM public.profiles
+                WHERE id = v_table_rec.assigned_waiter_id;
+
+                RAISE EXCEPTION 'La mesa % está asignada a %. No tienes permiso para atenderla.',
+                    v_table_rec.name,
+                    COALESCE(v_assigned_name, 'otro tomador de pedidos');
+            END IF;
+        END IF;
     END IF;
 
     -- Si p_allow_merge = true y la mesa (no "Mostrador") ya tiene una comanda abierta ('pendiente'), UNIFICAR
