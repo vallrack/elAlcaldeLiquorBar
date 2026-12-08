@@ -324,7 +324,7 @@ export default function PedidosPage() {
         `)
         .eq('status', 'pendiente')
         .gte('created_at', openSess.opened_at)
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: true });
 
       if (!error && data) {
         setPendingOrders(data as unknown as PendingTableOrder[]);
@@ -334,7 +334,7 @@ export default function PedidosPage() {
           .select('id, invoice_number, table_or_reference, subtotal, created_at')
           .eq('status', 'pendiente')
           .gte('created_at', openSess.opened_at)
-          .order('created_at', { ascending: false });
+          .order('created_at', { ascending: true });
         if (simple) setPendingOrders(simple as unknown as PendingTableOrder[]);
       }
     } catch {
@@ -1013,10 +1013,14 @@ export default function PedidosPage() {
     }
     const groups: TableOrdersGroup[] = [];
     for (const [key, ords] of map.entries()) {
-      const totalAmount = ords.reduce((sum, o) => sum + (o.total ?? o.subtotal), 0);
+      const sortedOrds = [...ords].sort((a, b) => {
+        const diff = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+        return diff !== 0 ? diff : Number(a.invoice_number ?? 0) - Number(b.invoice_number ?? 0);
+      });
+      const totalAmount = sortedOrds.reduce((sum, o) => sum + (o.total ?? o.subtotal), 0);
       const customerNames = Array.from(
         new Set(
-          ords
+          sortedOrds
             .map((o) => getCustomerFromRef(o.table_or_reference))
             .filter((c): c is string => Boolean(c))
         )
@@ -1025,12 +1029,17 @@ export default function PedidosPage() {
         tableName: key,
         cleanTableName: key,
         customerNames,
-        orders: ords,
+        orders: sortedOrds,
         totalAmount,
-        totalOrders: ords.length,
+        totalOrders: sortedOrds.length,
       });
     }
-    return groups.sort((a, b) => b.totalAmount - a.totalAmount);
+    return groups.sort((a, b) => {
+      const aTime = new Date(a.orders[0]?.created_at ?? 0).getTime();
+      const bTime = new Date(b.orders[0]?.created_at ?? 0).getTime();
+      if (aTime !== bTime) return aTime - bTime;
+      return Number(a.orders[0]?.invoice_number ?? 0) - Number(b.orders[0]?.invoice_number ?? 0);
+    });
   }, [pendingOrders]);
 
   const currentMesaOrders = useMemo(() => {

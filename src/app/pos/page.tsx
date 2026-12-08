@@ -214,9 +214,13 @@ function groupByTable(orders: PendingOrder[], newIds: Set<string>): TableGroup[]
   }
   return Array.from(map.entries())
     .map(([baseTable, grpOrders]) => {
+      const sortedOrders = [...grpOrders].sort((a, b) => {
+        const diff = new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+        return diff !== 0 ? diff : Number(a.invoice_number ?? 0) - Number(b.invoice_number ?? 0);
+      });
       const waiterSet = new Set<string>();
       const customerSet = new Set<string>();
-      for (const o of grpOrders) {
+      for (const o of sortedOrders) {
         if (o.waiter_name && o.waiter_name.trim()) {
           o.waiter_name
             .split(',')
@@ -235,20 +239,19 @@ function groupByTable(orders: PendingOrder[], newIds: Set<string>): TableGroup[]
         tableRef,
         baseTable,
         customerName,
-        orders: grpOrders.sort(
-          (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-        ),
-        totalAmount: grpOrders.reduce((s, o) => s + Number(o.subtotal ?? 0), 0),
-        totalOrders: grpOrders.length,
-        oldestAt: grpOrders[0].created_at,
-        isNew: grpOrders.some((o) => newIds.has(o.id)),
+        orders: sortedOrders,
+        totalAmount: sortedOrders.reduce((s, o) => s + Number(o.subtotal ?? 0), 0),
+        totalOrders: sortedOrders.length,
+        oldestAt: sortedOrders[0].created_at,
+        isNew: sortedOrders.some((o) => newIds.has(o.id)),
         waiterNames: Array.from(waiterSet),
       };
     })
     .sort((a, b) => {
-      // Mesas nuevas primero, luego las más antiguas
-      if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
-      return new Date(a.oldestAt).getTime() - new Date(b.oldestAt).getTime();
+      // Orden estricto de llegada (FIFO): la primera mesa/comanda que ingresó arriba
+      const timeDiff = new Date(a.oldestAt).getTime() - new Date(b.oldestAt).getTime();
+      if (timeDiff !== 0) return timeDiff;
+      return Number(a.orders[0]?.invoice_number ?? 0) - Number(b.orders[0]?.invoice_number ?? 0);
     });
 }
 
@@ -794,11 +797,20 @@ export default function POSPage() {
   }, [pendingOrders, newOrderIds]);
 
   async function fetchOrderItems(orderId: string): Promise<PendingItem[]> {
-    const { data } = await supabase
+    const primary = await supabase
       .from('sale_items')
       .select('quantity, unit_price, subtotal, products(name)')
-      .eq('sale_id', orderId);
-    return (data ?? []) as unknown as PendingItem[];
+      .eq('sale_id', orderId)
+      .order('created_at', { ascending: true });
+    if (!primary.error && primary.data) {
+      return primary.data as unknown as PendingItem[];
+    }
+    const fb = await supabase
+      .from('sale_items')
+      .select('quantity, unit_price, subtotal, products(name)')
+      .eq('sale_id', orderId)
+      .order('id', { ascending: true });
+    return (fb.data ?? []) as unknown as PendingItem[];
   }
 
   /* ── Carrito ─────────────────────────────────────────────────────────────── */
