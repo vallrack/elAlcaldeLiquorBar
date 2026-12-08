@@ -173,12 +173,16 @@ export async function POST(req: NextRequest) {
     // Validar correo único antes de crear
     const { data: existingEmailProf } = await supabaseAdmin
       .from('profiles')
-      .select('id')
+      .select('id, full_name, active')
       .ilike('pin_email', cleanEmail)
       .maybeSingle();
     if (existingEmailProf) {
       return NextResponse.json(
-        { error: `El correo "${cleanEmail}" ya está registrado para otro usuario` },
+        {
+          error: existingEmailProf.active
+            ? `El correo "${cleanEmail}" ya está registrado para otro usuario`
+            : `El correo "${cleanEmail}" ya pertenece al usuario inactivo "${existingEmailProf.full_name}". Búscalo en la pestaña "Inactivos" y haz clic en Reactivar.`,
+        },
         { status: 400 }
       );
     }
@@ -187,12 +191,16 @@ export async function POST(req: NextRequest) {
     if (cleanPin) {
       const { data: existingPin } = await supabaseAdmin
         .from('profiles')
-        .select('id')
+        .select('id, full_name, active')
         .eq('pin_code', cleanPin)
         .maybeSingle();
       if (existingPin) {
         return NextResponse.json(
-          { error: `El PIN "${cleanPin}" ya está asignado a otro usuario` },
+          {
+            error: existingPin.active
+              ? `El PIN "${cleanPin}" ya está asignado a otro usuario`
+              : `El PIN "${cleanPin}" ya pertenece al usuario inactivo "${existingPin.full_name}". Puedes reactivarlo en la pestaña "Inactivos".`,
+          },
           { status: 400 }
         );
       }
@@ -317,25 +325,24 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    // Actualizar Auth si cambió email o password o metadata
-    const metaPayload: Record<string, unknown> = {
-      full_name: cleanName,
-      username: cleanUsername,
-      role,
-    };
-    if (cleanPin !== undefined) {
-      metaPayload.pin_code = cleanPin;
-    }
+    // Actualizar Auth solo con campos enviados (y quitar cualquier ban al reactivar)
+    const metaPayload: Record<string, unknown> = {};
+    if (cleanName !== undefined) metaPayload.full_name = cleanName;
+    if (cleanUsername !== undefined) metaPayload.username = cleanUsername;
+    if (role !== undefined) metaPayload.role = role;
+    if (cleanPin !== undefined) metaPayload.pin_code = cleanPin;
 
     const authUpdate: {
       email?: string;
       password?: string;
       email_confirm?: boolean;
+      ban_duration?: string;
       user_metadata?: Record<string, unknown>;
-    } = {
-      user_metadata: metaPayload,
-    };
+    } = {};
 
+    if (Object.keys(metaPayload).length > 0) {
+      authUpdate.user_metadata = metaPayload;
+    }
     if (cleanEmail) {
       authUpdate.email = cleanEmail;
       authUpdate.email_confirm = true;
@@ -343,24 +350,32 @@ export async function PATCH(req: NextRequest) {
     if (password && String(password).length >= 6) {
       authUpdate.password = String(password);
     }
-
-    const { data: updatedAuth, error: authUpdErr } = await supabaseAdmin.auth.admin.updateUserById(id, authUpdate);
-    if (authUpdErr) {
-      return NextResponse.json({ error: authUpdErr.message }, { status: 400 });
+    if (active === true) {
+      authUpdate.ban_duration = 'none';
+      authUpdate.email_confirm = true;
     }
 
-    const profileUpdate: Record<string, unknown> = {
-      full_name: cleanName,
-      username: cleanUsername,
-      role,
-      active,
-      updated_at: new Date().toISOString(),
-    };
-    if (cleanPin !== undefined) {
-      profileUpdate.pin_code = cleanPin;
+    let updatedAuthEmail: string | undefined;
+    if (Object.keys(authUpdate).length > 0) {
+      const { data: updatedAuth, error: authUpdErr } = await supabaseAdmin.auth.admin.updateUserById(id, authUpdate);
+      if (authUpdErr) {
+        return NextResponse.json({ error: authUpdErr.message }, { status: 400 });
+      }
+      updatedAuthEmail = updatedAuth?.user?.email;
     }
+
+    const profileUpdate: Record<string, unknown> = {};
+    if (cleanName !== undefined) profileUpdate.full_name = cleanName;
+    if (cleanUsername !== undefined) profileUpdate.username = cleanUsername;
+    if (role !== undefined) profileUpdate.role = role;
+    if (typeof active === 'boolean') profileUpdate.active = active;
+    if (cleanPin !== undefined) profileUpdate.pin_code = cleanPin;
     if (cleanEmail) {
-      profileUpdate.pin_email = updatedAuth?.user?.email ?? cleanEmail;
+      profileUpdate.pin_email = updatedAuthEmail ?? cleanEmail;
+    }
+
+    if (Object.keys(profileUpdate).length === 0) {
+      return NextResponse.json({ ok: true });
     }
 
     const { error: profErr } = await supabaseAdmin

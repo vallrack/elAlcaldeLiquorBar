@@ -17,6 +17,7 @@ import {
   UserX,
   Search,
   Lock,
+  RotateCcw,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { hasPermission, loadRolePermissionsMap } from '@/lib/permissions';
@@ -91,7 +92,9 @@ export default function UsuariosPage() {
   // Confirm delete
   const [deleteTarget, setDeleteTarget] = useState<Profile | null>(null);
 
-  // Paginación
+  // Filtro de estado y paginación
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [togglingId, setTogglingId] = useState<string | null>(null);
   const [usersPage, setUsersPage] = useState(1);
   const [usersPageSize, setUsersPageSize] = useState(10);
 
@@ -253,29 +256,37 @@ export default function UsuariosPage() {
   }
 
   async function handleToggleActive(u: Profile) {
-    if (u.id === profile?.id) return;
-    const { data: { session } } = await supabase.auth.getSession();
-    const res = await fetch('/api/users', {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${session?.access_token ?? ''}`,
-      },
-      body: JSON.stringify({
-        id: u.id,
-        full_name: u.full_name,
-        username: u.username,
-        ...(u.pin_hidden ? {} : { pin_code: u.pin_code }),
-        role: u.role,
-        active: !u.active,
-      }),
-    });
-    if (!res.ok) {
-      const d = await res.json();
-      alert(d.error || 'No se pudo cambiar el estado');
-      return;
+    if (u.id === profile?.id || togglingId === u.id) return;
+    setTogglingId(u.id);
+    try {
+      const nextActive = !u.active;
+      const { data: { session } } = await supabase.auth.getSession();
+      const res = await fetch('/api/users', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session?.access_token ?? ''}`,
+        },
+        body: JSON.stringify({
+          id: u.id,
+          active: nextActive,
+        }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        alert(d.error || 'No se pudo cambiar el estado del usuario');
+        return;
+      }
+      setNotice(
+        nextActive
+          ? `✓ Usuario "${u.full_name}" reactivado correctamente.`
+          : `Usuario "${u.full_name}" desactivado.`
+      );
+      setTimeout(() => setNotice(''), 4000);
+      await fetchUsers();
+    } finally {
+      setTogglingId(null);
     }
-    await fetchUsers();
   }
 
   async function handleDelete(mode: 'soft' | 'hard') {
@@ -319,7 +330,12 @@ export default function UsuariosPage() {
       ? ['super_admin', 'admin', 'cajero', 'toma_pedidos']
       : ['admin', 'cajero', 'toma_pedidos'];
 
+  const activeUsersCount = users.filter((u) => u.active).length;
+  const inactiveUsersCount = users.length - activeUsersCount;
+
   const filteredUsers = users.filter((u) => {
+    if (statusFilter === 'active' && !u.active) return false;
+    if (statusFilter === 'inactive' && u.active) return false;
     const q = search.toLowerCase();
     return (
       u.full_name.toLowerCase().includes(q) ||
@@ -380,17 +396,49 @@ export default function UsuariosPage() {
           </div>
         )}
 
+        {/* Filtro rápido por estado */}
+        <div className="flex flex-wrap items-center gap-2">
+          {(
+            [
+              { key: 'all', label: `Todos (${users.length})` },
+              { key: 'active', label: `Activos (${activeUsersCount})` },
+              { key: 'inactive', label: `Inactivos (${inactiveUsersCount})` },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              onClick={() => {
+                setStatusFilter(f.key);
+                setUsersPage(1);
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                statusFilter === f.key
+                  ? f.key === 'inactive'
+                    ? 'bg-rose-500/20 text-rose-200 border-rose-500/50'
+                    : 'bg-amber-500 text-slate-950 border-amber-400'
+                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
         {/* Tarjetas en móvil */}
         <div className="md:hidden space-y-2.5">
           {pagedUsers.map((u) => {
             const canManageTarget = canManageUser(u);
+            const isBusyToggle = togglingId === u.id;
             return (
               <div
                 key={u.id}
-                className={`bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3 ${!u.active ? 'opacity-55' : ''}`}
+                className={`bg-slate-900 border rounded-2xl p-4 space-y-3 ${
+                  u.active ? 'border-slate-800' : 'border-rose-900/40 bg-slate-900/70'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className={`min-w-0 ${!u.active ? 'opacity-75' : ''}`}>
                     <p className="font-bold text-sm text-slate-100 truncate">{u.full_name}</p>
                     <p className="text-[11px] font-mono text-slate-400 truncate">{u.pin_email ?? '—'}</p>
                     <p className="text-[10px] text-slate-500 mt-0.5">
@@ -411,18 +459,36 @@ export default function UsuariosPage() {
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between pt-2 border-t border-slate-800/80">
-                  <button
-                    disabled={!canManageTarget || u.id === profile?.id}
-                    onClick={() => handleToggleActive(u)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border transition-all disabled:cursor-not-allowed ${u.active
-                      ? 'bg-emerald-950/50 text-emerald-300 border-emerald-500/30'
-                      : 'bg-slate-800 text-slate-500 border-slate-700'
-                      }`}
-                  >
-                    {u.active ? <UserCheck className="w-3 h-3" /> : <UserX className="w-3 h-3" />}
-                    {u.active ? 'Activo' : 'Inactivo'}
-                  </button>
+                <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 gap-2">
+                  {u.active ? (
+                    <button
+                      disabled={!canManageTarget || u.id === profile?.id || isBusyToggle}
+                      onClick={() => handleToggleActive(u)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold border bg-emerald-950/50 text-emerald-300 border-emerald-500/30 hover:bg-emerald-950 transition-all disabled:cursor-not-allowed"
+                      title="Desactivar usuario"
+                    >
+                      {isBusyToggle ? <Loader2 className="w-3 h-3 animate-spin" /> : <UserCheck className="w-3 h-3" />}
+                      Activo
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-950/50 text-rose-300 border border-rose-500/30">
+                        <UserX className="w-3 h-3" />
+                        Inactivo
+                      </span>
+                      {canManageTarget && u.id !== profile?.id && (
+                        <button
+                          type="button"
+                          disabled={isBusyToggle}
+                          onClick={() => handleToggleActive(u)}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-xl text-[11px] font-black bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/50 transition-all disabled:opacity-50"
+                        >
+                          {isBusyToggle ? <Loader2 className="w-3 h-3 animate-spin" /> : <RotateCcw className="w-3 h-3" />}
+                          Reactivar
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-1.5">
                     {canManageTarget && (
@@ -472,10 +538,13 @@ export default function UsuariosPage() {
               <tbody className="divide-y divide-slate-800">
                 {pagedUsers.map((u) => {
                   const canManageTarget = canManageUser(u);
+                  const isBusyToggle = togglingId === u.id;
                   return (
-                    <tr key={u.id} className={`hover:bg-slate-800/50 transition-colors ${!u.active ? 'opacity-50' : ''}`}>
-                      <td className="py-3 px-4 font-bold text-slate-100">{u.full_name}</td>
-                      <td className="py-3 px-4">
+                    <tr key={u.id} className="hover:bg-slate-800/50 transition-colors">
+                      <td className={`py-3 px-4 font-bold ${u.active ? 'text-slate-100' : 'text-slate-400'}`}>
+                        {u.full_name}
+                      </td>
+                      <td className={`py-3 px-4 ${!u.active ? 'opacity-70' : ''}`}>
                         <div className="text-slate-300 text-[11px] font-mono">{u.pin_email ?? '—'}</div>
                         <div className="text-slate-500 text-[10px]">
                           PIN:{' '}
@@ -496,7 +565,9 @@ export default function UsuariosPage() {
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-slate-400 font-mono text-[11px]">{u.username ?? '—'}</td>
+                      <td className={`py-3 px-4 text-slate-400 font-mono text-[11px] ${!u.active ? 'opacity-70' : ''}`}>
+                        {u.username ?? '—'}
+                      </td>
                       <td className="py-3 px-4 text-center">
                         <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${ROLE_COLORS[u.role as UserRole] ?? 'bg-slate-800 text-slate-300 border-slate-700'}`}>
                           <ShieldCheck className="w-3 h-3" />
@@ -504,20 +575,36 @@ export default function UsuariosPage() {
                         </span>
                       </td>
                       <td className="py-3 px-4 text-center">
-                        <button
-                          disabled={!canManageTarget || u.id === profile?.id}
-                          onClick={() => handleToggleActive(u)}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border transition-all disabled:cursor-not-allowed ${u.active
-                            ? 'bg-emerald-950/50 text-emerald-300 border-emerald-500/30 hover:bg-emerald-950'
-                            : 'bg-slate-800 text-slate-500 border-slate-700 hover:bg-slate-700'
-                            }`}
-                          title={u.active ? 'Desactivar usuario' : 'Activar usuario'}
-                        >
-                          {u.active ? <UserCheck className="w-3 h-3" /> : <UserX className="w-3 h-3" />}
-                          {u.active ? 'Activo' : 'Inactivo'}
-                        </button>
+                        {u.active ? (
+                          <button
+                            disabled={!canManageTarget || u.id === profile?.id || isBusyToggle}
+                            onClick={() => handleToggleActive(u)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border bg-emerald-950/50 text-emerald-300 border-emerald-500/30 hover:bg-emerald-950 transition-all disabled:cursor-not-allowed"
+                            title="Desactivar usuario"
+                          >
+                            {isBusyToggle ? <Loader2 className="w-3 h-3 animate-spin" /> : <UserCheck className="w-3 h-3" />}
+                            Activo
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-950/50 text-rose-300 border border-rose-500/30">
+                            <UserX className="w-3 h-3" />
+                            Inactivo
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                        {!u.active && canManageTarget && u.id !== profile?.id && (
+                          <button
+                            type="button"
+                            disabled={isBusyToggle}
+                            onClick={() => handleToggleActive(u)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/50 text-[11px] font-black transition-colors disabled:opacity-50 align-middle"
+                            title="Reactivar usuario"
+                          >
+                            {isBusyToggle ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                            Reactivar
+                          </button>
+                        )}
                         {canManageTarget && (
                           <button
                             onClick={() => openEdit(u)}
