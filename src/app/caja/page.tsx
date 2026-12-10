@@ -32,7 +32,7 @@ import { openCashCloseInDedicatedWindow, printFullCashSessionClose } from '@/lib
 import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
 import { loadPrinterSettings } from '@/lib/printerSettings';
 import { expandSalePayments, PaymentSplitItem } from '@/lib/paymentBreakdown';
-import { exportSalesAndExpensesExcel } from '@/lib/excelExport';
+import { exportCashSessionShiftExcel } from '@/lib/excelExport';
 import { PaginationBar, paginateSlice } from '@/components/Pagination';
 import {
   buildWaiterLeaderboard,
@@ -104,7 +104,24 @@ function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: b
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [loadingExp, setLoadingExp] = useState(false);
   const [printing, setPrinting] = useState(false);
+  const [exportingShift, setExportingShift] = useState(false);
   const diff = session.difference ?? 0;
+
+  async function handleExportShift(e: React.MouseEvent) {
+    e.stopPropagation();
+    setExportingShift(true);
+    try {
+      await exportCashSessionShiftExcel(supabase, {
+        ...session,
+        cashier_name: session.profiles?.full_name ?? 'Caja',
+      });
+    } catch (err) {
+      console.error('Error exportando Excel del turno:', err);
+      alert('No se pudo exportar el Excel de este turno.');
+    } finally {
+      setExportingShift(false);
+    }
+  }
 
   async function handlePrint(e: React.MouseEvent) {
     e.stopPropagation();
@@ -180,21 +197,37 @@ function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: b
           )}
           {session.notes ?? '—'}
         </td>
-        <td className="py-2 px-3 text-center" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            title="Imprimir Ticket Térmico de Cierre"
-            onClick={handlePrint}
-            disabled={printing}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 font-bold text-[11px] transition-all disabled:opacity-50"
-          >
-            {printing ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Printer className="w-3.5 h-3.5" />
-            )}
-            <span>Ticket</span>
-          </button>
+        <td className="py-2 px-3 text-center whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
+          <div className="inline-flex items-center gap-1.5">
+            <button
+              type="button"
+              title="Exportar Excel completo de este turno"
+              onClick={handleExportShift}
+              disabled={exportingShift}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 font-bold text-[11px] transition-all disabled:opacity-50"
+            >
+              {exportingShift ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+              )}
+              <span>Excel</span>
+            </button>
+            <button
+              type="button"
+              title="Imprimir Ticket Térmico de Cierre"
+              onClick={handlePrint}
+              disabled={printing}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 font-bold text-[11px] transition-all disabled:opacity-50"
+            >
+              {printing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Printer className="w-3.5 h-3.5" />
+              )}
+              <span>Ticket</span>
+            </button>
+          </div>
         </td>
         <td className="py-2.5 px-3 text-center">
           {expanded ? (
@@ -217,19 +250,34 @@ function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: b
                   {session.closed_at ? fmtDate(session.closed_at) : '—'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handlePrint}
-                disabled={printing}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition-all shadow-md disabled:opacity-50"
-              >
-                {printing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Printer className="w-3.5 h-3.5" />
-                )}
-                Re-imprimir Ticket Térmico (80mm)
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportShift}
+                  disabled={exportingShift}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 font-black text-xs transition-all shadow-md disabled:opacity-50"
+                >
+                  {exportingShift ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                  )}
+                  Exportar Excel del Turno
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrint}
+                  disabled={printing}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs transition-all shadow-md disabled:opacity-50"
+                >
+                  {printing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Printer className="w-3.5 h-3.5" />
+                  )}
+                  Re-imprimir Ticket Térmico (80mm)
+                </button>
+              </div>
             </div>
             {loadingExp ? (
               <div className="space-y-2">
@@ -586,261 +634,29 @@ export default function CajaPage() {
   async function handleExportCajaExcel() {
     setExportingExcel(true);
     try {
-      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
-      const since = session?.opened_at
-        ? session.opened_at
-        : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-      const dateFromStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(
-        new Date(since)
-      );
-
-      let salesQuery = supabase
-        .from('sales')
-        .select('invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, created_at, completed_at')
-        .order('created_at', { ascending: false })
-        .limit(1000);
-      salesQuery = session?.id
-        ? salesQuery.eq('cash_session_id', session.id)
-        : salesQuery.gte('created_at', since);
-
-      let expQuery = supabase
-        .from('expenses')
-        .select('created_at, category, description, amount, from_cash_drawer, profiles(full_name)')
-        .order('created_at', { ascending: false })
-        .limit(500);
-      expQuery = session?.id
-        ? expQuery.eq('session_id', session.id)
-        : expQuery.gte('created_at', since);
-
-      const [salesRes, expRes, sessRes, prodRes, catRes, movRes] = await Promise.all([
-        salesQuery,
-        expQuery,
-        supabase
+      let targetSession: CashSession | null = session ?? closedResult ?? closedSessions[0] ?? null;
+      if (!targetSession) {
+        const { data: latestSess } = await supabase
           .from('cash_sessions')
           .select('*, profiles(full_name)')
           .order('opened_at', { ascending: false })
-          .limit(50),
-        supabase.from('products').select('*, categories(name)').order('name'),
-        supabase.from('categories').select('id, name'),
-        supabase
-          .from('stock_movements')
-          .select('*, products(name), profiles(full_name)')
-          .gte('created_at', since)
-          .order('created_at', { ascending: false })
-          .limit(3000),
-      ]);
-
-      let rawSales = salesRes.data as
-        | {
-            invoice_number: number;
-            table_or_reference: string;
-            payment_method: string | null;
-            payment_breakdown?: PaymentSplitItem[] | null;
-            subtotal: number;
-            discount?: number | null;
-            tip_amount?: number;
-            total: number;
-            status: string;
-            created_at: string;
-            completed_at?: string | null;
-          }[]
-        | null;
-      if (salesRes.error) {
-        let fbQuery = supabase
-          .from('sales')
-          .select('invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, status, created_at, completed_at')
-          .order('created_at', { ascending: false })
-          .limit(1000);
-        fbQuery = session?.id
-          ? fbQuery.eq('cash_session_id', session.id)
-          : fbQuery.gte('created_at', since);
-        const fb = await fbQuery;
-        rawSales = (fb.data ?? []).map((r) => ({ ...r, payment_breakdown: null }));
+          .limit(1)
+          .maybeSingle();
+        if (latestSess) targetSession = latestSess as CashSession;
       }
 
-      const catMap = new Map<string, string>(
-        ((catRes.data ?? []) as { id: string; name: string }[]).map((c) => [c.id, c.name])
-      );
-      let rawProds = prodRes.data as
-        | {
-            id: string;
-            barcode?: string | null;
-            name: string;
-            presentation?: string | null;
-            category_id?: string | null;
-            categories?: { name: string } | null;
-            cost_price: number;
-            sale_price: number;
-            stock: number;
-            min_stock_alert: number;
-            is_combo: boolean;
-            active: boolean;
-          }[]
-        | null;
-      if (prodRes.error) {
-        const plainP = await supabase.from('products').select('*').order('name');
-        rawProds = plainP.data as typeof rawProds;
+      if (targetSession) {
+        await exportCashSessionShiftExcel(supabase, {
+          ...targetSession,
+          cashier_name: targetSession.profiles?.full_name ?? profile?.full_name ?? 'Caja',
+        });
+        return;
       }
 
-      let rawMovs = movRes.data as
-        | {
-            created_at: string;
-            product_id?: string | null;
-            type: string;
-            quantity: number;
-            stock_before: number;
-            stock_after: number;
-            reason: string;
-            products?: { name: string } | null;
-            profiles?: { full_name: string } | null;
-          }[]
-        | null;
-      if (movRes.error) {
-        const [plainM, pList, uList] = await Promise.all([
-          supabase
-            .from('stock_movements')
-            .select('*')
-            .gte('created_at', since)
-            .order('created_at', { ascending: false })
-            .limit(3000),
-          supabase.from('products').select('id, name'),
-          supabase.from('profiles').select('id, full_name'),
-        ]);
-        const pMap = new Map((pList.data ?? []).map((p: { id: string; name: string }) => [p.id, p.name]));
-        const uMap = new Map((uList.data ?? []).map((u: { id: string; full_name: string }) => [u.id, u.full_name]));
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        rawMovs = ((plainM.data ?? []) as any[]).map((m) => ({
-          created_at: m.created_at,
-          product_id: m.product_id,
-          type: m.type,
-          quantity: m.quantity,
-          stock_before: m.stock_before,
-          stock_after: m.stock_after,
-          reason: m.reason,
-          products: m.product_id && pMap.has(m.product_id) ? { name: pMap.get(m.product_id)! } : null,
-          profiles:
-            (m.user_id || m.created_by) && uMap.has(m.user_id || m.created_by)
-              ? { full_name: uMap.get(m.user_id || m.created_by)! }
-              : null,
-        }));
-      }
-
-      const completed = (rawSales ?? []).filter((r) =>
-        ['completada', 'paid', 'completed'].includes(String(r.status))
-      );
-      const totalRevenue = completed.reduce((s, r) => s + Number(r.total ?? r.subtotal ?? 0), 0);
-      const exps = (expRes.data ?? []) as unknown as Expense[];
-      const totalExpenses = exps.reduce((s, e) => s + Number(e.amount ?? 0), 0);
-
-      const pmMap = new Map<string, number>();
-      const dailyMap = new Map<string, number>();
-      for (const s of completed) {
-        const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(
-          new Date(s.completed_at ?? s.created_at)
-        );
-        dailyMap.set(day, (dailyMap.get(day) ?? 0) + Number(s.total ?? s.subtotal ?? 0));
-        for (const sp of expandSalePayments(s)) {
-          pmMap.set(sp.method, (pmMap.get(sp.method) ?? 0) + sp.amount);
-        }
-      }
-
-      const pmColors: Record<string, string> = {
-        efectivo: '#10b981',
-        nequi: '#38bdf8',
-        daviplata: '#a78bfa',
-        bancolombia: '#f59e0b',
-        tarjeta: '#fb7185',
-        fiado: '#ec4899',
-      };
-
-      const sessionsList = ((sessRes.data ?? closedSessions) as unknown as CashSession[]).map((cs) => ({
-        opened_at: cs.opened_at,
-        closed_at: cs.closed_at,
-        cashier_name: cs.profiles?.full_name ?? 'Caja',
-        initial_cash: Number(cs.initial_cash ?? 0),
-        expected_cash: Number(cs.expected_cash ?? 0),
-        actual_cash: Number(cs.actual_cash ?? 0),
-        difference: Number(cs.difference ?? 0),
-        auto_closed: cs.auto_closed,
-        notes: cs.notes,
-      }));
-
-      await exportSalesAndExpensesExcel({
-        dateFrom: dateFromStr,
-        dateTo: today,
-        summary: {
-          total_sales: completed.length,
-          total_revenue: totalRevenue,
-          total_cost: 0,
-          gross_profit: totalRevenue,
-          total_expenses: totalExpenses,
-          net_cash: totalRevenue - totalExpenses,
-        },
-        sales: completed.map((s) => ({
-          invoice_number: s.invoice_number,
-          date_str: new Date(s.completed_at ?? s.created_at).toLocaleString('es-CO'),
-          table_or_reference: s.table_or_reference,
-          payment_method: s.payment_method ?? 'efectivo',
-          payment_breakdown: s.payment_breakdown ?? null,
-          subtotal: Number(s.subtotal ?? s.total ?? 0),
-          discount: Number(s.discount ?? 0),
-          tip_amount: Number(s.tip_amount ?? 0),
-          total: Number(s.total ?? s.subtotal ?? 0),
-          status: 'Cobrada',
-        })),
-        expenses: exps.map((e) => ({
-          created_at: e.created_at,
-          category: e.category,
-          description: e.description,
-          amount: Number(e.amount ?? 0),
-          from_cash_drawer: e.from_cash_drawer,
-          user_name: e.profiles?.full_name ?? 'Caja',
-        })),
-        dailySales: Array.from(dailyMap.entries())
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([date, revenue]) => ({ date, revenue })),
-        paymentMethods: Array.from(pmMap.entries()).map(([method, value]) => ({
-          label: method,
-          value,
-          color: pmColors[method] ?? '#94a3b8',
-        })),
-        topProducts: [],
-        waiters: shiftWaiters,
-        cashSessions: sessionsList,
-        inventoryPeriodLabel: session?.id
-          ? `Turno actual (desde ${new Date(session.opened_at).toLocaleString('es-CO')})`
-          : `${dateFromStr} a ${today}`,
-        inventoryProducts: (rawProds ?? []).map((p) => ({
-          id: p.id,
-          barcode: p.barcode ?? null,
-          name: p.name,
-          presentation: p.presentation ?? null,
-          category_name:
-            p.categories?.name ??
-            (p.category_id ? catMap.get(p.category_id) : undefined) ??
-            'General',
-          cost_price: Number(p.cost_price ?? 0),
-          sale_price: Number(p.sale_price ?? 0),
-          stock: Number(p.stock ?? 0),
-          min_stock_alert: Number(p.min_stock_alert ?? 0),
-          is_combo: Boolean(p.is_combo),
-          active: Boolean(p.active),
-        })),
-        inventoryMovements: (rawMovs ?? []).map((m) => ({
-          created_at: m.created_at,
-          product_id: m.product_id ?? undefined,
-          product_name: m.products?.name ?? 'Producto',
-          type: m.type,
-          quantity: Number(m.quantity ?? 0),
-          stock_before: Number(m.stock_before ?? 0),
-          stock_after: Number(m.stock_after ?? 0),
-          reason: m.reason,
-          user_name: m.profiles?.full_name ?? 'Sistema',
-        })),
-      });
+      alert('Aún no hay ningún turno abierto o cerrado para exportar.');
     } catch (err) {
       console.error('Error exportando Excel de Caja:', err);
-      alert('No se pudo exportar el Excel de Control de Caja.');
+      alert('No se pudo exportar el Excel del turno de Caja.');
     } finally {
       setExportingExcel(false);
     }
@@ -1055,10 +871,10 @@ export default function CajaPage() {
               disabled={exportingExcel}
               onClick={handleExportCajaExcel}
               className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-bold text-emerald-300 disabled:opacity-50"
-              title="Exportar cierres, ventas, gastos y gráficos estadísticos en Excel"
+              title="Exportar Excel exclusivo del turno actual (o último turno)"
             >
               {exportingExcel ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
-              <span>{exportingExcel ? 'Exportando…' : 'Exportar Excel'}</span>
+              <span>{exportingExcel ? 'Exportando…' : 'Excel del Turno'}</span>
             </button>
             {canConfigPrinter && (
               <button
@@ -1285,7 +1101,16 @@ export default function CajaPage() {
                       </div>
                     )}
 
-                    <div className="mt-4 flex items-center gap-3 print:hidden">
+                    <div className="mt-4 flex flex-wrap items-center gap-3 print:hidden">
+                      <button
+                        type="button"
+                        disabled={exportingExcel}
+                        onClick={handleExportCajaExcel}
+                        className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 text-xs font-black shadow-lg transition-all disabled:opacity-50"
+                      >
+                        {exportingExcel ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}
+                        Exportar Excel del Turno
+                      </button>
                       {canPrintTickets && (
                         <button
                           onClick={() =>
@@ -1650,7 +1475,7 @@ export default function CajaPage() {
                       <th className="py-2 px-4 text-right">Contado</th>
                       <th className="py-2 px-4 text-right">Diferencia</th>
                       <th className="py-2 px-4 text-left">Notas</th>
-                      <th className="py-2 px-3 text-center">Ticket</th>
+                      <th className="py-2 px-3 text-center">Acciones</th>
                       <th className="py-2 px-4 text-center w-8" />
                     </tr>
                   </thead>

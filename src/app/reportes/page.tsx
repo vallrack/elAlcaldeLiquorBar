@@ -39,7 +39,10 @@ import { printFullCashSessionClose } from '@/lib/printer';
 import { PrinterSettingsModal } from '@/components/PrinterSettingsModal';
 import { loadPrinterSettings } from '@/lib/printerSettings';
 import { expandSalePayments, formatPaymentSummary, PaymentSplitItem } from '@/lib/paymentBreakdown';
-import { exportSalesAndExpensesExcel } from '@/lib/excelExport';
+import {
+  exportSalesAndExpensesExcel,
+  exportCashSessionShiftExcel,
+} from '@/lib/excelExport';
 import { PaginationBar, paginateSlice } from '@/components/Pagination';
 import {
   buildWaiterLeaderboard,
@@ -135,6 +138,7 @@ interface SaleRow {
   tip_amount?: number;
   total: number;
   status: string;
+  cash_session_id?: string | null;
   completed_at: string | null;
   paid_at?: string | null;
   created_at: string;
@@ -146,6 +150,7 @@ interface PeriodExpenseRow {
   description: string;
   amount: number;
   from_cash_drawer: boolean;
+  session_id?: string | null;
   profiles?: { full_name: string } | null;
 }
 
@@ -329,6 +334,7 @@ export default function ReportesPage() {
   const [closedCashSessions, setClosedCashSessions] = useState<CashSessionReport[]>([]);
   const [loadingCierres, setLoadingCierres] = useState(false);
   const [printingCierreId, setPrintingCierreId] = useState<string | null>(null);
+  const [exportingShiftId, setExportingShiftId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [cashierFilter, setCashierFilter] = useState<string>('all');
   const [cashiersList, setCashiersList] = useState<{ id: string; full_name: string }[]>([]);
@@ -428,7 +434,7 @@ export default function ReportesPage() {
 
       const primarySalesRes = await supabase
         .from('sales')
-        .select('id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, completed_at, paid_at, created_at, cashier_id')
+        .select('id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id')
         .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
         .order('created_at', { ascending: false })
         .limit(5000);
@@ -438,7 +444,7 @@ export default function ReportesPage() {
       if (salesErr) {
         const fbSalesRes = await supabase
           .from('sales')
-          .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, completed_at, paid_at, created_at, cashier_id')
+          .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id')
           .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
           .order('created_at', { ascending: false })
           .limit(5000);
@@ -526,7 +532,7 @@ export default function ReportesPage() {
       // 2) Cargar gastos del período para Excel y respaldo
       const expRes = await supabase
         .from('expenses')
-        .select('created_at, category, description, amount, from_cash_drawer, profiles(full_name)')
+        .select('created_at, category, description, amount, from_cash_drawer, session_id, profiles(full_name)')
         .gte('created_at', `${from}T00:00:00-05:00`)
         .lte('created_at', `${to}T23:59:59-05:00`)
         .order('created_at', { ascending: false });
@@ -798,6 +804,21 @@ export default function ReportesPage() {
       console.error('Error imprimiendo cierre de caja:', err);
     } finally {
       setPrintingCierreId(null);
+    }
+  }
+
+  async function handleExportShiftExcel(sess: CashSessionReport) {
+    setExportingShiftId(sess.id);
+    try {
+      await exportCashSessionShiftExcel(supabase, {
+        ...sess,
+        cashier_name: sess.profiles?.full_name ?? 'Caja',
+      });
+    } catch (err) {
+      console.error('Error exportando Excel del turno:', err);
+      alert('No se pudo exportar el Excel de este turno.');
+    } finally {
+      setExportingShiftId(null);
     }
   }
 
@@ -1368,6 +1389,7 @@ export default function ReportesPage() {
                       tip_amount: Number(s.tip_amount ?? 0),
                       total: Number(s.total ?? s.subtotal ?? 0),
                       status: ['completada', 'paid', 'completed'].includes(String(s.status)) ? 'Cobrada' : 'Anulada',
+                      cash_session_id: s.cash_session_id ?? null,
                     })),
                     expenses: periodExpenses.map((e) => ({
                       created_at: e.created_at,
@@ -1376,6 +1398,7 @@ export default function ReportesPage() {
                       amount: Number(e.amount ?? 0),
                       from_cash_drawer: e.from_cash_drawer,
                       user_name: e.profiles?.full_name ?? 'Caja',
+                      session_id: e.session_id ?? null,
                     })),
                     dailySales: dailySales.map((d) => ({ date: d.date, revenue: d.revenue })),
                     paymentMethods: donutSegments,
@@ -1383,6 +1406,7 @@ export default function ReportesPage() {
                     topProductsFull: topProducts,
                     waiters: displayedWaiterLeaderboard,
                     cashSessions: [...openCashSessions, ...closedCashSessions].map((cs) => ({
+                      id: cs.id,
                       opened_at: cs.opened_at,
                       closed_at: cs.closed_at,
                       cashier_name: cs.profiles?.full_name ?? 'Caja',
@@ -2262,7 +2286,20 @@ export default function ReportesPage() {
                         </div>
                       </div>
 
-                      <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleExportShiftExcel(sess)}
+                          disabled={exportingShiftId === sess.id}
+                          className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 text-xs font-bold transition-all shadow-sm disabled:opacity-50"
+                        >
+                          {exportingShiftId === sess.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <FileSpreadsheet className="w-3.5 h-3.5" />
+                          )}
+                          Excel Turno
+                        </button>
                         <button
                           type="button"
                           onClick={() => handlePrintCashSession(sess)}
@@ -2366,21 +2403,37 @@ export default function ReportesPage() {
                               )}
                               {sess.notes || '—'}
                             </td>
-                            <td className="py-2.5 px-4 text-center">
-                              <button
-                                type="button"
-                                onClick={() => handlePrintCashSession(sess)}
-                                disabled={printingCierreId === sess.id}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 font-bold text-[11px] transition-all disabled:opacity-50"
-                                title="Imprimir tirilla térmica de 80mm de este cierre"
-                              >
-                                {printingCierreId === sess.id ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : (
-                                  <Printer className="w-3.5 h-3.5" />
-                                )}
-                                <span>Imprimir Cierre</span>
-                              </button>
+                            <td className="py-2.5 px-4 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleExportShiftExcel(sess)}
+                                  disabled={exportingShiftId === sess.id}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 font-bold text-[11px] transition-all disabled:opacity-50"
+                                  title="Exportar Excel exclusivo de este turno (pagos e inventario)"
+                                >
+                                  {exportingShiftId === sess.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Excel</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePrintCashSession(sess)}
+                                  disabled={printingCierreId === sess.id}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 font-bold text-[11px] transition-all disabled:opacity-50"
+                                  title="Imprimir tirilla térmica de 80mm de este cierre"
+                                >
+                                  {printingCierreId === sess.id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Printer className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Imprimir Cierre</span>
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );

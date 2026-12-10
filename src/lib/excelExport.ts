@@ -1,13 +1,14 @@
 'use client';
 
 import ExcelJS from 'exceljs';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   expandSalePayments,
   formatPaymentSummary,
   PAYMENT_METHOD_LABELS,
   PaymentSplitItem,
 } from './paymentBreakdown';
-import { WaiterLeaderboardRow } from './waiterSales';
+import { buildWaiterLeaderboard, WaiterLeaderboardRow, WaiterSaleInput } from './waiterSales';
 
 function downloadBuffer(buffer: ArrayBuffer, filename: string) {
   const blob = new Blob([buffer], {
@@ -740,6 +741,7 @@ export interface ExcelSaleRow {
   tip_amount: number;
   total: number;
   status: string;
+  cash_session_id?: string | null;
 }
 
 export interface ExcelExpenseRow {
@@ -749,9 +751,11 @@ export interface ExcelExpenseRow {
   amount: number;
   from_cash_drawer: boolean;
   user_name: string;
+  session_id?: string | null;
 }
 
 export interface ExcelCashSessionRow {
+  id?: string;
   opened_at: string;
   closed_at?: string | null;
   cashier_name: string;
@@ -766,6 +770,8 @@ export interface ExcelCashSessionRow {
 export async function exportSalesAndExpensesExcel(params: {
   dateFrom: string;
   dateTo: string;
+  reportTitle?: string;
+  customFileName?: string;
   summary: {
     total_sales: number;
     total_revenue: number;
@@ -890,7 +896,8 @@ export async function exportSalesAndExpensesExcel(params: {
   const wsSum = wb.addWorksheet('Gráficos y Resumen');
   wsSum.columns = [{ width: 30 }, { width: 22 }, { width: 30 }, { width: 22 }];
   const t = wsSum.addRow([
-    `REPORTE GENERAL VENTAS, GASTOS E INVENTARIO (${params.dateFrom} a ${params.dateTo}) — ALCALDE LIQUOR BAR`,
+    params.reportTitle ||
+      `REPORTE GENERAL VENTAS, GASTOS E INVENTARIO (${params.dateFrom} a ${params.dateTo}) — ALCALDE LIQUOR BAR`,
   ]);
   t.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
   wsSum.addRow([`Generado: ${new Date().toLocaleString('es-CO')}`]);
@@ -1144,6 +1151,97 @@ export async function exportSalesAndExpensesExcel(params: {
     const r = wsPay.addRow([lbl, val]);
     r.getCell(2).numFmt = '$#,##0';
     if (lbl.startsWith('(=)')) r.font = { bold: true };
+  }
+
+  // Desglose por cada turno / sesión de caja (para no mezclar turnos cuando el reporte cubre varios días)
+  const sessionsWithId = (params.cashSessions ?? []).filter((cs) => Boolean(cs.id));
+  if (sessionsWithId.length > 0 && completedSalesList.some((s) => Boolean(s.cash_session_id))) {
+    wsPay.addRow([]);
+    const stTitle = wsPay.addRow([
+      'DESGLOSE DE RECAUDO POR TURNO / CAJA (SIN MEZCLAR SEMANA NI MES)',
+    ]);
+    stTitle.font = { bold: true, size: 12, color: { argb: 'FF0F172A' } };
+    const stHead = wsPay.addRow([
+      'Apertura → Cierre',
+      'Cajero',
+      'Facturas (#)',
+      'Efectivo ($)',
+      'Nequi ($)',
+      'Daviplata ($)',
+      'Bancolombia ($)',
+      'Datáfono ($)',
+      'Fiado ($)',
+      'Gastos Caja ($)',
+      'Total Recaudado ($)',
+    ]);
+    styleHeaderRow(stHead);
+    // Ajustar anchos de columnas extra si la tabla de turnos usa hasta la col 11
+    for (let cIdx = 8; cIdx <= 11; cIdx++) {
+      const col = wsPay.getColumn(cIdx);
+      if (!col.width || col.width < 16) col.width = 18;
+    }
+
+    for (const cs of sessionsWithId) {
+      const sessSales = completedSalesList.filter((s) => s.cash_session_id === cs.id);
+      const sessExpCash = params.expenses
+        .filter((e) => e.session_id === cs.id && e.from_cash_drawer)
+        .reduce((acc, e) => acc + Number(e.amount || 0), 0);
+
+      const mTotals: Record<string, number> = {
+        efectivo: 0,
+        nequi: 0,
+        daviplata: 0,
+        bancolombia: 0,
+        tarjeta: 0,
+        fiado: 0,
+      };
+      let sessTotal = 0;
+      for (const s of sessSales) {
+        sessTotal += Number(s.total || 0);
+        for (const sp of expandSalePayments({
+          payment_method: s.payment_method,
+          payment_breakdown: s.payment_breakdown ?? null,
+          total: s.total,
+          subtotal: s.subtotal,
+        })) {
+          const mk = String(sp.method || 'efectivo').toLowerCase();
+          mTotals[mk] = (mTotals[mk] ?? 0) + sp.amount;
+        }
+      }
+
+      const openLbl = new Date(cs.opened_at).toLocaleString('es-CO', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const closeLbl = cs.closed_at
+        ? new Date(cs.closed_at).toLocaleString('es-CO', {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : 'En curso';
+
+      const sRow = wsPay.addRow([
+        `${openLbl} → ${closeLbl}`,
+        cs.cashier_name,
+        sessSales.length,
+        mTotals.efectivo,
+        mTotals.nequi,
+        mTotals.daviplata,
+        mTotals.bancolombia,
+        mTotals.tarjeta,
+        mTotals.fiado,
+        sessExpCash,
+        sessTotal,
+      ]);
+      for (let cIdx = 4; cIdx <= 11; cIdx++) {
+        sRow.getCell(cIdx).numFmt = '$#,##0';
+      }
+      sRow.getCell(11).font = { bold: true };
+    }
   }
 
   // Hoja 3: Facturas y Ventas
@@ -1423,6 +1521,368 @@ export async function exportSalesAndExpensesExcel(params: {
   const buffer = await wb.xlsx.writeBuffer();
   downloadBuffer(
     buffer as ArrayBuffer,
-    `Reporte_Completo_AlcaldeBar_${params.dateFrom}_a_${params.dateTo}.xlsx`
+    params.customFileName ||
+      `Reporte_Completo_AlcaldeBar_${params.dateFrom}_a_${params.dateTo}.xlsx`
   );
+}
+
+// ─── 3. Exportar Reporte Completo Exclusivo de Un Solo Turno ─────────────────
+export interface SingleShiftSessionInput {
+  id: string;
+  opened_at: string;
+  closed_at?: string | null;
+  initial_cash: number;
+  expected_cash?: number | null;
+  actual_cash?: number | null;
+  difference?: number | null;
+  auto_closed?: boolean | null;
+  notes?: string | null;
+  cashier_name?: string | null;
+}
+
+export async function exportCashSessionShiftExcel(
+  supabaseClient: SupabaseClient,
+  sess: SingleShiftSessionInput
+): Promise<void> {
+  const openIso = sess.opened_at;
+  const closeIso = sess.closed_at || new Date().toISOString();
+  const openBogotaDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(
+    new Date(openIso)
+  );
+  const closeBogotaDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(
+    new Date(closeIso)
+  );
+
+  // 1. Ventas, gastos, perfiles, productos, categorías y movimientos del turno exacto
+  const [salesPrimary, expPrimary, profRes, prodRes, catRes, movPrimary] = await Promise.all([
+    supabaseClient
+      .from('sales')
+      .select(`
+        id,
+        invoice_number,
+        table_or_reference,
+        payment_method,
+        payment_breakdown,
+        subtotal,
+        discount,
+        tip_amount,
+        total,
+        status,
+        cash_session_id,
+        created_at,
+        completed_at,
+        paid_at,
+        waiter_id,
+        created_by,
+        merged_into_sale_id,
+        sale_items (
+          id,
+          product_id,
+          quantity,
+          unit_cost,
+          unit_price,
+          subtotal,
+          waiter_id,
+          products ( name )
+        )
+      `)
+      .eq('cash_session_id', sess.id)
+      .order('created_at', { ascending: false })
+      .limit(2000),
+    supabaseClient
+      .from('expenses')
+      .select('created_at, category, description, amount, from_cash_drawer, session_id, profiles(full_name)')
+      .eq('session_id', sess.id)
+      .order('created_at', { ascending: false })
+      .limit(500),
+    supabaseClient.from('profiles').select('id, full_name, role'),
+    supabaseClient.from('products').select('*, categories(name)').order('name'),
+    supabaseClient.from('categories').select('id, name'),
+    supabaseClient
+      .from('stock_movements')
+      .select('*, products(name), profiles(full_name)')
+      .gte('created_at', openIso)
+      .lte('created_at', closeIso)
+      .order('created_at', { ascending: false })
+      .limit(4000),
+  ]);
+
+  let rawSales = salesPrimary.data as
+    | (WaiterSaleInput & {
+        payment_method?: string | null;
+        payment_breakdown?: PaymentSplitItem[] | null;
+        sale_items?: {
+          id?: string;
+          product_id?: string;
+          quantity: number;
+          unit_cost?: number;
+          unit_price?: number;
+          subtotal: number;
+          waiter_id?: string | null;
+          products?: { name: string } | null;
+        }[];
+      })[]
+    | null;
+
+  if (salesPrimary.error) {
+    const fbSales = await supabaseClient
+      .from('sales')
+      .select(
+        'id, invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, status, cash_session_id, created_at, completed_at, paid_at'
+      )
+      .eq('cash_session_id', sess.id)
+      .order('created_at', { ascending: false })
+      .limit(2000);
+    rawSales = (fbSales.data ?? []).map((r) => ({
+      ...r,
+      payment_breakdown: null,
+      sale_items: [],
+    })) as unknown as typeof rawSales;
+  }
+
+  let rawExps = expPrimary.data as
+    | {
+        created_at: string;
+        category: string;
+        description: string;
+        amount: number;
+        from_cash_drawer: boolean;
+        session_id?: string | null;
+        profiles?: { full_name: string } | null;
+      }[]
+    | null;
+  if (expPrimary.error) {
+    const fbExp = await supabaseClient
+      .from('expenses')
+      .select('created_at, category, description, amount, from_cash_drawer, session_id')
+      .eq('session_id', sess.id)
+      .order('created_at', { ascending: false })
+      .limit(500);
+    rawExps = (fbExp.data ?? []).map((e) => ({ ...e, profiles: null }));
+  }
+
+  const profMap = new Map<string, { full_name: string; role: string }>(
+    ((profRes.data ?? []) as { id: string; full_name: string; role: string }[]).map((p) => [
+      p.id,
+      { full_name: p.full_name, role: p.role },
+    ])
+  );
+  const catMap = new Map<string, string>(
+    ((catRes.data ?? []) as { id: string; name: string }[]).map((c) => [c.id, c.name])
+  );
+
+  let rawProds = prodRes.data as
+    | {
+        id: string;
+        barcode?: string | null;
+        name: string;
+        presentation?: string | null;
+        category_id?: string | null;
+        categories?: { name: string } | null;
+        cost_price: number;
+        sale_price: number;
+        stock: number;
+        min_stock_alert: number;
+        is_combo: boolean;
+        active: boolean;
+      }[]
+    | null;
+  if (prodRes.error) {
+    const plainP = await supabaseClient.from('products').select('*').order('name');
+    rawProds = plainP.data as typeof rawProds;
+  }
+
+  let rawMovs = movPrimary.data as
+    | {
+        created_at: string;
+        product_id?: string | null;
+        type: string;
+        quantity: number;
+        stock_before: number;
+        stock_after: number;
+        reason: string;
+        products?: { name: string } | null;
+        profiles?: { full_name: string } | null;
+      }[]
+    | null;
+  if (movPrimary.error) {
+    const plainM = await supabaseClient
+      .from('stock_movements')
+      .select('*')
+      .gte('created_at', openIso)
+      .lte('created_at', closeIso)
+      .order('created_at', { ascending: false })
+      .limit(4000);
+    const prodNameMap = new Map((rawProds ?? []).map((p) => [p.id, p.name]));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    rawMovs = ((plainM.data ?? []) as any[]).map((m) => ({
+      created_at: m.created_at,
+      product_id: m.product_id,
+      type: m.type,
+      quantity: m.quantity,
+      stock_before: m.stock_before,
+      stock_after: m.stock_after,
+      reason: m.reason,
+      products: m.product_id && prodNameMap.has(m.product_id) ? { name: prodNameMap.get(m.product_id)! } : null,
+      profiles:
+        (m.user_id || m.created_by) && profMap.has(m.user_id || m.created_by)
+          ? { full_name: profMap.get(m.user_id || m.created_by)!.full_name }
+          : null,
+    }));
+  }
+
+  const allSessionSales = rawSales ?? [];
+  const completedSales = allSessionSales.filter((r) =>
+    ['completada', 'paid', 'completed'].includes(String(r.status))
+  );
+  const visibleSales = allSessionSales.filter((r) =>
+    ['completada', 'paid', 'completed', 'anulada', 'cancelled'].includes(String(r.status))
+  );
+
+  let totalCost = 0;
+  const topProdMap = new Map<string, { product_name: string; total_qty: number; total_revenue: number }>();
+  const pmMap = new Map<string, number>();
+  const dailyMap = new Map<string, number>();
+
+  for (const s of completedSales) {
+    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(
+      new Date(s.completed_at ?? s.paid_at ?? s.created_at)
+    );
+    dailyMap.set(day, (dailyMap.get(day) ?? 0) + Number(s.total ?? s.subtotal ?? 0));
+    for (const sp of expandSalePayments({
+      payment_method: s.payment_method ?? 'efectivo',
+      payment_breakdown: s.payment_breakdown ?? null,
+      total: s.total,
+      subtotal: s.subtotal,
+    })) {
+      pmMap.set(sp.method, (pmMap.get(sp.method) ?? 0) + sp.amount);
+    }
+    for (const it of s.sale_items ?? []) {
+      const qty = Number(it.quantity ?? 0);
+      const rev = Number(it.subtotal ?? 0);
+      const cost = Number(it.unit_cost ?? 0) * qty;
+      totalCost += cost;
+      const pName = it.products?.name ?? 'Producto';
+      const cur = topProdMap.get(pName) ?? { product_name: pName, total_qty: 0, total_revenue: 0 };
+      cur.total_qty += qty;
+      cur.total_revenue += rev;
+      topProdMap.set(pName, cur);
+    }
+  }
+
+  const totalRevenue = completedSales.reduce((acc, s) => acc + Number(s.total ?? s.subtotal ?? 0), 0);
+  const exps = rawExps ?? [];
+  const totalExpenses = exps.reduce((acc, e) => acc + Number(e.amount ?? 0), 0);
+  const topProductsFull = Array.from(topProdMap.values())
+    .sort((a, b) => b.total_revenue - a.total_revenue)
+    .slice(0, 15);
+  const waiters = buildWaiterLeaderboard(completedSales as unknown as WaiterSaleInput[], profMap);
+
+  const PM_COLORS: Record<string, string> = {
+    efectivo: '#10b981',
+    nequi: '#38bdf8',
+    daviplata: '#a78bfa',
+    bancolombia: '#f59e0b',
+    tarjeta: '#fb7185',
+    fiado: '#ec4899',
+  };
+
+  const openStr = new Date(openIso).toLocaleString('es-CO');
+  const closeStr = sess.closed_at ? new Date(sess.closed_at).toLocaleString('es-CO') : 'En curso';
+  const safeCashier = String(sess.cashier_name || 'Caja')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 20);
+
+  await exportSalesAndExpensesExcel({
+    dateFrom: openBogotaDate,
+    dateTo: closeBogotaDate,
+    reportTitle: `REPORTE DE TURNO — ${sess.cashier_name || 'Caja'} (${openStr} → ${closeStr})`,
+    customFileName: `Reporte_Turno_${openBogotaDate}_${safeCashier}.xlsx`,
+    summary: {
+      total_sales: completedSales.length,
+      total_revenue: totalRevenue,
+      total_cost: totalCost,
+      gross_profit: totalRevenue - totalCost,
+      total_expenses: totalExpenses,
+      net_cash: totalRevenue - totalExpenses,
+    },
+    sales: visibleSales.map((s) => ({
+      invoice_number: s.invoice_number ?? s.id.slice(0, 6),
+      date_str: new Date(s.completed_at ?? s.paid_at ?? s.created_at).toLocaleString('es-CO'),
+      table_or_reference: s.table_or_reference,
+      payment_method: s.payment_method ?? 'efectivo',
+      payment_breakdown: s.payment_breakdown ?? null,
+      subtotal: Number(s.subtotal ?? s.total ?? 0),
+      discount: Number(s.discount ?? 0),
+      tip_amount: Number(s.tip_amount ?? 0),
+      total: Number(s.total ?? s.subtotal ?? 0),
+      status: ['completada', 'paid', 'completed'].includes(String(s.status)) ? 'Cobrada' : 'Anulada',
+      cash_session_id: s.cash_session_id ?? sess.id,
+    })),
+    expenses: exps.map((e) => ({
+      created_at: e.created_at,
+      category: e.category,
+      description: e.description,
+      amount: Number(e.amount ?? 0),
+      from_cash_drawer: Boolean(e.from_cash_drawer),
+      user_name: e.profiles?.full_name ?? sess.cashier_name ?? 'Caja',
+      session_id: e.session_id ?? sess.id,
+    })),
+    dailySales: Array.from(dailyMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, revenue]) => ({ date, revenue })),
+    paymentMethods: Array.from(pmMap.entries()).map(([method, value]) => ({
+      label: PAYMENT_METHOD_LABELS[method] ?? method,
+      value,
+      color: PM_COLORS[method] ?? '#94a3b8',
+    })),
+    topProducts: topProductsFull.slice(0, 10).map((tp) => ({
+      label: tp.product_name,
+      value: tp.total_revenue,
+    })),
+    topProductsFull,
+    waiters,
+    cashSessions: [
+      {
+        id: sess.id,
+        opened_at: sess.opened_at,
+        closed_at: sess.closed_at ?? null,
+        cashier_name: sess.cashier_name ?? 'Caja',
+        initial_cash: Number(sess.initial_cash ?? 0),
+        expected_cash: Number(sess.expected_cash ?? 0),
+        actual_cash: Number(sess.actual_cash ?? 0),
+        difference: Number(sess.difference ?? 0),
+        auto_closed: sess.auto_closed ?? false,
+        notes: sess.notes ?? '',
+      },
+    ],
+    inventoryPeriodLabel: `Turno ${openStr} → ${closeStr}`,
+    inventoryProducts: (rawProds ?? []).map((p) => ({
+      id: p.id,
+      barcode: p.barcode ?? null,
+      name: p.name,
+      presentation: p.presentation ?? null,
+      category_name:
+        p.categories?.name ??
+        (p.category_id ? catMap.get(p.category_id) : undefined) ??
+        'General',
+      cost_price: Number(p.cost_price ?? 0),
+      sale_price: Number(p.sale_price ?? 0),
+      stock: Number(p.stock ?? 0),
+      min_stock_alert: Number(p.min_stock_alert ?? 0),
+      is_combo: Boolean(p.is_combo),
+      active: Boolean(p.active),
+    })),
+    inventoryMovements: (rawMovs ?? []).map((m) => ({
+      created_at: m.created_at,
+      product_id: m.product_id ?? undefined,
+      product_name: m.products?.name ?? 'Producto',
+      type: m.type,
+      quantity: Number(m.quantity ?? 0),
+      stock_before: Number(m.stock_before ?? 0),
+      stock_after: Number(m.stock_after ?? 0),
+      reason: m.reason,
+      user_name: m.profiles?.full_name ?? 'Sistema',
+    })),
+  });
 }
