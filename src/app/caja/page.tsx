@@ -587,25 +587,47 @@ export default function CajaPage() {
     setExportingExcel(true);
     try {
       const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
-      const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
-      const [salesRes, expRes, sessRes] = await Promise.all([
-        supabase
-          .from('sales')
-          .select('invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, tip_amount, total, status, created_at, completed_at')
-          .gte('created_at', since)
-          .order('created_at', { ascending: false })
-          .limit(500),
-        supabase
-          .from('expenses')
-          .select('created_at, category, description, amount, from_cash_drawer, profiles(full_name)')
-          .gte('created_at', since)
-          .order('created_at', { ascending: false })
-          .limit(300),
+      const since = session?.opened_at
+        ? session.opened_at
+        : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+      const dateFromStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(
+        new Date(since)
+      );
+
+      let salesQuery = supabase
+        .from('sales')
+        .select('invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, created_at, completed_at')
+        .order('created_at', { ascending: false })
+        .limit(1000);
+      salesQuery = session?.id
+        ? salesQuery.eq('cash_session_id', session.id)
+        : salesQuery.gte('created_at', since);
+
+      let expQuery = supabase
+        .from('expenses')
+        .select('created_at, category, description, amount, from_cash_drawer, profiles(full_name)')
+        .order('created_at', { ascending: false })
+        .limit(500);
+      expQuery = session?.id
+        ? expQuery.eq('session_id', session.id)
+        : expQuery.gte('created_at', since);
+
+      const [salesRes, expRes, sessRes, prodRes, catRes, movRes] = await Promise.all([
+        salesQuery,
+        expQuery,
         supabase
           .from('cash_sessions')
           .select('*, profiles(full_name)')
           .order('opened_at', { ascending: false })
           .limit(50),
+        supabase.from('products').select('*, categories(name)').order('name'),
+        supabase.from('categories').select('id, name'),
+        supabase
+          .from('stock_movements')
+          .select('*, products(name), profiles(full_name)')
+          .gte('created_at', since)
+          .order('created_at', { ascending: false })
+          .limit(3000),
       ]);
 
       let rawSales = salesRes.data as
@@ -615,6 +637,7 @@ export default function CajaPage() {
             payment_method: string | null;
             payment_breakdown?: PaymentSplitItem[] | null;
             subtotal: number;
+            discount?: number | null;
             tip_amount?: number;
             total: number;
             status: string;
@@ -623,13 +646,83 @@ export default function CajaPage() {
           }[]
         | null;
       if (salesRes.error) {
-        const fb = await supabase
+        let fbQuery = supabase
           .from('sales')
-          .select('invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, created_at, completed_at')
-          .gte('created_at', since)
+          .select('invoice_number, table_or_reference, payment_method, subtotal, discount, tip_amount, total, status, created_at, completed_at')
           .order('created_at', { ascending: false })
-          .limit(500);
+          .limit(1000);
+        fbQuery = session?.id
+          ? fbQuery.eq('cash_session_id', session.id)
+          : fbQuery.gte('created_at', since);
+        const fb = await fbQuery;
         rawSales = (fb.data ?? []).map((r) => ({ ...r, payment_breakdown: null }));
+      }
+
+      const catMap = new Map<string, string>(
+        ((catRes.data ?? []) as { id: string; name: string }[]).map((c) => [c.id, c.name])
+      );
+      let rawProds = prodRes.data as
+        | {
+            id: string;
+            barcode?: string | null;
+            name: string;
+            presentation?: string | null;
+            category_id?: string | null;
+            categories?: { name: string } | null;
+            cost_price: number;
+            sale_price: number;
+            stock: number;
+            min_stock_alert: number;
+            is_combo: boolean;
+            active: boolean;
+          }[]
+        | null;
+      if (prodRes.error) {
+        const plainP = await supabase.from('products').select('*').order('name');
+        rawProds = plainP.data as typeof rawProds;
+      }
+
+      let rawMovs = movRes.data as
+        | {
+            created_at: string;
+            product_id?: string | null;
+            type: string;
+            quantity: number;
+            stock_before: number;
+            stock_after: number;
+            reason: string;
+            products?: { name: string } | null;
+            profiles?: { full_name: string } | null;
+          }[]
+        | null;
+      if (movRes.error) {
+        const [plainM, pList, uList] = await Promise.all([
+          supabase
+            .from('stock_movements')
+            .select('*')
+            .gte('created_at', since)
+            .order('created_at', { ascending: false })
+            .limit(3000),
+          supabase.from('products').select('id, name'),
+          supabase.from('profiles').select('id, full_name'),
+        ]);
+        const pMap = new Map((pList.data ?? []).map((p: { id: string; name: string }) => [p.id, p.name]));
+        const uMap = new Map((uList.data ?? []).map((u: { id: string; full_name: string }) => [u.id, u.full_name]));
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        rawMovs = ((plainM.data ?? []) as any[]).map((m) => ({
+          created_at: m.created_at,
+          product_id: m.product_id,
+          type: m.type,
+          quantity: m.quantity,
+          stock_before: m.stock_before,
+          stock_after: m.stock_after,
+          reason: m.reason,
+          products: m.product_id && pMap.has(m.product_id) ? { name: pMap.get(m.product_id)! } : null,
+          profiles:
+            (m.user_id || m.created_by) && uMap.has(m.user_id || m.created_by)
+              ? { full_name: uMap.get(m.user_id || m.created_by)! }
+              : null,
+        }));
       }
 
       const completed = (rawSales ?? []).filter((r) =>
@@ -673,7 +766,7 @@ export default function CajaPage() {
       }));
 
       await exportSalesAndExpensesExcel({
-        dateFrom: since.slice(0, 10),
+        dateFrom: dateFromStr,
         dateTo: today,
         summary: {
           total_sales: completed.length,
@@ -690,7 +783,7 @@ export default function CajaPage() {
           payment_method: s.payment_method ?? 'efectivo',
           payment_breakdown: s.payment_breakdown ?? null,
           subtotal: Number(s.subtotal ?? s.total ?? 0),
-          discount: 0,
+          discount: Number(s.discount ?? 0),
           tip_amount: Number(s.tip_amount ?? 0),
           total: Number(s.total ?? s.subtotal ?? 0),
           status: 'Cobrada',
@@ -714,6 +807,36 @@ export default function CajaPage() {
         topProducts: [],
         waiters: shiftWaiters,
         cashSessions: sessionsList,
+        inventoryPeriodLabel: session?.id
+          ? `Turno actual (desde ${new Date(session.opened_at).toLocaleString('es-CO')})`
+          : `${dateFromStr} a ${today}`,
+        inventoryProducts: (rawProds ?? []).map((p) => ({
+          id: p.id,
+          barcode: p.barcode ?? null,
+          name: p.name,
+          presentation: p.presentation ?? null,
+          category_name:
+            p.categories?.name ??
+            (p.category_id ? catMap.get(p.category_id) : undefined) ??
+            'General',
+          cost_price: Number(p.cost_price ?? 0),
+          sale_price: Number(p.sale_price ?? 0),
+          stock: Number(p.stock ?? 0),
+          min_stock_alert: Number(p.min_stock_alert ?? 0),
+          is_combo: Boolean(p.is_combo),
+          active: Boolean(p.active),
+        })),
+        inventoryMovements: (rawMovs ?? []).map((m) => ({
+          created_at: m.created_at,
+          product_id: m.product_id ?? undefined,
+          product_name: m.products?.name ?? 'Producto',
+          type: m.type,
+          quantity: Number(m.quantity ?? 0),
+          stock_before: Number(m.stock_before ?? 0),
+          stock_after: Number(m.stock_after ?? 0),
+          reason: m.reason,
+          user_name: m.profiles?.full_name ?? 'Sistema',
+        })),
       });
     } catch (err) {
       console.error('Error exportando Excel de Caja:', err);

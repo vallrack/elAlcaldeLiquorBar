@@ -94,6 +94,7 @@ interface ComboComponent {
 
 interface Movement {
   id: string;
+  product_id?: string | null;
   type: string;
   quantity: number;
   stock_before: number;
@@ -156,11 +157,53 @@ export default function InventarioPage() {
   async function handleExportInventoryExcel() {
     setExportingExcel(true);
     try {
-      const [freshProds, freshMovs] = await Promise.all([fetchProducts(), fetchMovements()]);
+      const todayBogota = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+      const todayStartIso = new Date(`${todayBogota}T00:00:00-05:00`).toISOString();
+
+      const [freshProds, { data: activeOrLastSess }] = await Promise.all([
+        fetchProducts(),
+        supabase
+          .from('cash_sessions')
+          .select('opened_at, closed_at, status')
+          .order('opened_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
       const effectiveProds = freshProds.length > 0 ? freshProds : products;
-      const effectiveMovs = freshMovs.length > 0 ? freshMovs : movements;
+
+      let sinceIso = todayStartIso;
+      let periodLabel = `Movimientos del día (${todayBogota})`;
+      if (activeOrLastSess?.opened_at) {
+        const sessTime = new Date(activeOrLastSess.opened_at).getTime();
+        const dayTime = new Date(todayStartIso).getTime();
+        sinceIso = new Date(Math.min(sessTime, dayTime)).toISOString();
+        const openedStr = new Date(activeOrLastSess.opened_at).toLocaleString('es-CO');
+        periodLabel =
+          activeOrLastSess.status === 'abierta'
+            ? `Turno activo (desde ${openedStr}) y día ${todayBogota}`
+            : `Último turno (${openedStr}) y día ${todayBogota}`;
+      }
+
+      const movPrimary = await supabase
+        .from('stock_movements')
+        .select('*, products(name), profiles(full_name)')
+        .gte('created_at', sinceIso)
+        .order('created_at', { ascending: false })
+        .limit(2000);
+
+      let effectiveMovs: Movement[] = [];
+      if (!movPrimary.error && movPrimary.data) {
+        effectiveMovs = movPrimary.data as Movement[];
+      } else {
+        const freshMovs = await fetchMovements();
+        effectiveMovs = freshMovs.length > 0 ? freshMovs : movements;
+      }
+
       await exportInventoryExcel({
+        periodLabel,
         products: effectiveProds.map((p) => ({
+          id: p.id,
           barcode: p.barcode,
           name: p.name,
           presentation: p.presentation,
@@ -177,6 +220,7 @@ export default function InventarioPage() {
         })),
         movements: effectiveMovs.map((m) => ({
           created_at: m.created_at,
+          product_id: m.product_id ?? undefined,
           product_name: m.products?.name ?? 'Producto',
           type: m.type,
           quantity: m.quantity,

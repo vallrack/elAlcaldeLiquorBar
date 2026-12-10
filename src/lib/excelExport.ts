@@ -1,7 +1,12 @@
 'use client';
 
 import ExcelJS from 'exceljs';
-import { formatPaymentSummary, PaymentSplitItem } from './paymentBreakdown';
+import {
+  expandSalePayments,
+  formatPaymentSummary,
+  PAYMENT_METHOD_LABELS,
+  PaymentSplitItem,
+} from './paymentBreakdown';
 import { WaiterLeaderboardRow } from './waiterSales';
 
 function downloadBuffer(buffer: ArrayBuffer, filename: string) {
@@ -274,6 +279,7 @@ function styleHeaderRow(row: ExcelJS.Row, fillHex = 'FF0F172A', fontHex = 'FFFBB
 
 // ─── 1. Exportar Inventario + Kardex con Gráficos ────────────────────────────
 export interface ExcelProductRow {
+  id?: string;
   barcode?: string | null;
   name: string;
   presentation?: string | null;
@@ -288,6 +294,7 @@ export interface ExcelProductRow {
 
 export interface ExcelMovementRow {
   created_at: string;
+  product_id?: string;
   product_name: string;
   type: string;
   quantity: number;
@@ -300,8 +307,195 @@ export interface ExcelMovementRow {
 function appendInventorySheetsToWorkbook(
   wb: ExcelJS.Workbook,
   invProducts: ExcelProductRow[],
-  invMovements: ExcelMovementRow[]
+  invMovements: ExcelMovementRow[],
+  periodLabel?: string
 ) {
+  // Hoja Extra Unificada: 1 sola fila por producto con Stock Inicial -> Entradas -> Salidas -> Stock Final
+  const wsUnified = wb.addWorksheet('Balance Inventario Unificado');
+  wsUnified.columns = [
+    { width: 15 },
+    { width: 32 },
+    { width: 14 },
+    { width: 18 },
+    { width: 14 },
+    { width: 14 },
+    { width: 16 },
+    { width: 16 },
+    { width: 14 },
+    { width: 18 },
+    { width: 18 },
+    { width: 22 },
+    { width: 16 },
+    { width: 16 },
+    { width: 13 },
+  ];
+  const uTitle = wsUnified.addRow([
+    `BALANCE UNIFICADO DE INVENTARIO POR PRODUCTO${periodLabel ? ` — ${periodLabel}` : ''}`,
+  ]);
+  uTitle.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
+  wsUnified.addRow([
+    'Una sola fila por producto: Stock Inicial + Entradas + Devoluciones - Salidas/Ventas = Stock Final después del turno/período.',
+  ]);
+  wsUnified.addRow([]);
+
+  const uHead = wsUnified.addRow([
+    'Código',
+    'Producto',
+    'Presentación',
+    'Categoría',
+    'Stock Inicial',
+    'Entradas (+)',
+    'Devoluciones (+)',
+    'Salidas / Ventas (-)',
+    'Cambio Neto',
+    'Stock Final (Turno)',
+    'Stock Actual Sistema',
+    'Cuadre',
+    'Valor Costo Actual',
+    'Valor Venta Actual',
+    'Estado',
+  ]);
+  styleHeaderRow(uHead);
+
+  // Agrupar movimientos por product_id (o product_name normalizado) ordenados cronológicamente
+  const movsByProductId = new Map<string, ExcelMovementRow[]>();
+  const movsByName = new Map<string, ExcelMovementRow[]>();
+  const sortedMovs = [...invMovements].sort(
+    (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+  );
+  for (const m of sortedMovs) {
+    if (m.product_id) {
+      if (!movsByProductId.has(m.product_id)) movsByProductId.set(m.product_id, []);
+      movsByProductId.get(m.product_id)!.push(m);
+    }
+    const nameKey = String(m.product_name || '').trim().toLowerCase();
+    if (nameKey) {
+      if (!movsByName.has(nameKey)) movsByName.set(nameKey, []);
+      movsByName.get(nameKey)!.push(m);
+    }
+  }
+
+  let totInitial = 0;
+  let totEntries = 0;
+  let totReturns = 0;
+  let totSalesOut = 0;
+  let totNet = 0;
+  let totFinalTurno = 0;
+  let totSystemStock = 0;
+  let totUnifiedCost = 0;
+  let totUnifiedSale = 0;
+
+  for (const p of invProducts) {
+    const prodMovs =
+      (p.id ? movsByProductId.get(p.id) : undefined) ??
+      movsByName.get(String(p.name || '').trim().toLowerCase()) ??
+      [];
+
+    const currentStock = p.is_combo ? 0 : Number(p.stock || 0);
+    const unitCost = Number(p.cost_price || 0);
+    const unitSale = Number(p.sale_price || 0);
+
+    let initialStock = currentStock;
+    let entriesQty = 0;
+    let returnsQty = 0;
+    let salesOutQty = 0;
+    let finalTurnoStock = currentStock;
+
+    if (!p.is_combo && prodMovs.length > 0) {
+      initialStock = Number(prodMovs[0].stock_before ?? currentStock);
+      for (const m of prodMovs) {
+        const q = Number(m.quantity || 0);
+        const t = String(m.type || '').toLowerCase();
+        if (q > 0) {
+          if (t === 'cancellation' || t === 'return') {
+            returnsQty += q;
+          } else {
+            entriesQty += q;
+          }
+        } else if (q < 0) {
+          salesOutQty += Math.abs(q);
+        }
+      }
+      finalTurnoStock = Number(prodMovs[prodMovs.length - 1].stock_after ?? currentStock);
+    }
+
+    const netChange = entriesQty + returnsQty - salesOutQty;
+    const costVal = currentStock * unitCost;
+    const saleVal = currentStock * unitSale;
+
+    const cuadreLabel = p.is_combo
+      ? 'Combo (descuenta componentes)'
+      : prodMovs.length === 0
+        ? 'Sin movimientos (OK)'
+        : Math.abs(finalTurnoStock - currentStock) < 0.001
+          ? '✓ Cuadra exacto'
+          : `Corte histórico (Hoy: ${currentStock})`;
+
+    const status = !p.active
+      ? 'Inactivo'
+      : p.is_combo
+        ? 'Combo'
+        : currentStock <= 0
+          ? 'Agotado'
+          : currentStock <= Number(p.min_stock_alert || 0)
+            ? 'Stock Bajo'
+            : 'OK';
+
+    if (!p.is_combo) {
+      totInitial += initialStock;
+      totEntries += entriesQty;
+      totReturns += returnsQty;
+      totSalesOut += salesOutQty;
+      totNet += netChange;
+      totFinalTurno += finalTurnoStock;
+      totSystemStock += currentStock;
+      totUnifiedCost += costVal;
+      totUnifiedSale += saleVal;
+    }
+
+    const uRow = wsUnified.addRow([
+      p.barcode || '—',
+      p.name,
+      p.presentation || '—',
+      p.category_name || 'General',
+      p.is_combo ? 0 : initialStock,
+      entriesQty,
+      returnsQty,
+      salesOutQty,
+      netChange,
+      p.is_combo ? 0 : finalTurnoStock,
+      currentStock,
+      cuadreLabel,
+      costVal,
+      saleVal,
+      status,
+    ]);
+    uRow.getCell(13).numFmt = '$#,##0';
+    uRow.getCell(14).numFmt = '$#,##0';
+  }
+
+  const uTotRow = wsUnified.addRow([
+    '',
+    'TOTALES BALANCE UNIFICADO',
+    '',
+    `${invProducts.filter((p) => !p.is_combo).length} prod. físicos`,
+    totInitial,
+    totEntries,
+    totReturns,
+    totSalesOut,
+    totNet,
+    totFinalTurno,
+    totSystemStock,
+    Math.abs(totFinalTurno - totSystemStock) < 0.001 ? '✓ Cuadra exacto' : 'Ver detalle histórico',
+    totUnifiedCost,
+    totUnifiedSale,
+    '',
+  ]);
+  uTotRow.font = { bold: true, size: 11 };
+  uTotRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  uTotRow.getCell(13).numFmt = '$#,##0';
+  uTotRow.getCell(14).numFmt = '$#,##0';
+
   // Hoja: Productos e Inventario Actual
   const wsProds = wb.addWorksheet('Inventario Actual');
   wsProds.columns = [
@@ -443,6 +637,7 @@ function appendInventorySheetsToWorkbook(
 export async function exportInventoryExcel(params: {
   products: ExcelProductRow[];
   movements: ExcelMovementRow[];
+  periodLabel?: string;
 }): Promise<void> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'AlcaldeLiquorBar POS';
@@ -526,7 +721,7 @@ export async function exportInventoryExcel(params: {
     wsSummary.addImage(id2, { tl: { col: 0, row: 26 }, ext: { width: 680, height: 310 } });
   }
 
-  appendInventorySheetsToWorkbook(wb, params.products, params.movements);
+  appendInventorySheetsToWorkbook(wb, params.products, params.movements, params.periodLabel);
 
   const buffer = await wb.xlsx.writeBuffer();
   const today = new Date().toISOString().slice(0, 10);
@@ -589,10 +784,92 @@ export async function exportSalesAndExpensesExcel(params: {
   cashSessions?: ExcelCashSessionRow[];
   inventoryProducts?: ExcelProductRow[];
   inventoryMovements?: ExcelMovementRow[];
+  inventoryPeriodLabel?: string;
 }): Promise<void> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'AlcaldeLiquorBar POS';
   wb.created = new Date();
+
+  // Centralizar pagos reales desde las facturas cobradas para garantizar 100% de coincidencia
+  const completedSalesList = params.sales.filter((s) => s.status === 'Cobrada');
+  const ORDERED_PAYMENT_METHODS = [
+    'efectivo',
+    'nequi',
+    'daviplata',
+    'bancolombia',
+    'tarjeta',
+    'fiado',
+  ];
+  const PM_HEX_COLORS: Record<string, string> = {
+    efectivo: '#10b981',
+    nequi: '#38bdf8',
+    daviplata: '#a78bfa',
+    bancolombia: '#f59e0b',
+    tarjeta: '#fb7185',
+    fiado: '#ec4899',
+    mixto: '#06b6d4',
+  };
+
+  interface MethodAgg {
+    directCount: number;
+    directTotal: number;
+    mixCount: number;
+    mixTotal: number;
+  }
+  const methodAggMap = new Map<string, MethodAgg>();
+  for (const key of ORDERED_PAYMENT_METHODS) {
+    methodAggMap.set(key, { directCount: 0, directTotal: 0, mixCount: 0, mixTotal: 0 });
+  }
+
+  let exactSubSum = 0;
+  let exactDiscSum = 0;
+  let exactTipSum = 0;
+  let exactCompletedTotal = 0;
+
+  for (const s of completedSalesList) {
+    exactSubSum += Number(s.subtotal || 0);
+    exactDiscSum += Number(s.discount || 0);
+    exactTipSum += Number(s.tip_amount || 0);
+    exactCompletedTotal += Number(s.total || 0);
+
+    const isMix = String(s.payment_method || '').toLowerCase() === 'mixto';
+    const splits = expandSalePayments({
+      payment_method: s.payment_method,
+      payment_breakdown: s.payment_breakdown ?? null,
+      total: s.total,
+      subtotal: s.subtotal,
+    });
+    for (const sp of splits) {
+      const mKey = String(sp.method || 'efectivo').toLowerCase();
+      if (!methodAggMap.has(mKey)) {
+        methodAggMap.set(mKey, { directCount: 0, directTotal: 0, mixCount: 0, mixTotal: 0 });
+      }
+      const entry = methodAggMap.get(mKey)!;
+      if (isMix) {
+        entry.mixCount += 1;
+        entry.mixTotal += sp.amount;
+      } else {
+        entry.directCount += 1;
+        entry.directTotal += sp.amount;
+      }
+    }
+  }
+
+  const effectiveTotalSalesCount =
+    completedSalesList.length > 0 ? completedSalesList.length : params.summary.total_sales;
+  const effectiveTotalRevenue =
+    completedSalesList.length > 0 ? exactCompletedTotal : params.summary.total_revenue;
+
+  const effectivePaymentMethodsForChart =
+    completedSalesList.length > 0
+      ? Array.from(methodAggMap.entries())
+          .map(([key, agg]) => ({
+            label: PAYMENT_METHOD_LABELS[key] ?? key.toUpperCase(),
+            value: agg.directTotal + agg.mixTotal,
+            color: PM_HEX_COLORS[key] ?? '#94a3b8',
+          }))
+          .filter((item) => item.value > 0)
+      : params.paymentMethods;
 
   const invProds = params.inventoryProducts ?? [];
   const activeInvProds = invProds.filter((p) => p.active);
@@ -623,13 +900,13 @@ export async function exportSalesAndExpensesExcel(params: {
   styleHeaderRow(h);
   const k1 = wsSum.addRow([
     'Total Facturas Cobradas',
-    params.summary.total_sales,
+    effectiveTotalSalesCount,
     'Productos Activos',
     activeInvProds.length,
   ]);
   const k2 = wsSum.addRow([
     'Ingresos Totales ($)',
-    params.summary.total_revenue,
+    effectiveTotalRevenue,
     'Unidades en Stock',
     invUnits,
   ]);
@@ -644,7 +921,7 @@ export async function exportSalesAndExpensesExcel(params: {
   k3.getCell(4).numFmt = '$#,##0';
   const k4 = wsSum.addRow([
     'Utilidad Bruta ($)',
-    params.summary.gross_profit,
+    effectiveTotalRevenue - params.summary.total_cost,
     'Valor Potencial Venta',
     invSaleVal,
   ]);
@@ -676,7 +953,7 @@ export async function exportSalesAndExpensesExcel(params: {
     wsSum.addImage(id, { tl: { col: 0, row: 12 }, ext: { width: 680, height: 300 } });
   }
 
-  const donutPng = renderDonutChartPng('Distribución por Método de Pago (incl. Mixto)', params.paymentMethods);
+  const donutPng = renderDonutChartPng('Distribución por Método de Pago (incl. Mixto)', effectivePaymentMethodsForChart);
   if (donutPng) {
     const id = wb.addImage({ base64: donutPng, extension: 'png' });
     wsSum.addImage(id, { tl: { col: 0, row: 29 }, ext: { width: 680, height: 300 } });
@@ -730,7 +1007,146 @@ export async function exportSalesAndExpensesExcel(params: {
     }
   }
 
-  // Hoja 2: Facturas y Ventas
+  // Hoja 2: Centralización y Cuadre por Método de Pago
+  const wsPay = wb.addWorksheet('Centralización Pagos');
+  wsPay.columns = [
+    { width: 24 },
+    { width: 18 },
+    { width: 20 },
+    { width: 18 },
+    { width: 20 },
+    { width: 22 },
+    { width: 14 },
+  ];
+  const payTitle = wsPay.addRow([
+    `CENTRALIZACIÓN DE RECAUDO POR MÉTODO DE PAGO (${params.dateFrom} a ${params.dateTo})`,
+  ]);
+  payTitle.font = { bold: true, size: 13, color: { argb: 'FF0F172A' } };
+  wsPay.addRow([
+    'Los pagos mixtos se descomponen en sus métodos reales (Efectivo, Nequi, Daviplata, Bancolombia, Datáfono, Fiado) para que el arqueo cuadre exacto.',
+  ]);
+  wsPay.addRow([]);
+
+  const payHead = wsPay.addRow([
+    'Método de Pago',
+    'Facturas Directas (#)',
+    'Recaudo Directo ($)',
+    'Aportes Mixtos (#)',
+    'Recaudo en Mixto ($)',
+    'Total Real Recaudado ($)',
+    '% del Total',
+  ]);
+  styleHeaderRow(payHead);
+
+  let sumDirectCount = 0;
+  let sumDirectTotal = 0;
+  let sumMixCount = 0;
+  let sumMixTotal = 0;
+  let sumMethodsGrand = 0;
+
+  const allMethodEntries = Array.from(methodAggMap.entries()).filter(
+    ([key, agg]) =>
+      ORDERED_PAYMENT_METHODS.includes(key) || agg.directTotal + agg.mixTotal > 0
+  );
+
+  for (const [key, agg] of allMethodEntries) {
+    const combined = agg.directTotal + agg.mixTotal;
+    sumDirectCount += agg.directCount;
+    sumDirectTotal += agg.directTotal;
+    sumMixCount += agg.mixCount;
+    sumMixTotal += agg.mixTotal;
+    sumMethodsGrand += combined;
+  }
+
+  for (const [key, agg] of allMethodEntries) {
+    const combined = agg.directTotal + agg.mixTotal;
+    const pct = sumMethodsGrand > 0 ? Math.round((combined / sumMethodsGrand) * 1000) / 10 : 0;
+    const label =
+      key === 'mixto'
+        ? 'Mixto (sin desglose previo)'
+        : PAYMENT_METHOD_LABELS[key] ?? key.toUpperCase();
+    const row = wsPay.addRow([
+      label,
+      agg.directCount,
+      agg.directTotal,
+      agg.mixCount,
+      agg.mixTotal,
+      combined,
+      `${pct}%`,
+    ]);
+    row.getCell(3).numFmt = '$#,##0';
+    row.getCell(5).numFmt = '$#,##0';
+    row.getCell(6).numFmt = '$#,##0';
+    row.getCell(6).font = { bold: true };
+  }
+
+  const payTotRow = wsPay.addRow([
+    'TOTAL RECAUDADO POR MÉTODOS',
+    sumDirectCount,
+    sumDirectTotal,
+    sumMixCount,
+    sumMixTotal,
+    sumMethodsGrand,
+    sumMethodsGrand > 0 ? '100%' : '0%',
+  ]);
+  payTotRow.font = { bold: true, size: 11 };
+  payTotRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  payTotRow.getCell(3).numFmt = '$#,##0';
+  payTotRow.getCell(5).numFmt = '$#,##0';
+  payTotRow.getCell(6).numFmt = '$#,##0';
+
+  wsPay.addRow([]);
+  const concHead = wsPay.addRow(['CONCILIACIÓN: FACTURAS COBRADAS VS MÉTODOS DE PAGO', 'Valor / Estado']);
+  styleHeaderRow(concHead);
+
+  const concDiff = exactCompletedTotal - sumMethodsGrand;
+  const concRows: [string, number | string, boolean][] = [
+    ['Facturas Cobradas (# en hoja Ventas y Facturas)', completedSalesList.length, false],
+    ['Subtotal de Facturas Cobradas ($)', exactSubSum, true],
+    ['(-) Descuentos Aplicados ($)', exactDiscSum, true],
+    ['(+) Propinas Recaudadas ($)', exactTipSum, true],
+    ['(=) Total Cobrado en Facturas ($)', exactCompletedTotal, true],
+    ['(=) Suma Centralizada por Métodos de Pago ($)', sumMethodsGrand, true],
+    [
+      Math.abs(concDiff) < 1
+        ? 'Diferencia de Cuadre (✓ COINCIDE EXACTO)'
+        : 'Diferencia de Cuadre (Revisar pagos mixtos previos)',
+      concDiff,
+      true,
+    ],
+  ];
+  for (const [lbl, val, isMoney] of concRows) {
+    const r = wsPay.addRow([lbl, val]);
+    if (isMoney) r.getCell(2).numFmt = '$#,##0';
+    if (lbl.startsWith('(=)') || lbl.startsWith('Diferencia')) r.font = { bold: true };
+  }
+
+  const cashAgg = methodAggMap.get('efectivo') ?? { directTotal: 0, mixTotal: 0 };
+  const totalCashIn = cashAgg.directTotal + cashAgg.mixTotal;
+  const drawerExpenses = params.expenses
+    .filter((e) => e.from_cash_drawer)
+    .reduce((s, e) => s + Number(e.amount || 0), 0);
+  const nonDrawerExpenses = params.expenses
+    .filter((e) => !e.from_cash_drawer)
+    .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+  wsPay.addRow([]);
+  const cashHead = wsPay.addRow(['FLUJO DE EFECTIVO EN CAJA FÍSICA VS GASTOS', 'Monto ($)']);
+  styleHeaderRow(cashHead);
+  const cashFlowRows: [string, number][] = [
+    ['Total Recaudado en Efectivo (Directo + Mixto)', totalCashIn],
+    ['(-) Gastos que Salieron de Caja Física', drawerExpenses],
+    ['(=) Efectivo Neto en Caja (Ventas Efectivo - Gastos Caja)', totalCashIn - drawerExpenses],
+    ['Otros Gastos Registrados Fuera de Caja', nonDrawerExpenses],
+    ['Total Gastos / Egresos del Período', drawerExpenses + nonDrawerExpenses],
+  ];
+  for (const [lbl, val] of cashFlowRows) {
+    const r = wsPay.addRow([lbl, val]);
+    r.getCell(2).numFmt = '$#,##0';
+    if (lbl.startsWith('(=)')) r.font = { bold: true };
+  }
+
+  // Hoja 3: Facturas y Ventas
   const wsSales = wb.addWorksheet('Ventas y Facturas');
   wsSales.columns = [
     { width: 12 },
@@ -837,9 +1253,14 @@ export async function exportSalesAndExpensesExcel(params: {
   eTotRow.font = { bold: true, size: 11 };
   eTotRow.getCell(4).numFmt = '$#,##0';
 
-  // Hojas 4 y 5: Inventario Actual y Kardex Movimientos (siempre que se envíen productos/movimientos)
+  // Hojas de Inventario: Balance Unificado, Inventario Actual y Kardex Movimientos
   if (invProds.length > 0 || (params.inventoryMovements && params.inventoryMovements.length > 0)) {
-    appendInventorySheetsToWorkbook(wb, invProds, params.inventoryMovements ?? []);
+    appendInventorySheetsToWorkbook(
+      wb,
+      invProds,
+      params.inventoryMovements ?? [],
+      params.inventoryPeriodLabel ?? `${params.dateFrom} a ${params.dateTo}`
+    );
   }
 
   // Hoja 6: Top Productos Vendidos

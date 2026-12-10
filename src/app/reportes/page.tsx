@@ -539,20 +539,30 @@ export default function ReportesPage() {
         p_date_to: to,
       });
 
+      const totalRevenueExact = completedRows.reduce(
+        (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
+        0
+      );
+      const totalExpensesExact = expRows.reduce((s, e) => s + Number(e.amount ?? 0), 0);
+      const cancelledTotalExact = cancelledRows.reduce(
+        (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
+        0
+      );
+
       if (!rpcErr && rpcSummary) {
+        const rpcCost = Number(rpcSummary.total_cost ?? 0);
         setSummary({
           ...rpcSummary,
-          cancelled_count: rpcSummary.cancelled_count ?? cancelledRows.length,
-          cancelled_total:
-            rpcSummary.cancelled_total ??
-            cancelledRows.reduce((s, r) => s + Number(r.total ?? r.subtotal ?? 0), 0),
+          total_sales: completedRows.length,
+          total_revenue: totalRevenueExact,
+          gross_profit: totalRevenueExact - rpcCost,
+          total_expenses: totalExpensesExact,
+          net_cash: totalRevenueExact - totalExpensesExact,
+          cancelled_count: cancelledRows.length,
+          cancelled_total: cancelledTotalExact,
         });
       } else {
         // Fallback directo sin RPC
-        const totalRevenue = completedRows.reduce(
-          (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
-          0
-        );
         let totalCost = 0;
         const completedIds = completedRows.map((r) => r.id);
         if (completedIds.length > 0) {
@@ -568,21 +578,15 @@ export default function ReportesPage() {
           }
         }
 
-        const totalExpenses = expRows.reduce((s, e) => s + Number(e.amount ?? 0), 0);
-        const cancelledTotal = cancelledRows.reduce(
-          (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
-          0
-        );
-
         setSummary({
           total_sales: completedRows.length,
-          total_revenue: totalRevenue,
+          total_revenue: totalRevenueExact,
           total_cost: totalCost,
-          gross_profit: totalRevenue - totalCost,
-          total_expenses: totalExpenses,
-          net_cash: totalRevenue - totalExpenses,
+          gross_profit: totalRevenueExact - totalCost,
+          total_expenses: totalExpensesExact,
+          net_cash: totalRevenueExact - totalExpensesExact,
           cancelled_count: cancelledRows.length,
-          cancelled_total: cancelledTotal,
+          cancelled_total: cancelledTotalExact,
         });
       }
     } catch (e: unknown) {
@@ -1260,15 +1264,17 @@ export default function ReportesPage() {
               onClick={async () => {
                 setExportingExcel(true);
                 try {
-                  // Cargar inventario actual, categorías y kardex completo junto al reporte
+                  // Cargar inventario actual, categorías y movimientos del período seleccionado
                   const [prodRes, catRes, movRes] = await Promise.all([
                     supabase.from('products').select('*, categories(name)').order('name'),
                     supabase.from('categories').select('id, name'),
                     supabase
                       .from('stock_movements')
                       .select('*, products(name), profiles(full_name)')
+                      .gte('created_at', `${dateFrom}T00:00:00-05:00`)
+                      .lte('created_at', `${dateTo}T23:59:59-05:00`)
                       .order('created_at', { ascending: false })
-                      .limit(300),
+                      .limit(5000),
                   ]);
 
                   const catMap = new Map<string, string>(
@@ -1277,6 +1283,7 @@ export default function ReportesPage() {
 
                   let rawProds = prodRes.data as
                     | {
+                        id?: string;
                         barcode?: string | null;
                         name: string;
                         presentation?: string | null;
@@ -1298,6 +1305,7 @@ export default function ReportesPage() {
                   let rawMovs = movRes.data as
                     | {
                         created_at: string;
+                        product_id?: string | null;
                         type: string;
                         quantity: number;
                         stock_before: number;
@@ -1309,7 +1317,13 @@ export default function ReportesPage() {
                     | null;
                   if (movRes.error) {
                     const [plainMovs, pList, profList] = await Promise.all([
-                      supabase.from('stock_movements').select('*').order('created_at', { ascending: false }).limit(300),
+                      supabase
+                        .from('stock_movements')
+                        .select('*')
+                        .gte('created_at', `${dateFrom}T00:00:00-05:00`)
+                        .lte('created_at', `${dateTo}T23:59:59-05:00`)
+                        .order('created_at', { ascending: false })
+                        .limit(5000),
                       supabase.from('products').select('id, name'),
                       supabase.from('profiles').select('id, full_name'),
                     ]);
@@ -1318,6 +1332,7 @@ export default function ReportesPage() {
                     // eslint-disable-next-line @typescript-eslint/no-explicit-any
                     rawMovs = ((plainMovs.data ?? []) as any[]).map((m) => ({
                       created_at: m.created_at,
+                      product_id: m.product_id,
                       type: m.type,
                       quantity: m.quantity,
                       stock_before: m.stock_before,
@@ -1378,7 +1393,9 @@ export default function ReportesPage() {
                       auto_closed: cs.auto_closed,
                       notes: cs.notes,
                     })),
+                    inventoryPeriodLabel: `${dateFrom} a ${dateTo}`,
                     inventoryProducts: (rawProds ?? []).map((p) => ({
+                      id: p.id,
                       barcode: p.barcode ?? null,
                       name: p.name,
                       presentation: p.presentation ?? null,
@@ -1395,6 +1412,7 @@ export default function ReportesPage() {
                     })),
                     inventoryMovements: (rawMovs ?? []).map((m) => ({
                       created_at: m.created_at,
+                      product_id: m.product_id ?? undefined,
                       product_name: m.products?.name ?? 'Producto',
                       type: m.type,
                       quantity: Number(m.quantity ?? 0),
