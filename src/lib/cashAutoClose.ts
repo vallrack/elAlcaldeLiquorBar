@@ -2,13 +2,15 @@ import { supabase } from '@/lib/supabaseClient';
 
 export interface CashAutoCloseSettings {
   auto_close_enabled: boolean;
-  auto_close_time: string; // HH:MM
+  shift_start_time: string; // HH:MM (ej. 18:00)
+  auto_close_time: string; // HH:MM (ej. 03:00)
   timezone: string;
 }
 
 export interface AutoCloseResult {
   closed_count: number;
   enabled: boolean;
+  shift_start_time?: string;
   auto_close_time: string;
   reset_result?: {
     cancelled_pending_count: number;
@@ -16,37 +18,71 @@ export interface AutoCloseResult {
   };
 }
 
+const DEFAULT_START_TIME = '18:00';
 const DEFAULT_TIME = '03:00';
 const LOCAL_SETTINGS_KEY = 'alcalde_cash_autoclose_settings_v1';
 
 /**
  * Normaliza formato "HH:MM:SS" -> "HH:MM".
  */
-export function formatTimeHHMM(raw?: string | null): string {
-  if (!raw) return DEFAULT_TIME;
+export function formatTimeHHMM(raw?: string | null, fallback = DEFAULT_TIME): string {
+  if (!raw) return fallback;
   const parts = String(raw).split(':');
   if (parts.length >= 2) {
     return `${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}`;
   }
-  return DEFAULT_TIME;
+  return fallback;
 }
 
 /**
- * Obtiene la configuración de cierre automático desde `cash_settings` (con respaldo local).
+ * Obtiene la configuración de horario del turno y cierre automático desde `cash_settings` (con respaldo local).
  */
 export async function getCashAutoCloseSettings(): Promise<CashAutoCloseSettings> {
+  let localSaved: Partial<CashAutoCloseSettings> | null = null;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(LOCAL_SETTINGS_KEY);
+      if (raw) localSaved = JSON.parse(raw) as Partial<CashAutoCloseSettings>;
+    } catch {
+      // ignore
+    }
+  }
+
   try {
     const { data, error } = await supabase
       .from('cash_settings')
-      .select('auto_close_enabled, auto_close_time, timezone')
+      .select('auto_close_enabled, shift_start_time, auto_close_time, timezone')
       .eq('id', 1)
       .maybeSingle();
 
     if (!error && data) {
       const cfg: CashAutoCloseSettings = {
         auto_close_enabled: Boolean(data.auto_close_enabled),
-        auto_close_time: formatTimeHHMM(data.auto_close_time),
+        shift_start_time: formatTimeHHMM(
+          (data as { shift_start_time?: string | null }).shift_start_time ?? localSaved?.shift_start_time,
+          DEFAULT_START_TIME
+        ),
+        auto_close_time: formatTimeHHMM(data.auto_close_time, DEFAULT_TIME),
         timezone: data.timezone || 'America/Bogota',
+      };
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(cfg));
+      }
+      return cfg;
+    }
+
+    // Fallback si la columna shift_start_time aún no existe (previo a migración 017)
+    const fb = await supabase
+      .from('cash_settings')
+      .select('auto_close_enabled, auto_close_time, timezone')
+      .eq('id', 1)
+      .maybeSingle();
+    if (!fb.error && fb.data) {
+      const cfg: CashAutoCloseSettings = {
+        auto_close_enabled: Boolean(fb.data.auto_close_enabled),
+        shift_start_time: formatTimeHHMM(localSaved?.shift_start_time, DEFAULT_START_TIME),
+        auto_close_time: formatTimeHHMM(fb.data.auto_close_time, DEFAULT_TIME),
+        timezone: fb.data.timezone || 'America/Bogota',
       };
       if (typeof window !== 'undefined') {
         localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(cfg));
@@ -57,19 +93,159 @@ export async function getCashAutoCloseSettings(): Promise<CashAutoCloseSettings>
     // Fallback si aún no existe cash_settings
   }
 
-  if (typeof window !== 'undefined') {
-    try {
-      const saved = localStorage.getItem(LOCAL_SETTINGS_KEY);
-      if (saved) return JSON.parse(saved) as CashAutoCloseSettings;
-    } catch {
-      // ignore
-    }
+  if (localSaved) {
+    return {
+      auto_close_enabled: localSaved.auto_close_enabled ?? true,
+      shift_start_time: formatTimeHHMM(localSaved.shift_start_time, DEFAULT_START_TIME),
+      auto_close_time: formatTimeHHMM(localSaved.auto_close_time, DEFAULT_TIME),
+      timezone: localSaved.timezone || 'America/Bogota',
+    };
   }
 
   return {
     auto_close_enabled: true,
+    shift_start_time: DEFAULT_START_TIME,
     auto_close_time: DEFAULT_TIME,
     timezone: 'America/Bogota',
+  };
+}
+
+/**
+ * Guarda horario de inicio y fin de turno en `cash_settings` (permitido para super_admin, admin y cajero).
+ */
+export async function saveCashShiftScheduleSettings(
+  cfg: CashAutoCloseSettings,
+  actorId?: string | null
+): Promise<{ ok: boolean; warning?: string }> {
+  const cleanCfg: CashAutoCloseSettings = {
+    auto_close_enabled: Boolean(cfg.auto_close_enabled),
+    shift_start_time: formatTimeHHMM(cfg.shift_start_time, DEFAULT_START_TIME),
+    auto_close_time: formatTimeHHMM(cfg.auto_close_time, DEFAULT_TIME),
+    timezone: cfg.timezone || 'America/Bogota',
+  };
+
+  if (typeof window !== 'undefined') {
+    localStorage.setItem(LOCAL_SETTINGS_KEY, JSON.stringify(cleanCfg));
+  }
+
+  const payloadWithStart = {
+    id: 1,
+    auto_close_enabled: cleanCfg.auto_close_enabled,
+    shift_start_time: `${cleanCfg.shift_start_time}:00`,
+    auto_close_time: `${cleanCfg.auto_close_time}:00`,
+    timezone: 'America/Bogota',
+    updated_at: new Date().toISOString(),
+    updated_by: actorId ?? null,
+  };
+
+  const { error } = await supabase.from('cash_settings').upsert(payloadWithStart);
+  if (!error) return { ok: true };
+
+  // Si aún falta la columna shift_start_time (migración 017), intentar guardar al menos auto_close_time
+  if (error.message?.includes('shift_start_time')) {
+    const fbErr = await supabase.from('cash_settings').upsert({
+      id: 1,
+      auto_close_enabled: cleanCfg.auto_close_enabled,
+      auto_close_time: `${cleanCfg.auto_close_time}:00`,
+      timezone: 'America/Bogota',
+      updated_at: new Date().toISOString(),
+      updated_by: actorId ?? null,
+    });
+    if (!fbErr.error) {
+      return {
+        ok: true,
+        warning:
+          'Horario guardado (hora de inicio guardada localmente; ejecuta migración 017 en Supabase para sincronizarla entre dispositivos).',
+      };
+    }
+    return { ok: false, warning: fbErr.error.message };
+  }
+
+  return { ok: false, warning: error.message };
+}
+
+function getBogotaDateTimeParts(d = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Bogota',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
+  return {
+    y: get('year'),
+    m: get('month'),
+    d: get('day'),
+    ymd: `${get('year')}-${get('month')}-${get('day')}`,
+    curH: Number(get('hour')) % 24,
+    curM: Number(get('minute')),
+  };
+}
+
+function addDaysToYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
+}
+
+/**
+ * Calcula la ventana comercial vigente del turno [startIso, endIso] en hora Colombia.
+ * Si el turno cruza la medianoche (ej. 18:00 → 03:00), a las 00:30 AM la ventana
+ * sigue siendo "ayer 18:00 → hoy 03:00", evitando que las ventas se pierdan a las 12:00 AM.
+ */
+export function getActiveShiftWindow(
+  settings: Pick<CashAutoCloseSettings, 'shift_start_time' | 'auto_close_time'>,
+  now = new Date()
+): {
+  startIso: string;
+  endIso: string;
+  startDateBogota: string;
+  endDateBogota: string;
+  crossesMidnight: boolean;
+  startTime: string;
+  endTime: string;
+} {
+  const startTime = formatTimeHHMM(settings.shift_start_time, DEFAULT_START_TIME);
+  const endTime = formatTimeHHMM(settings.auto_close_time, DEFAULT_TIME);
+  const [sh, sm] = startTime.split(':').map(Number);
+  const [eh, em] = endTime.split(':').map(Number);
+
+  const startMin = sh * 60 + sm;
+  const endMin = eh * 60 + em;
+  const crossesMidnight = startMin >= endMin;
+
+  const { ymd, curH, curM } = getBogotaDateTimeParts(now);
+  const curMin = curH * 60 + curM;
+
+  let startDateBogota = ymd;
+  let endDateBogota = ymd;
+
+  if (crossesMidnight) {
+    if (curMin < endMin) {
+      startDateBogota = addDaysToYmd(ymd, -1);
+      endDateBogota = ymd;
+    } else {
+      startDateBogota = ymd;
+      endDateBogota = addDaysToYmd(ymd, 1);
+    }
+  } else {
+    if (curMin < startMin) {
+      startDateBogota = addDaysToYmd(ymd, -1);
+      endDateBogota = addDaysToYmd(ymd, -1);
+    }
+  }
+
+  return {
+    startIso: new Date(`${startDateBogota}T${startTime}:00-05:00`).toISOString(),
+    endIso: new Date(`${endDateBogota}T${endTime}:00-05:00`).toISOString(),
+    startDateBogota,
+    endDateBogota,
+    crossesMidnight,
+    startTime,
+    endTime,
   };
 }
 

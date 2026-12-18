@@ -43,6 +43,7 @@ import {
   exportSalesAndExpensesExcel,
   exportCashSessionShiftExcel,
 } from '@/lib/excelExport';
+import { getActiveShiftWindow, getCashAutoCloseSettings } from '@/lib/cashAutoClose';
 import { PaginationBar, paginateSlice } from '@/components/Pagination';
 import {
   buildWaiterLeaderboard,
@@ -303,8 +304,14 @@ function Skeleton({ className = '' }: { className?: string }) {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-type Preset = 'hoy' | 'semana' | 'mes' | 'mes_anterior' | 'trimestre' | 'anio' | 'custom';
+type Preset = 'turno' | 'hoy' | 'semana' | 'mes' | 'mes_anterior' | 'trimestre' | 'anio' | 'custom';
 type ReportTab = 'resumen' | 'tomadores' | 'cierres' | 'facturas' | 'anulados' | 'auditoria';
+
+interface ExactShiftWindow {
+  startIso: string;
+  endIso: string;
+  label: string;
+}
 
 export default function ReportesPage() {
   const router = useRouter();
@@ -312,9 +319,10 @@ export default function ReportesPage() {
   const [authLoading, setAuthLoading] = useState(true);
 
   // Date range
-  const [preset, setPreset] = useState<Preset>('mes');
-  const [dateFrom, setDateFrom] = useState(() => getDateRange('mes').from);
-  const [dateTo, setDateTo] = useState(() => getDateRange('mes').to);
+  const [preset, setPreset] = useState<Preset>('turno');
+  const [dateFrom, setDateFrom] = useState(() => getDateRange('hoy').from);
+  const [dateTo, setDateTo] = useState(() => getDateRange('hoy').to);
+  const [activeShiftWindow, setActiveShiftWindow] = useState<ExactShiftWindow | null>(null);
   const [activeTab, setActiveTab] = useState<ReportTab>('resumen');
 
   // Data
@@ -420,55 +428,64 @@ export default function ReportesPage() {
 
   // ─── Loaders con Fallback Directo ─────────────────────────────────────────
 
-  const loadSalesAndSummary = useCallback(async (from: string, to: string) => {
-    setLoadingSummary(true);
-    setLoadingCharts(true);
-    setLoadError(null);
+  const loadSalesAndSummary = useCallback(
+    async (from: string, to: string, win?: ExactShiftWindow | null) => {
+      setLoadingSummary(true);
+      setLoadingCharts(true);
+      setLoadError(null);
 
-    try {
-      // 1) Traer ventas relevantes (tanto completadas como anuladas, incluyendo las que tienen completed_at NULL)
-      // Usamos margen de 3 días antes en created_at para no perder comandas creadas días atrás y cobradas/anuladas hoy
-      const bufferDate = new Date(from + 'T00:00:00-05:00');
-      bufferDate.setDate(bufferDate.getDate() - 3);
-      const bufferIso = bufferDate.toISOString();
+      try {
+        // 1) Traer ventas relevantes (tanto completadas como anuladas, incluyendo las que tienen completed_at NULL)
+        // Usamos margen de 3 días antes en created_at para no perder comandas creadas días atrás y cobradas/anuladas hoy
+        const bufferDate = new Date(from + 'T00:00:00-05:00');
+        bufferDate.setDate(bufferDate.getDate() - 3);
+        const bufferIso = bufferDate.toISOString();
 
-      const primarySalesRes = await supabase
-        .from('sales')
-        .select('id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id')
-        .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-        .order('created_at', { ascending: false })
-        .limit(5000);
-
-      let rawSales = primarySalesRes.data;
-      let salesErr = primarySalesRes.error;
-      if (salesErr) {
-        const fbSalesRes = await supabase
+        const primarySalesRes = await supabase
           .from('sales')
-          .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id')
+          .select('id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id')
           .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
           .order('created_at', { ascending: false })
           .limit(5000);
-        rawSales = fbSalesRes.data as typeof primarySalesRes.data;
-        salesErr = fbSalesRes.error;
-      }
 
-      if (salesErr) {
-        setLoadError(`Error consultando ventas: ${salesErr.message}`);
-      }
-
-      const isPrivileged = profile?.role === 'super_admin' || profile?.role === 'admin';
-
-      const allSales = ((rawSales ?? []) as (SaleRow & { cashier_id?: string })[]).filter((row) => {
-        const ts = row.completed_at ?? row.paid_at ?? row.created_at;
-        if (!ts) return false;
-        const dStr = toBogotaDateStr(new Date(ts));
-        const inDate = dStr >= from && dStr <= to;
-        if (!inDate) return false;
-        if (!isPrivileged && profile?.id && row.cashier_id && row.cashier_id !== profile.id) {
-          return false;
+        let rawSales = primarySalesRes.data;
+        let salesErr = primarySalesRes.error;
+        if (salesErr) {
+          const fbSalesRes = await supabase
+            .from('sales')
+            .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id')
+            .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
+            .order('created_at', { ascending: false })
+            .limit(5000);
+          rawSales = fbSalesRes.data as typeof primarySalesRes.data;
+          salesErr = fbSalesRes.error;
         }
-        return true;
-      });
+
+        if (salesErr) {
+          setLoadError(`Error consultando ventas: ${salesErr.message}`);
+        }
+
+        const isPrivileged = profile?.role === 'super_admin' || profile?.role === 'admin';
+        const winStartMs = win ? new Date(win.startIso).getTime() : null;
+        const winEndMs = win ? new Date(win.endIso).getTime() : null;
+
+        const allSales = ((rawSales ?? []) as (SaleRow & { cashier_id?: string })[]).filter((row) => {
+          const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+          if (!ts) return false;
+          let inRange = false;
+          if (winStartMs !== null && winEndMs !== null) {
+            const ms = new Date(ts).getTime();
+            inRange = ms >= winStartMs && ms <= winEndMs;
+          } else {
+            const dStr = toBogotaDateStr(new Date(ts));
+            inRange = dStr >= from && dStr <= to;
+          }
+          if (!inRange) return false;
+          if (!isPrivileged && profile?.id && row.cashier_id && row.cashier_id !== profile.id) {
+            return false;
+          }
+          return true;
+        });
 
       const completedRows = allSales
         .filter((r) => ['completada', 'paid', 'completed'].includes(String(r.status)))
@@ -533,17 +550,20 @@ export default function ReportesPage() {
       const expRes = await supabase
         .from('expenses')
         .select('created_at, category, description, amount, from_cash_drawer, session_id, profiles(full_name)')
-        .gte('created_at', `${from}T00:00:00-05:00`)
-        .lte('created_at', `${to}T23:59:59-05:00`)
+        .gte('created_at', win ? win.startIso : `${from}T00:00:00-05:00`)
+        .lte('created_at', win ? win.endIso : `${to}T23:59:59-05:00`)
         .order('created_at', { ascending: false });
       const expRows = (expRes.data ?? []) as unknown as PeriodExpenseRow[];
       setPeriodExpenses(expRows);
 
-      // 3) Intentar RPC get_sales_summary; si falla o no existe, calcular directo
-      const { data: rpcSummary, error: rpcErr } = await supabase.rpc('get_sales_summary', {
-        p_date_from: from,
-        p_date_to: to,
-      });
+      // 3) Si es ventana exacta de turno (cruza medianoche), calcular directo para no cortar a las 12 AM;
+      //    en rangos calendario intentar RPC get_sales_summary primero
+      const { data: rpcSummary, error: rpcErr } = win
+        ? { data: null, error: null }
+        : await supabase.rpc('get_sales_summary', {
+            p_date_from: from,
+            p_date_to: to,
+          });
 
       const totalRevenueExact = completedRows.reduce(
         (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
@@ -603,36 +623,46 @@ export default function ReportesPage() {
     }
   }, []);
 
-  const loadTopProducts = useCallback(async (from: string, to: string) => {
-    setLoadingProducts(true);
-    try {
-      const { data, error } = await supabase.rpc('get_top_products', {
-        p_date_from: from,
-        p_date_to: to,
-        p_limit: 10,
-      });
+  const loadTopProducts = useCallback(
+    async (from: string, to: string, win?: ExactShiftWindow | null) => {
+      setLoadingProducts(true);
+      try {
+        if (!win) {
+          const { data, error } = await supabase.rpc('get_top_products', {
+            p_date_from: from,
+            p_date_to: to,
+            p_limit: 10,
+          });
 
-      if (!error && data) {
-        setTopProducts(data);
-        setLoadingProducts(false);
-        return;
-      }
+          if (!error && data) {
+            setTopProducts(data);
+            setLoadingProducts(false);
+            return;
+          }
+        }
 
-      // Fallback directo si la RPC falla o no existe
-      const { data: salesRows } = await supabase
-        .from('sales')
-        .select('id, completed_at, paid_at, created_at, status')
-        .gte('created_at', `${from}T00:00:00-05:00`)
-        .limit(500);
+        const winStartMs = win ? new Date(win.startIso).getTime() : null;
+        const winEndMs = win ? new Date(win.endIso).getTime() : null;
 
-      const validIds = (salesRows ?? [])
-        .filter((s) => {
-          if (!['completada', 'paid', 'completed'].includes(String(s.status))) return false;
-          const ts = s.completed_at ?? s.paid_at ?? s.created_at;
-          const d = toBogotaDateStr(new Date(ts));
-          return d >= from && d <= to;
-        })
-        .map((s) => s.id);
+        // Cálculo directo (soporta ventanas nocturnas que cruzan medianoche)
+        const { data: salesRows } = await supabase
+          .from('sales')
+          .select('id, completed_at, paid_at, created_at, status')
+          .gte('created_at', win ? win.startIso : `${from}T00:00:00-05:00`)
+          .limit(1000);
+
+        const validIds = (salesRows ?? [])
+          .filter((s) => {
+            if (!['completada', 'paid', 'completed'].includes(String(s.status))) return false;
+            const ts = s.completed_at ?? s.paid_at ?? s.created_at;
+            if (winStartMs !== null && winEndMs !== null) {
+              const ms = new Date(ts).getTime();
+              return ms >= winStartMs && ms <= winEndMs;
+            }
+            const d = toBogotaDateStr(new Date(ts));
+            return d >= from && d <= to;
+          })
+          .map((s) => s.id);
 
       if (validIds.length === 0) {
         setTopProducts([]);
@@ -822,18 +852,19 @@ export default function ReportesPage() {
     }
   }
 
-  const loadWaiterSalesBreakdown = useCallback(async (from: string, to: string) => {
-    setLoadingWaiters(true);
-    try {
-      const bufferDate = new Date(from + 'T00:00:00-05:00');
-      bufferDate.setDate(bufferDate.getDate() - 3);
-      const bufferIso = bufferDate.toISOString();
+  const loadWaiterSalesBreakdown = useCallback(
+    async (from: string, to: string, win?: ExactShiftWindow | null) => {
+      setLoadingWaiters(true);
+      try {
+        const bufferDate = new Date(from + 'T00:00:00-05:00');
+        bufferDate.setDate(bufferDate.getDate() - 3);
+        const bufferIso = bufferDate.toISOString();
 
-      const [{ data: profs }, primaryRes] = await Promise.all([
-        supabase.from('profiles').select('id, full_name, role'),
-        supabase
-          .from('sales')
-          .select(`
+        const [{ data: profs }, primaryRes] = await Promise.all([
+          supabase.from('profiles').select('id, full_name, role'),
+          supabase
+            .from('sales')
+            .select(`
             id,
             invoice_number,
             table_or_reference,
@@ -857,9 +888,9 @@ export default function ReportesPage() {
               products ( name )
             )
           `)
-          .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-          .limit(5000),
-      ]);
+            .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
+            .limit(5000),
+        ]);
 
       let rawSales = primaryRes.data;
       if (primaryRes.error) {
@@ -919,12 +950,19 @@ export default function ReportesPage() {
         }
       }
 
+      const winStartMs = win ? new Date(win.startIso).getTime() : null;
+      const winEndMs = win ? new Date(win.endIso).getTime() : null;
+
       const filtered = ((rawSales ?? []) as unknown as WaiterSaleInput[]).filter((row) => {
         if (!['pendiente', 'completada', 'paid', 'completed'].includes(String(row.status))) {
           return false;
         }
         const ts = row.completed_at ?? row.paid_at ?? row.created_at;
         if (!ts) return false;
+        if (winStartMs !== null && winEndMs !== null) {
+          const ms = new Date(ts).getTime();
+          return ms >= winStartMs && ms <= winEndMs;
+        }
         const dStr = toBogotaDateStr(new Date(ts));
         return dStr >= from && dStr <= to;
       });
@@ -944,14 +982,64 @@ export default function ReportesPage() {
     }
   }, []);
 
+  const resolveCurrentShiftRange = useCallback(async (): Promise<{
+    from: string;
+    to: string;
+    win: ExactShiftWindow;
+  }> => {
+    const [cfg, { data: openSess }] = await Promise.all([
+      getCashAutoCloseSettings(),
+      supabase
+        .from('cash_sessions')
+        .select('id, opened_at')
+        .in('status', ['abierta', 'open'])
+        .order('opened_at', { ascending: false })
+        .limit(1)
+        .maybeSingle(),
+    ]);
+
+    const cfgWin = getActiveShiftWindow(cfg);
+    if (openSess?.opened_at) {
+      const now = new Date();
+      const endMs = Math.max(now.getTime(), new Date(cfgWin.endIso).getTime());
+      const startDate = toBogotaDateStr(new Date(openSess.opened_at));
+      const endDate = toBogotaDateStr(new Date(endMs));
+      const openTimeStr = new Date(openSess.opened_at).toLocaleString('es-CO', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      return {
+        from: startDate,
+        to: endDate,
+        win: {
+          startIso: openSess.opened_at,
+          endIso: new Date(endMs).toISOString(),
+          label: `Turno abierto desde ${openTimeStr} (${cfgWin.startTime} → ${cfgWin.endTime})`,
+        },
+      };
+    }
+
+    return {
+      from: cfgWin.startDateBogota,
+      to: cfgWin.endDateBogota,
+      win: {
+        startIso: cfgWin.startIso,
+        endIso: cfgWin.endIso,
+        label: `Jornada ${cfgWin.startTime} → ${cfgWin.endTime}${cfgWin.crossesMidnight ? ' (día sig.)' : ''}`,
+      },
+    };
+  }, []);
+
   const loadAll = useCallback(
-    (from: string, to: string) => {
-      void loadSalesAndSummary(from, to);
-      void loadTopProducts(from, to);
+    (from: string, to: string, win?: ExactShiftWindow | null) => {
+      void loadSalesAndSummary(from, to, win);
+      void loadTopProducts(from, to, win);
       void loadLowStock();
       void loadAudit();
       void loadCashSessions(from, to);
-      void loadWaiterSalesBreakdown(from, to);
+      void loadWaiterSalesBreakdown(from, to, win);
     },
     [
       loadSalesAndSummary,
@@ -965,7 +1053,13 @@ export default function ReportesPage() {
 
   useEffect(() => {
     if (!authLoading && profile) {
-      loadAll(dateFrom, dateTo);
+      void (async () => {
+        const { from, to, win } = await resolveCurrentShiftRange();
+        setDateFrom(from);
+        setDateTo(to);
+        setActiveShiftWindow(win);
+        loadAll(from, to, win);
+      })();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, profile]);
@@ -976,10 +1070,17 @@ export default function ReportesPage() {
     () =>
       auditLogs.filter((log) => {
         if (log.action !== 'DELETE_ORDER') return false;
+        if (preset === 'turno' && activeShiftWindow) {
+          const ms = new Date(log.created_at).getTime();
+          return (
+            ms >= new Date(activeShiftWindow.startIso).getTime() &&
+            ms <= new Date(activeShiftWindow.endIso).getTime()
+          );
+        }
         const dStr = toBogotaDateStr(new Date(log.created_at));
         return dStr >= dateFrom && dStr <= dateTo;
       }),
-    [auditLogs, dateFrom, dateTo]
+    [auditLogs, dateFrom, dateTo, preset, activeShiftWindow]
   );
 
   const cancelAuditBySaleId = useMemo(() => {
@@ -1149,20 +1250,31 @@ export default function ReportesPage() {
     setAuditPage(1);
   }
 
-  function applyPreset(p: Preset) {
+  async function applyPreset(p: Preset) {
     setPreset(p);
+    if (p === 'turno') {
+      const { from, to, win } = await resolveCurrentShiftRange();
+      setDateFrom(from);
+      setDateTo(to);
+      setActiveShiftWindow(win);
+      resetReportFiltersAndPages();
+      loadAll(from, to, win);
+      return;
+    }
+    setActiveShiftWindow(null);
     if (p !== 'custom') {
       const { from, to } = getDateRange(p);
       setDateFrom(from);
       setDateTo(to);
       resetReportFiltersAndPages();
-      loadAll(from, to);
+      loadAll(from, to, null);
     }
   }
 
   function handleFilter() {
+    setActiveShiftWindow(null);
     resetReportFiltersAndPages();
-    loadAll(dateFrom, dateTo);
+    loadAll(dateFrom, dateTo, null);
   }
 
   async function handleVoidSale(sale: SaleRow) {
@@ -1179,7 +1291,7 @@ export default function ReportesPage() {
       alert(error.message);
       return;
     }
-    loadAll(dateFrom, dateTo);
+    loadAll(dateFrom, dateTo, preset === 'turno' ? activeShiftWindow : null);
   }
 
   async function handleDeleteSale(sale: SaleRow) {
@@ -1224,7 +1336,7 @@ export default function ReportesPage() {
     } else {
       setVoidingId(null);
     }
-    loadAll(dateFrom, dateTo);
+    loadAll(dateFrom, dateTo, preset === 'turno' ? activeShiftWindow : null);
   }
 
   // ─── Render: loading ──────────────────────────────────────────────────────
@@ -1253,6 +1365,7 @@ export default function ReportesPage() {
   }));
 
   const PRESET_BUTTONS: { key: Preset; label: string }[] = [
+    { key: 'turno', label: 'Turno Actual' },
     { key: 'hoy', label: 'Hoy' },
     { key: 'semana', label: 'Esta semana' },
     { key: 'mes', label: 'Este mes' },
@@ -1292,8 +1405,8 @@ export default function ReportesPage() {
                     supabase
                       .from('stock_movements')
                       .select('*, products(name), profiles(full_name)')
-                      .gte('created_at', `${dateFrom}T00:00:00-05:00`)
-                      .lte('created_at', `${dateTo}T23:59:59-05:00`)
+                      .gte('created_at', preset === 'turno' && activeShiftWindow ? activeShiftWindow.startIso : `${dateFrom}T00:00:00-05:00`)
+                      .lte('created_at', preset === 'turno' && activeShiftWindow ? activeShiftWindow.endIso : `${dateTo}T23:59:59-05:00`)
                       .order('created_at', { ascending: false })
                       .limit(5000),
                   ]);
@@ -1471,7 +1584,13 @@ export default function ReportesPage() {
               </button>
             )}
             <button
-              onClick={() => loadAll(dateFrom, dateTo)}
+              onClick={() => {
+                if (preset === 'turno') {
+                  void applyPreset('turno');
+                } else {
+                  loadAll(dateFrom, dateTo, null);
+                }
+              }}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
             >
               <RefreshCw className="w-3.5 h-3.5 text-amber-400" />
@@ -1531,7 +1650,7 @@ export default function ReportesPage() {
             </div>
           )}
           <p className="text-[11px] text-slate-500 ml-auto font-mono">
-            {dateFrom} → {dateTo}
+            {preset === 'turno' && activeShiftWindow ? activeShiftWindow.label : `${dateFrom} → ${dateTo}`}
           </p>
         </div>
 

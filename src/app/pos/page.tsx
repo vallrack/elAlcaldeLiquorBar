@@ -284,6 +284,7 @@ export default function POSPage() {
   const prevActiveSessionIdRef = useRef<string | null>(null);
   const [autoCloseCfg, setAutoCloseCfg] = useState<CashAutoCloseSettings>({
     auto_close_enabled: true,
+    shift_start_time: '18:00',
     auto_close_time: '03:00',
     timezone: 'America/Bogota',
   });
@@ -1685,13 +1686,17 @@ export default function POSPage() {
               </button>
             )}
 
-            <span
-              className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-slate-950 border border-slate-800 text-amber-300/90 flex items-center gap-1"
-              title="Horario de cierre automático si el cajero olvida cerrar manualmente"
+            <button
+              type="button"
+              onClick={() => router.push('/caja')}
+              className="text-[11px] font-mono px-2.5 py-1 rounded-full bg-slate-950 hover:bg-slate-800 border border-slate-800 text-amber-300/90 flex items-center gap-1 transition-colors"
+              title="Configurar hora de inicio y fin del turno en Control de Caja"
             >
               <Timer className="w-3 h-3 text-amber-400" />
-              {autoCloseCfg.auto_close_enabled ? `Auto-cierre ${autoCloseCfg.auto_close_time}` : 'Cierre manual'}
-            </span>
+              {autoCloseCfg.auto_close_enabled
+                ? `Turno ${autoCloseCfg.shift_start_time} → ${autoCloseCfg.auto_close_time}`
+                : `Turno ${autoCloseCfg.shift_start_time} · Manual`}
+            </button>
 
             <span className={`text-xs font-semibold flex items-center gap-1 ${isOnline ? 'text-emerald-400' : 'text-rose-400'}`}>
               {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}

@@ -6,6 +6,7 @@ import { SidebarLayout } from '@/components/SidebarLayout';
 import {
   autoCloseExpiredCashSessions,
   getCashAutoCloseSettings,
+  saveCashShiftScheduleSettings,
   CashAutoCloseSettings,
   resetShiftOperationalState,
 } from '@/lib/cashAutoClose';
@@ -377,6 +378,7 @@ export default function CajaPage() {
   // Cierre automático programado
   const [autoCloseSettings, setAutoCloseSettings] = useState<CashAutoCloseSettings>({
     auto_close_enabled: true,
+    shift_start_time: '18:00',
     auto_close_time: '03:00',
     timezone: 'America/Bogota',
   });
@@ -386,6 +388,7 @@ export default function CajaPage() {
   const actualCashInputRef = useRef<HTMLInputElement>(null);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
+  const canManageShiftSchedule = ['super_admin', 'admin', 'cajero'].includes(profile?.role ?? '');
   const { can } = useRolePermissions(profile?.role);
   const canViewWaiters = can('ver_ventas_meseros');
   const canConfigPrinter = can('configurar_impresora');
@@ -669,32 +672,21 @@ export default function CajaPage() {
 
   async function handleSaveSchedule(e: React.FormEvent) {
     e.preventDefault();
-    if (!isAdmin || !profile) return;
+    if (!canManageShiftSchedule || !profile) return;
     setSavingSchedule(true);
     setScheduleNotice(null);
-    const timeFormatted = `${autoCloseSettings.auto_close_time}:00`;
-    const { error: upErr } = await supabase.from('cash_settings').upsert({
-      id: 1,
-      auto_close_enabled: autoCloseSettings.auto_close_enabled,
-      auto_close_time: timeFormatted,
-      timezone: 'America/Bogota',
-      updated_at: new Date().toISOString(),
-      updated_by: profile.id,
-    });
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(
-        'alcalde_cash_autoclose_settings_v1',
-        JSON.stringify(autoCloseSettings)
-      );
-    }
+    const res = await saveCashShiftScheduleSettings(autoCloseSettings, profile.id);
     setSavingSchedule(false);
-    if (upErr) {
-      setScheduleNotice(`Guardado localmente (ejecuta migración 006 en Supabase): ${upErr.message}`);
+    if (!res.ok) {
+      setScheduleNotice(`No se pudo guardar el horario en Supabase: ${res.warning ?? 'Error'}`);
+    } else if (res.warning) {
+      setScheduleNotice(res.warning);
     } else {
+      const crosses = autoCloseSettings.shift_start_time >= autoCloseSettings.auto_close_time;
       setScheduleNotice(
         autoCloseSettings.auto_close_enabled
-          ? `✓ Horario guardado: cierre automático diario a las ${autoCloseSettings.auto_close_time} (hora Colombia).`
-          : '✓ Cierre automático desactivado.'
+          ? `✓ Horario guardado: turno ${autoCloseSettings.shift_start_time} → ${autoCloseSettings.auto_close_time}${crosses ? ' (día siguiente, sin corte a medianoche)' : ''} con cierre automático activo.`
+          : `✓ Horario guardado: turno ${autoCloseSettings.shift_start_time} → ${autoCloseSettings.auto_close_time} (cierre manual).`
       );
     }
   }
@@ -900,26 +892,55 @@ export default function CajaPage() {
           </div>
         </div>
 
-        {/* Horario de cierre automático */}
+        {/* Horario de turno (inicio / fin) y cierre automático */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center shrink-0">
               <Timer className="w-4 h-4 text-amber-400" />
             </div>
             <div>
-              <p className="text-xs font-bold text-slate-200">
-                Horario de Cierre Automático de Caja
+              <p className="text-xs font-bold text-slate-200 flex items-center gap-2 flex-wrap">
+                <span>Horario del Turno y Cierre Automático</span>
+                {autoCloseSettings.shift_start_time >= autoCloseSettings.auto_close_time && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 font-semibold">
+                    Cruza medianoche (sin corte a las 12 AM)
+                  </span>
+                )}
               </p>
               <p className="text-[11px] text-slate-400">
+                Jornada: <strong className="text-slate-200">{autoCloseSettings.shift_start_time}</strong> →{' '}
+                <strong className="text-amber-300">{autoCloseSettings.auto_close_time}</strong> (hora Colombia) ·{' '}
                 {autoCloseSettings.auto_close_enabled
-                  ? `Activo · Cierra automáticamente a las ${autoCloseSettings.auto_close_time} (hora Colombia) si el cajero olvida cerrar.`
-                  : 'Desactivado · Solo cierre manual.'}
+                  ? 'Cierra automáticamente al terminar si no se cerró manualmente.'
+                  : 'Solo cierre manual.'}
               </p>
             </div>
           </div>
 
-          {isAdmin ? (
+          {canManageShiftSchedule ? (
             <form onSubmit={handleSaveSchedule} className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold bg-slate-950 border border-slate-800 px-2.5 py-1 rounded-lg">
+                <span>Inicia:</span>
+                <input
+                  type="time"
+                  value={autoCloseSettings.shift_start_time}
+                  onChange={(e) =>
+                    setAutoCloseSettings((s) => ({ ...s, shift_start_time: e.target.value }))
+                  }
+                  className="bg-transparent text-xs font-mono text-slate-100 outline-none"
+                />
+              </label>
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-300 font-semibold bg-slate-950 border border-slate-800 px-2.5 py-1 rounded-lg">
+                <span>Termina:</span>
+                <input
+                  type="time"
+                  value={autoCloseSettings.auto_close_time}
+                  onChange={(e) =>
+                    setAutoCloseSettings((s) => ({ ...s, auto_close_time: e.target.value }))
+                  }
+                  className="bg-transparent text-xs font-mono text-amber-300 outline-none"
+                />
+              </label>
               <label className="flex items-center gap-1.5 text-xs text-slate-300 font-semibold cursor-pointer bg-slate-950 border border-slate-800 px-2.5 py-1.5 rounded-lg">
                 <input
                   type="checkbox"
@@ -929,17 +950,8 @@ export default function CajaPage() {
                   }
                   className="accent-amber-500 w-3.5 h-3.5"
                 />
-                Activo
+                Auto-cierre
               </label>
-              <input
-                type="time"
-                value={autoCloseSettings.auto_close_time}
-                onChange={(e) =>
-                  setAutoCloseSettings((s) => ({ ...s, auto_close_time: e.target.value }))
-                }
-                disabled={!autoCloseSettings.auto_close_enabled}
-                className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-100 outline-none focus:border-amber-500 disabled:opacity-40"
-              />
               <button
                 type="submit"
                 disabled={savingSchedule}
@@ -958,9 +970,7 @@ export default function CajaPage() {
             </form>
           ) : (
             <span className="text-[11px] font-mono px-3 py-1 rounded-full bg-slate-950 border border-slate-800 text-amber-300 font-bold">
-              {autoCloseSettings.auto_close_enabled
-                ? `Auto-cierre: ${autoCloseSettings.auto_close_time} COL`
-                : 'Manual'}
+              Turno: {autoCloseSettings.shift_start_time} → {autoCloseSettings.auto_close_time} COL
             </span>
           )}
         </div>
