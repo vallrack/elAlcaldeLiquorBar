@@ -47,8 +47,11 @@ export async function POST(req: NextRequest) {
     .eq('id', user.id)
     .single();
 
-  if (!profile?.active || !['super_admin', 'admin', 'cajero', 'cashier'].includes(profile.role)) {
-    return NextResponse.json({ error: 'Sin permisos para recuperar turno de caja' }, { status: 403 });
+  if (!profile?.active || profile.role !== 'super_admin') {
+    return NextResponse.json(
+      { error: 'Acceso exclusivo para Super Admin: solo Super Admin puede recuperar turnos y cuentas.' },
+      { status: 403 }
+    );
   }
 
   let body: { sessionId?: string | null } = {};

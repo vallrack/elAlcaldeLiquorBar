@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { supabase } from '@/lib/supabaseClient';
 import { SidebarLayout } from '@/components/SidebarLayout';
-import { BarChart, MiniLineChart, DonutChart, StatCard } from '@/components/Charts';
+import { BarChart, ColumnChart, MiniLineChart, DonutChart, StatCard, LinePoint } from '@/components/Charts';
 import {
   BarChart3,
   ShoppingBag,
@@ -196,14 +196,64 @@ function getDateRange(preset: string): { from: string; to: string } {
     const d = new Date(now.getTime() - 89 * 24 * 60 * 60 * 1000);
     return { from: toBogotaDateStr(d), to: toStr };
   }
+  if (preset === 'meses') {
+    const [y, m] = toStr.split('-').map(Number);
+    const startDt = new Date(Date.UTC(y, m - 6, 1, 12, 0, 0));
+    return { from: startDt.toISOString().slice(0, 10), to: toStr };
+  }
   if (preset === 'anio') {
     const [y] = toStr.split('-');
     return { from: `${y}-01-01`, to: toStr };
+  }
+  if (preset === 'anios') {
+    return { from: '2020-01-01', to: toStr };
   }
   return { from: toStr, to: toStr };
 }
 
 type PeriodGroupMode = 'day' | 'week' | 'month';
+type ChartGranularity = 'turno' | 'day' | 'week' | 'month' | 'months' | 'year' | 'years';
+
+function getBogotaParts(d: Date): { y: number; m: number; d: number; h: number; ymd: string } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Bogota',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+  const y = get('year');
+  const m = get('month');
+  const day = get('day');
+  const h = get('hour') % 24;
+  return {
+    y,
+    m,
+    d: day,
+    h,
+    ymd: `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`,
+  };
+}
+
+function addDaysToYmd(ymd: string, deltaDays: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
+}
+
+function formatShortDayBogota(ymd: string): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  if (!y || !m || !d) return ymd;
+  return new Date(Date.UTC(y, m - 1, d, 12, 0, 0)).toLocaleDateString('es-CO', {
+    day: '2-digit',
+    month: 'short',
+    timeZone: 'UTC',
+  });
+}
+
+const MONTH_SHORT_ES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
 function getBogotaWeekRange(ymd: string): { monday: string; sunday: string; label: string } {
   const [y, m, d] = ymd.split('-').map(Number);
@@ -308,7 +358,16 @@ function Skeleton({ className = '' }: { className?: string }) {
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
 
-type Preset = 'turno' | 'hoy' | 'semana' | 'mes' | 'mes_anterior' | 'trimestre' | 'anio' | 'custom';
+type Preset =
+  | 'turno'
+  | 'hoy'
+  | 'semana'
+  | 'mes'
+  | 'mes_anterior'
+  | 'meses'
+  | 'anio'
+  | 'anios'
+  | 'custom';
 type ReportTab = 'resumen' | 'tomadores' | 'cierres' | 'facturas' | 'anulados' | 'auditoria';
 
 interface ExactShiftWindow {
@@ -368,7 +427,14 @@ export default function ReportesPage() {
   const [waiterPeriodPages, setWaiterPeriodPages] = useState<Record<string, number>>({});
   const [waiterOrderPages, setWaiterOrderPages] = useState<Record<string, number>>({});
   const [openWaiterDates, setOpenWaiterDates] = useState<Record<string, boolean>>({});
-  const [chartGroupMode, setChartGroupMode] = useState<'auto' | PeriodGroupMode>('auto');
+  const [chartGranularity, setChartGranularity] = useState<ChartGranularity>('turno');
+  const [chartStyle, setChartStyle] = useState<'bar' | 'line'>('bar');
+  const [turnoChartView, setTurnoChartView] = useState<'hourly' | 'sessions'>('hourly');
+  const [chartSeries, setChartSeries] = useState<LinePoint[]>([]);
+  const [chartSubtitle, setChartSubtitle] = useState<string>('');
+  const [loadingChartSeries, setLoadingChartSeries] = useState<boolean>(true);
+  const [cierresScope, setCierresScope] = useState<'all' | 'period'>('all');
+  const chartReqIdRef = useRef(0);
   const [cierresPage, setCierresPage] = useState(1);
   const [facturasPage, setFacturasPage] = useState(1);
   const [facturasPageSize, setFacturasPageSize] = useState(15);
@@ -430,7 +496,42 @@ export default function ReportesPage() {
     })();
   }, [router]);
 
-  // ─── Loaders con Fallback Directo ─────────────────────────────────────────
+  // ─── Loaders con Fallback Directo y Paginación Completa ───────────────────
+
+  const fetchSalesRowsPaged = useCallback(
+    async (startIso: string, bufferIso: string, includeBreakdown = true) => {
+      const PAGE_SIZE = 1000;
+      const MAX_PAGES = 20;
+      const selectCols = includeBreakdown
+        ? 'id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id'
+        : 'id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id';
+
+      const collected: (SaleRow & { cashier_id?: string })[] = [];
+      let lastError: { message: string } | null = null;
+
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const fromIdx = page * PAGE_SIZE;
+        const toIdx = fromIdx + PAGE_SIZE - 1;
+        const res = await supabase
+          .from('sales')
+          .select(selectCols)
+          .or(`completed_at.gte.${startIso},created_at.gte.${bufferIso}`)
+          .order('created_at', { ascending: false })
+          .range(fromIdx, toIdx);
+
+        if (res.error) {
+          lastError = res.error;
+          break;
+        }
+        const chunk = (res.data ?? []) as unknown as (SaleRow & { cashier_id?: string })[];
+        collected.push(...chunk);
+        if (chunk.length < PAGE_SIZE) break;
+      }
+
+      return { data: collected, error: lastError };
+    },
+    []
+  );
 
   const loadSalesAndSummary = useCallback(
     async (from: string, to: string, win?: ExactShiftWindow | null) => {
@@ -439,31 +540,18 @@ export default function ReportesPage() {
       setLoadError(null);
 
       try {
-        // 1) Traer ventas relevantes (tanto completadas como anuladas, incluyendo las que tienen completed_at NULL)
-        // Usamos margen de 3 días antes en created_at para no perder comandas creadas días atrás y cobradas/anuladas hoy
+        // 1) Traer ventas paginadas (sin tope de 1000 filas de PostgREST)
+        const startIso = win ? win.startIso : `${from}T00:00:00-05:00`;
         const bufferDate = new Date(from + 'T00:00:00-05:00');
         bufferDate.setDate(bufferDate.getDate() - 3);
         const bufferIso = bufferDate.toISOString();
 
-        const primarySalesRes = await supabase
-          .from('sales')
-          .select('id, invoice_number, table_or_reference, payment_method, payment_breakdown, subtotal, discount, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id')
-          .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-          .order('created_at', { ascending: false })
-          .limit(5000);
-
-        let rawSales = primarySalesRes.data;
-        let salesErr = primarySalesRes.error;
-        if (salesErr) {
-          const fbSalesRes = await supabase
-            .from('sales')
-            .select('id, invoice_number, table_or_reference, payment_method, subtotal, tip_amount, total, status, cash_session_id, completed_at, paid_at, created_at, cashier_id')
-            .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-            .order('created_at', { ascending: false })
-            .limit(5000);
-          rawSales = fbSalesRes.data as typeof primarySalesRes.data;
-          salesErr = fbSalesRes.error;
+        let salesRes = await fetchSalesRowsPaged(startIso, bufferIso, true);
+        if (salesRes.error) {
+          salesRes = await fetchSalesRowsPaged(startIso, bufferIso, false);
         }
+        const rawSales = salesRes.data;
+        const salesErr = salesRes.error;
 
         if (salesErr) {
           setLoadError(`Error consultando ventas: ${salesErr.message}`);
@@ -626,7 +714,7 @@ export default function ReportesPage() {
         setLoadingCharts(false);
       }
     },
-    [profile?.id, profile?.role]
+    [profile?.id, profile?.role, fetchSalesRowsPaged]
   );
 
   const loadTopProducts = useCallback(
@@ -757,100 +845,108 @@ export default function ReportesPage() {
     }
   }, []);
 
-  const loadCashSessions = useCallback(async (from: string, to: string) => {
-    setLoadingCierres(true);
-    try {
-      const isPrivileged = profile?.role === 'super_admin' || profile?.role === 'admin';
-
-      // 1. Turnos actuales (abiertos en vivo)
-      let openQuery = supabase
-        .from('cash_sessions')
-        .select('*, profiles(full_name)')
-        .eq('status', 'abierta')
-        .order('opened_at', { ascending: false });
-
-      if (!isPrivileged && profile?.id) {
-        openQuery = openQuery.eq('cashier_id', profile.id);
-      }
-
-      const { data: openData, error: openErr } = await openQuery;
-
-      if (openErr) {
-        let openPlainQuery = supabase
+  const loadCashSessions = useCallback(
+    async (from: string, to: string, scope: 'all' | 'period' = cierresScope) => {
+      setLoadingCierres(true);
+      try {
+        // Todos los roles con acceso a Reportes (super_admin, admin y cajero)
+        // pueden ver todos los cierres de caja de todos los días en modo solo lectura.
+        const { data: openData, error: openErr } = await supabase
           .from('cash_sessions')
-          .select('*')
-          .eq('status', 'abierta')
+          .select('*, profiles(full_name)')
+          .in('status', ['abierta', 'open'])
           .order('opened_at', { ascending: false });
 
-        if (!isPrivileged && profile?.id) {
-          openPlainQuery = openPlainQuery.eq('cashier_id', profile.id);
-        }
-
-        const { data: openPlain } = await openPlainQuery;
-        setOpenCashSessions((openPlain ?? []) as CashSessionReport[]);
-      } else {
-        setOpenCashSessions((openData ?? []) as CashSessionReport[]);
-      }
-
-      // 2. Historial de cierres de caja en el período (hora Colombia -05:00)
-      let closedQuery = supabase
-        .from('cash_sessions')
-        .select('*, profiles(full_name)')
-        .in('status', ['cerrada', 'closed'])
-        .gte('closed_at', `${from}T00:00:00-05:00`)
-        .lte('closed_at', `${to}T23:59:59-05:00`)
-        .order('closed_at', { ascending: false });
-
-      if (!isPrivileged && profile?.id) {
-        closedQuery = closedQuery.eq('cashier_id', profile.id);
-      }
-
-      const { data: closedData, error: closedErr } = await closedQuery;
-
-      if (closedErr) {
-        let closedPlainQuery = supabase
-          .from('cash_sessions')
-          .select('*')
-          .in('status', ['cerrada', 'closed'])
-          .gte('closed_at', `${from}T00:00:00-05:00`)
-          .lte('closed_at', `${to}T23:59:59-05:00`)
-          .order('closed_at', { ascending: false });
-
-        if (!isPrivileged && profile?.id) {
-          closedPlainQuery = closedPlainQuery.eq('cashier_id', profile.id);
-        }
-
-        const [{ data: closedPlain }, { data: profs }] = await Promise.all([
-          closedPlainQuery,
-          supabase.from('profiles').select('id, full_name'),
-        ]);
-        const profMap = new Map<string, string>(
-          (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
-        );
-        const hydrated = (
-          (closedPlain ?? []) as (CashSessionReport & {
-            cashier_id?: string | null;
-            user_id?: string | null;
-          })[]
-        ).map(
-          (row) => {
+        if (openErr) {
+          const [{ data: openPlain }, { data: profs }] = await Promise.all([
+            supabase
+              .from('cash_sessions')
+              .select('*')
+              .in('status', ['abierta', 'open'])
+              .order('opened_at', { ascending: false }),
+            supabase.from('profiles').select('id, full_name'),
+          ]);
+          const profMap = new Map<string, string>(
+            (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
+          );
+          const hydratedOpen = (
+            (openPlain ?? []) as (CashSessionReport & {
+              cashier_id?: string | null;
+              user_id?: string | null;
+            })[]
+          ).map((row) => {
             const cid = row.cashier_id ?? row.user_id ?? null;
             return {
               ...row,
               profiles: cid && profMap.has(cid) ? { full_name: profMap.get(cid)! } : null,
             };
+          });
+          setOpenCashSessions(hydratedOpen);
+        } else {
+          setOpenCashSessions((openData ?? []) as CashSessionReport[]);
+        }
+
+        // 2. Historial de cierres (todos los días por defecto, o filtrado por período)
+        let closedQuery = supabase
+          .from('cash_sessions')
+          .select('*, profiles(full_name)')
+          .in('status', ['cerrada', 'closed'])
+          .order('closed_at', { ascending: false })
+          .limit(500);
+
+        if (scope === 'period') {
+          closedQuery = closedQuery
+            .gte('closed_at', `${from}T00:00:00-05:00`)
+            .lte('closed_at', `${to}T23:59:59-05:00`);
+        }
+
+        const { data: closedData, error: closedErr } = await closedQuery;
+
+        if (closedErr) {
+          let closedPlainQuery = supabase
+            .from('cash_sessions')
+            .select('*')
+            .in('status', ['cerrada', 'closed'])
+            .order('closed_at', { ascending: false })
+            .limit(500);
+
+          if (scope === 'period') {
+            closedPlainQuery = closedPlainQuery
+              .gte('closed_at', `${from}T00:00:00-05:00`)
+              .lte('closed_at', `${to}T23:59:59-05:00`);
           }
-        );
-        setClosedCashSessions(hydrated);
-      } else {
-        setClosedCashSessions((closedData ?? []) as CashSessionReport[]);
+
+          const [{ data: closedPlain }, { data: profs }] = await Promise.all([
+            closedPlainQuery,
+            supabase.from('profiles').select('id, full_name'),
+          ]);
+          const profMap = new Map<string, string>(
+            (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
+          );
+          const hydrated = (
+            (closedPlain ?? []) as (CashSessionReport & {
+              cashier_id?: string | null;
+              user_id?: string | null;
+            })[]
+          ).map((row) => {
+            const cid = row.cashier_id ?? row.user_id ?? null;
+            return {
+              ...row,
+              profiles: cid && profMap.has(cid) ? { full_name: profMap.get(cid)! } : null,
+            };
+          });
+          setClosedCashSessions(hydrated);
+        } else {
+          setClosedCashSessions((closedData ?? []) as CashSessionReport[]);
+        }
+      } catch (e) {
+        console.error('Error cargando sesiones de caja:', e);
+      } finally {
+        setLoadingCierres(false);
       }
-    } catch (e) {
-      console.error('Error cargando sesiones de caja:', e);
-    } finally {
-      setLoadingCierres(false);
-    }
-  }, [profile?.id, profile?.role]);
+    },
+    [cierresScope]
+  );
 
   async function handlePrintCashSession(sess: CashSessionReport) {
     setPrintingCierreId(sess.id);
@@ -1059,13 +1155,464 @@ export default function ReportesPage() {
     };
   }, []);
 
+  const loadChartSeries = useCallback(
+    async (
+      gran: ChartGranularity,
+      from: string,
+      to: string,
+      win?: ExactShiftWindow | null,
+      turnoView: 'hourly' | 'sessions' = turnoChartView
+    ) => {
+      const reqId = ++chartReqIdRef.current;
+      setLoadingChartSeries(true);
+      try {
+        const isPrivileged = profile?.role === 'super_admin' || profile?.role === 'admin';
+        const now = new Date();
+        const todayYmd = toBogotaDateStr(now);
+        const allowRow = (row: { status?: string; cashier_id?: string | null }) => {
+          if (!['completada', 'paid', 'completed'].includes(String(row.status))) return false;
+          if (!isPrivileged && profile?.id && row.cashier_id && row.cashier_id !== profile.id) {
+            return false;
+          }
+          return true;
+        };
+
+        const sumAmount = (row: SaleRow) => Number(row.total ?? row.subtotal ?? 0);
+
+        if (gran === 'turno') {
+          const singleShiftHourly = Boolean(win) && turnoView === 'hourly';
+
+          if (singleShiftHourly && win) {
+            const bufferIso = new Date(new Date(win.startIso).getTime() - 24 * 3600_000).toISOString();
+            let res = await fetchSalesRowsPaged(win.startIso, bufferIso, false);
+            if (res.error) res = await fetchSalesRowsPaged(win.startIso, bufferIso, true);
+            if (reqId !== chartReqIdRef.current) return;
+
+            const startMs = new Date(win.startIso).getTime();
+            const rawEndMs = Math.max(now.getTime(), new Date(win.endIso).getTime());
+            // Limitar máximo a 36 horas para mantener legible la línea/barras si un turno lleva mucho abierto
+            const endMs = Math.min(rawEndMs, startMs + 36 * 3600_000);
+
+            const startHourMs = Math.floor(startMs / 3600_000) * 3600_000;
+            const endHourMs = Math.floor(endMs / 3600_000) * 3600_000;
+            const buckets = new Map<number, { label: string; fullLabel: string; value: number; count: number }>();
+            for (let t = startHourMs; t <= endHourMs; t += 3600_000) {
+              const p = getBogotaParts(new Date(t));
+              const hh = `${String(p.h).padStart(2, '0')}:00`;
+              const dayShort = formatShortDayBogota(p.ymd);
+              buckets.set(t, {
+                label: hh,
+                fullLabel: `${dayShort} · ${hh}–${String((p.h + 1) % 24).padStart(2, '0')}:00`,
+                value: 0,
+                count: 0,
+              });
+            }
+
+            for (const row of res.data) {
+              if (!allowRow(row)) continue;
+              const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+              if (!ts) continue;
+              const ms = new Date(ts).getTime();
+              if (ms < startMs || ms > rawEndMs) continue;
+              const hMs = Math.floor(ms / 3600_000) * 3600_000;
+              const cur = buckets.get(hMs);
+              if (cur) {
+                cur.value += sumAmount(row);
+                cur.count += 1;
+              }
+            }
+
+            const pts: LinePoint[] = Array.from(buckets.entries())
+              .sort(([a], [b]) => a - b)
+              .map(([, v]) => ({
+                label: v.label,
+                fullLabel: v.fullLabel,
+                value: v.value,
+                count: v.count,
+              }));
+            setChartSeries(pts);
+            setChartSubtitle(`Hora a hora · ${win.label}`);
+            return;
+          }
+
+          // Comparativa de turnos (cash_sessions)
+          const sessQuery = supabase
+            .from('cash_sessions')
+            .select('id, opened_at, closed_at, status')
+            .order('opened_at', { ascending: false })
+            .limit(win ? 15 : 60);
+          const { data: sessionsData } = await sessQuery;
+          if (reqId !== chartReqIdRef.current) return;
+
+          const allSessions = (sessionsData ?? []) as {
+            id: string;
+            opened_at: string;
+            closed_at: string | null;
+            status: string;
+          }[];
+          const fromMs = new Date(`${from}T00:00:00-05:00`).getTime();
+          const toMs = new Date(`${to}T23:59:59-05:00`).getTime();
+
+          let targetSessions = win
+            ? allSessions.slice(0, 12)
+            : allSessions.filter((s) => {
+                const oMs = new Date(s.opened_at).getTime();
+                return oMs >= fromMs - 24 * 3600_000 && oMs <= toMs + 6 * 3600_000;
+              });
+          if (targetSessions.length === 0) targetSessions = allSessions.slice(0, 12);
+          targetSessions = [...targetSessions].sort(
+            (a, b) => new Date(a.opened_at).getTime() - new Date(b.opened_at).getTime()
+          );
+
+          const oldestOpenIso =
+            targetSessions.length > 0
+              ? targetSessions[0].opened_at
+              : `${addDaysToYmd(todayYmd, -14)}T00:00:00-05:00`;
+          const bufIso = new Date(new Date(oldestOpenIso).getTime() - 24 * 3600_000).toISOString();
+          let salesRes = await fetchSalesRowsPaged(oldestOpenIso, bufIso, false);
+          if (salesRes.error) salesRes = await fetchSalesRowsPaged(oldestOpenIso, bufIso, true);
+          if (reqId !== chartReqIdRef.current) return;
+
+          const bySess = new Map<string, { value: number; count: number }>();
+          for (const s of targetSessions) bySess.set(s.id, { value: 0, count: 0 });
+
+          for (const row of salesRes.data) {
+            if (!allowRow(row)) continue;
+            if (row.cash_session_id && bySess.has(row.cash_session_id)) {
+              const b = bySess.get(row.cash_session_id)!;
+              b.value += sumAmount(row);
+              b.count += 1;
+            }
+          }
+
+          const pts: LinePoint[] = targetSessions.map((s) => {
+            const p = getBogotaParts(new Date(s.opened_at));
+            const dayShort = formatShortDayBogota(p.ymd);
+            const openHm = `${String(p.h).padStart(2, '0')}h`;
+            const closedLabel = s.closed_at
+              ? new Date(s.closed_at).toLocaleString('es-CO', {
+                  day: '2-digit',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  timeZone: 'America/Bogota',
+                })
+              : 'En curso';
+            const openLabel = new Date(s.opened_at).toLocaleString('es-CO', {
+              day: '2-digit',
+              month: 'short',
+              hour: '2-digit',
+              minute: '2-digit',
+              timeZone: 'America/Bogota',
+            });
+            const stats = bySess.get(s.id) ?? { value: 0, count: 0 };
+            return {
+              label: `${dayShort} ${openHm}`,
+              fullLabel: `Turno ${openLabel} → ${closedLabel}`,
+              value: stats.value,
+              count: stats.count,
+            };
+          });
+
+          setChartSeries(pts);
+          setChartSubtitle(
+            win
+              ? `Comparativa de los últimos ${pts.length} turno(s) de caja`
+              : `${pts.length} turno(s) del período seleccionado`
+          );
+          return;
+        }
+
+        if (gran === 'day') {
+          const daysDiff = generateDateArray(from, to).length;
+          const qFrom = daysDiff <= 2 ? addDaysToYmd(todayYmd, -13) : from;
+          const qTo = daysDiff <= 2 ? todayYmd : to;
+          const startIso = `${qFrom}T00:00:00-05:00`;
+          const bufIso = `${addDaysToYmd(qFrom, -3)}T00:00:00-05:00`;
+          let salesRes = await fetchSalesRowsPaged(startIso, bufIso, false);
+          if (salesRes.error) salesRes = await fetchSalesRowsPaged(startIso, bufIso, true);
+          if (reqId !== chartReqIdRef.current) return;
+
+          const allDates = generateDateArray(qFrom, qTo);
+          const map = new Map<string, { value: number; count: number }>();
+          for (const d of allDates) map.set(d, { value: 0, count: 0 });
+          for (const row of salesRes.data) {
+            if (!allowRow(row)) continue;
+            const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+            if (!ts) continue;
+            const dStr = toBogotaDateStr(new Date(ts));
+            const cur = map.get(dStr);
+            if (cur) {
+              cur.value += sumAmount(row);
+              cur.count += 1;
+            }
+          }
+
+          setChartSeries(
+            allDates.map((d) => {
+              const v = map.get(d) ?? { value: 0, count: 0 };
+              return {
+                label: formatShortDayBogota(d),
+                fullLabel: d,
+                value: v.value,
+                count: v.count,
+              };
+            })
+          );
+          setChartSubtitle(daysDiff <= 2 ? `Últimos 14 días (${qFrom} → ${qTo})` : `${qFrom} → ${qTo}`);
+          return;
+        }
+
+        if (gran === 'week') {
+          const daysDiff = generateDateArray(from, to).length;
+          const qFrom = daysDiff < 14 ? addDaysToYmd(todayYmd, -83) : from; // 12 semanas
+          const qTo = daysDiff < 14 ? todayYmd : to;
+          const startIso = `${qFrom}T00:00:00-05:00`;
+          const bufIso = `${addDaysToYmd(qFrom, -7)}T00:00:00-05:00`;
+          let salesRes = await fetchSalesRowsPaged(startIso, bufIso, false);
+          if (salesRes.error) salesRes = await fetchSalesRowsPaged(startIso, bufIso, true);
+          if (reqId !== chartReqIdRef.current) return;
+
+          const map = new Map<string, { label: string; fullLabel: string; value: number; count: number }>();
+          for (const d of generateDateArray(qFrom, qTo)) {
+            const w = getBogotaWeekRange(d);
+            if (!map.has(w.monday)) {
+              map.set(w.monday, {
+                label: formatShortDayBogota(w.monday),
+                fullLabel: w.label,
+                value: 0,
+                count: 0,
+              });
+            }
+          }
+
+          for (const row of salesRes.data) {
+            if (!allowRow(row)) continue;
+            const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+            if (!ts) continue;
+            const dStr = toBogotaDateStr(new Date(ts));
+            if (dStr < qFrom || dStr > qTo) continue;
+            const w = getBogotaWeekRange(dStr);
+            const cur = map.get(w.monday);
+            if (cur) {
+              cur.value += sumAmount(row);
+              cur.count += 1;
+            }
+          }
+
+          setChartSeries(
+            Array.from(map.entries())
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([, v]) => v)
+          );
+          setChartSubtitle(daysDiff < 14 ? `Últimas 12 semanas (${qFrom} → ${qTo})` : `Por semanas (${qFrom} → ${qTo})`);
+          return;
+        }
+
+        if (gran === 'month') {
+          const [y, m] = to.split('-').map(Number);
+          const monthStart = `${y}-${String(m).padStart(2, '0')}-01`;
+          const lastDay = new Date(y, m, 0).getDate();
+          const monthEnd = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+          const startIso = `${monthStart}T00:00:00-05:00`;
+          const bufIso = `${addDaysToYmd(monthStart, -3)}T00:00:00-05:00`;
+          let salesRes = await fetchSalesRowsPaged(startIso, bufIso, false);
+          if (salesRes.error) salesRes = await fetchSalesRowsPaged(startIso, bufIso, true);
+          if (reqId !== chartReqIdRef.current) return;
+
+          const allDays = generateDateArray(monthStart, monthEnd);
+          const map = new Map<string, { value: number; count: number }>();
+          for (const d of allDays) map.set(d, { value: 0, count: 0 });
+          for (const row of salesRes.data) {
+            if (!allowRow(row)) continue;
+            const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+            if (!ts) continue;
+            const dStr = toBogotaDateStr(new Date(ts));
+            const cur = map.get(dStr);
+            if (cur) {
+              cur.value += sumAmount(row);
+              cur.count += 1;
+            }
+          }
+
+          const monthInfo = getBogotaMonthInfo(monthStart);
+          setChartSeries(
+            allDays.map((d) => {
+              const v = map.get(d) ?? { value: 0, count: 0 };
+              return {
+                label: d.slice(8),
+                fullLabel: formatSpanishDate(d),
+                value: v.value,
+                count: v.count,
+              };
+            })
+          );
+          setChartSubtitle(`Día a día · ${monthInfo.label}`);
+          return;
+        }
+
+        if (gran === 'months') {
+          const sameMonth = from.slice(0, 7) === to.slice(0, 7);
+          let qFrom: string;
+          let qTo: string;
+          if (sameMonth || Boolean(win)) {
+            const [ty, tm] = todayYmd.split('-').map(Number);
+            const startDt = new Date(Date.UTC(ty, tm - 12, 1, 12, 0, 0));
+            qFrom = startDt.toISOString().slice(0, 10);
+            qTo = todayYmd;
+          } else {
+            qFrom = `${from.slice(0, 7)}-01`;
+            qTo = to;
+          }
+
+          const startIso = `${qFrom}T00:00:00-05:00`;
+          const bufIso = `${addDaysToYmd(qFrom, -3)}T00:00:00-05:00`;
+          let salesRes = await fetchSalesRowsPaged(startIso, bufIso, false);
+          if (salesRes.error) salesRes = await fetchSalesRowsPaged(startIso, bufIso, true);
+          if (reqId !== chartReqIdRef.current) return;
+
+          const map = new Map<string, { label: string; fullLabel: string; value: number; count: number }>();
+          let [cy, cm] = qFrom.slice(0, 7).split('-').map(Number);
+          const [ey, em] = qTo.slice(0, 7).split('-').map(Number);
+          while (cy < ey || (cy === ey && cm <= em)) {
+            const key = `${cy}-${String(cm).padStart(2, '0')}`;
+            map.set(key, {
+              label: `${MONTH_SHORT_ES[cm - 1]} ${String(cy).slice(2)}`,
+              fullLabel: getBogotaMonthInfo(`${key}-15`).label,
+              value: 0,
+              count: 0,
+            });
+            cm += 1;
+            if (cm > 12) {
+              cm = 1;
+              cy += 1;
+            }
+          }
+
+          for (const row of salesRes.data) {
+            if (!allowRow(row)) continue;
+            const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+            if (!ts) continue;
+            const dStr = toBogotaDateStr(new Date(ts));
+            if (dStr < qFrom || dStr > qTo) continue;
+            const cur = map.get(dStr.slice(0, 7));
+            if (cur) {
+              cur.value += sumAmount(row);
+              cur.count += 1;
+            }
+          }
+
+          setChartSeries(
+            Array.from(map.entries())
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([, v]) => v)
+          );
+          setChartSubtitle(
+            sameMonth || Boolean(win) ? 'Comparativa últimos 12 meses' : `Comparativa mensual (${qFrom.slice(0, 7)} → ${qTo.slice(0, 7)})`
+          );
+          return;
+        }
+
+        if (gran === 'year') {
+          const targetYear = Number(to.slice(0, 4)) || Number(todayYmd.slice(0, 4));
+          const qFrom = `${targetYear}-01-01`;
+          const qTo = `${targetYear}-12-31`;
+          const startIso = `${qFrom}T00:00:00-05:00`;
+          const bufIso = `${addDaysToYmd(qFrom, -3)}T00:00:00-05:00`;
+          let salesRes = await fetchSalesRowsPaged(startIso, bufIso, false);
+          if (salesRes.error) salesRes = await fetchSalesRowsPaged(startIso, bufIso, true);
+          if (reqId !== chartReqIdRef.current) return;
+
+          const buckets = MONTH_SHORT_ES.map((mLabel, idx) => {
+            const key = `${targetYear}-${String(idx + 1).padStart(2, '0')}`;
+            return {
+              key,
+              label: mLabel,
+              fullLabel: getBogotaMonthInfo(`${key}-15`).label,
+              value: 0,
+              count: 0,
+            };
+          });
+
+          for (const row of salesRes.data) {
+            if (!allowRow(row)) continue;
+            const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+            if (!ts) continue;
+            const dStr = toBogotaDateStr(new Date(ts));
+            if (dStr < qFrom || dStr > qTo) continue;
+            const mIdx = Number(dStr.slice(5, 7)) - 1;
+            if (mIdx >= 0 && mIdx < 12) {
+              buckets[mIdx].value += sumAmount(row);
+              buckets[mIdx].count += 1;
+            }
+          }
+
+          setChartSeries(buckets.map((b) => ({ label: b.label, fullLabel: b.fullLabel, value: b.value, count: b.count })));
+          setChartSubtitle(`Año ${targetYear} (Ene – Dic)`);
+          return;
+        }
+
+        // gran === 'years'
+        const allStartIso = '2020-01-01T00:00:00-05:00';
+        let salesRes = await fetchSalesRowsPaged(allStartIso, allStartIso, false);
+        if (salesRes.error) salesRes = await fetchSalesRowsPaged(allStartIso, allStartIso, true);
+        if (reqId !== chartReqIdRef.current) return;
+
+        const yearMap = new Map<number, { value: number; count: number }>();
+        const curYear = Number(todayYmd.slice(0, 4));
+        let minYear = curYear;
+
+        for (const row of salesRes.data) {
+          if (!allowRow(row)) continue;
+          const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+          if (!ts) continue;
+          const yNum = Number(toBogotaDateStr(new Date(ts)).slice(0, 4));
+          if (!Number.isFinite(yNum) || yNum < 2000) continue;
+          if (yNum < minYear) minYear = yNum;
+          const cur = yearMap.get(yNum) ?? { value: 0, count: 0 };
+          cur.value += sumAmount(row);
+          cur.count += 1;
+          yearMap.set(yNum, cur);
+        }
+
+        const pts: LinePoint[] = [];
+        for (let yNum = minYear; yNum <= curYear; yNum++) {
+          const stats = yearMap.get(yNum) ?? { value: 0, count: 0 };
+          pts.push({
+            label: String(yNum),
+            fullLabel: `Año ${yNum}`,
+            value: stats.value,
+            count: stats.count,
+          });
+        }
+        setChartSeries(pts);
+        setChartSubtitle(
+          pts.length <= 1
+            ? `Histórico por años (${yearMap.size} año con ventas registradas)`
+            : `Comparativa histórica ${minYear} – ${curYear}`
+        );
+      } catch (e) {
+        console.error('Error cargando serie de gráfico:', e);
+        if (reqId === chartReqIdRef.current) {
+          setChartSeries([]);
+          setChartSubtitle('Error cargando datos del gráfico');
+        }
+      } finally {
+        if (reqId === chartReqIdRef.current) {
+          setLoadingChartSeries(false);
+        }
+      }
+    },
+    [profile?.id, profile?.role, fetchSalesRowsPaged, turnoChartView]
+  );
+
   const loadAll = useCallback(
     (from: string, to: string, win?: ExactShiftWindow | null) => {
       void loadSalesAndSummary(from, to, win);
       void loadTopProducts(from, to, win);
       void loadLowStock();
       void loadAudit();
-      void loadCashSessions(from, to);
+      void loadCashSessions(from, to, cierresScope);
       void loadWaiterSalesBreakdown(from, to, win);
     },
     [
@@ -1075,6 +1622,7 @@ export default function ReportesPage() {
       loadAudit,
       loadCashSessions,
       loadWaiterSalesBreakdown,
+      cierresScope,
     ]
   );
 
@@ -1090,6 +1638,26 @@ export default function ReportesPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, profile]);
+
+  useEffect(() => {
+    if (!authLoading && profile) {
+      void loadChartSeries(
+        chartGranularity,
+        dateFrom,
+        dateTo,
+        preset === 'turno' ? activeShiftWindow : null,
+        turnoChartView
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authLoading, profile, chartGranularity, dateFrom, dateTo, preset, activeShiftWindow, turnoChartView]);
+
+  useEffect(() => {
+    if (!authLoading && profile) {
+      void loadCashSessions(dateFrom, dateTo, cierresScope);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cierresScope]);
 
   // ─── Derived: Anulados y Eliminados ───────────────────────────────────────
 
@@ -1217,41 +1785,6 @@ export default function ReportesPage() {
     );
   }, [waiterLeaderboard, waiterDateFilter, waiterGroupMode, waiterSearch, getPeriodKeyAndLabel]);
 
-  const effectiveChartMode: PeriodGroupMode =
-    chartGroupMode === 'auto'
-      ? dailySales.length > 120
-        ? 'month'
-        : dailySales.length > 35
-          ? 'week'
-          : 'day'
-      : chartGroupMode;
-
-  const groupedLinePoints = useMemo(() => {
-    if (effectiveChartMode === 'day') {
-      return dailySales.map((d) => ({ label: d.date.slice(5), value: d.revenue }));
-    }
-    const map = new Map<string, { label: string; value: number }>();
-    for (const d of dailySales) {
-      let key = d.date;
-      let label = d.date.slice(5);
-      if (effectiveChartMode === 'week') {
-        const w = getBogotaWeekRange(d.date);
-        key = w.monday;
-        label = w.monday.slice(5);
-      } else if (effectiveChartMode === 'month') {
-        const m = getBogotaMonthInfo(d.date);
-        key = m.monthKey;
-        label = m.monthKey;
-      }
-      const cur = map.get(key) ?? { label, value: 0 };
-      cur.value += d.revenue;
-      map.set(key, cur);
-    }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([, v]) => v);
-  }, [dailySales, effectiveChartMode]);
-
   function formatSpanishDate(ymd: string): string {
     const [y, m, d] = ymd.split('-').map(Number);
     if (!y || !m || !d) return ymd;
@@ -1280,6 +1813,8 @@ export default function ReportesPage() {
   async function applyPreset(p: Preset) {
     setPreset(p);
     if (p === 'turno') {
+      setChartGranularity('turno');
+      setTurnoChartView('hourly');
       const { from, to, win } = await resolveCurrentShiftRange();
       setDateFrom(from);
       setDateTo(to);
@@ -1290,6 +1825,11 @@ export default function ReportesPage() {
     }
     setActiveShiftWindow(null);
     if (p !== 'custom') {
+      if (p === 'hoy' || p === 'semana') setChartGranularity('day');
+      else if (p === 'mes' || p === 'mes_anterior') setChartGranularity('month');
+      else if (p === 'meses') setChartGranularity('months');
+      else if (p === 'anio') setChartGranularity('year');
+      else if (p === 'anios') setChartGranularity('years');
       const { from, to } = getDateRange(p);
       setDateFrom(from);
       setDateTo(to);
@@ -1302,6 +1842,7 @@ export default function ReportesPage() {
     setActiveShiftWindow(null);
     resetReportFiltersAndPages();
     loadAll(dateFrom, dateTo, null);
+    void loadChartSeries(chartGranularity, dateFrom, dateTo, null, turnoChartView);
   }
 
   async function handleVoidSale(sale: SaleRow) {
@@ -1378,7 +1919,12 @@ export default function ReportesPage() {
 
   // ─── Chart data ───────────────────────────────────────────────────────────
 
-  const linePoints = groupedLinePoints;
+  const chartTotal = chartSeries.reduce((s, p) => s + Number(p.value || 0), 0);
+  const chartCountTotal = chartSeries.reduce((s, p) => s + Number(p.count || 0), 0);
+  const chartPeak = chartSeries.reduce<LinePoint | null>(
+    (best, p) => (!best || p.value > best.value ? p : best),
+    null
+  );
 
   const donutSegments = paymentMethods.map((pm) => ({
     label: PAYMENT_LABELS[pm.payment_method] ?? pm.payment_method,
@@ -1397,8 +1943,9 @@ export default function ReportesPage() {
     { key: 'semana', label: 'Esta semana' },
     { key: 'mes', label: 'Este mes' },
     { key: 'mes_anterior', label: 'Mes anterior' },
-    { key: 'trimestre', label: 'Últimos 3 meses' },
+    { key: 'meses', label: 'Últimos 6 meses' },
     { key: 'anio', label: 'Este año' },
+    { key: 'anios', label: 'Todos los años' },
     { key: 'custom', label: 'Personalizado' },
   ];
 
@@ -1616,6 +2163,7 @@ export default function ReportesPage() {
                   void applyPreset('turno');
                 } else {
                   loadAll(dateFrom, dateTo, null);
+                  void loadChartSeries(chartGranularity, dateFrom, dateTo, null, turnoChartView);
                 }
               }}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-bold text-slate-200"
@@ -2204,43 +2752,136 @@ export default function ReportesPage() {
             {/* Charts row: line + donut */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-5">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                  <h2 className="text-sm font-bold text-slate-200 flex items-center gap-2">
-                    <TrendingUp className="w-4 h-4 text-amber-400" />
-                    Ventas por{' '}
-                    {effectiveChartMode === 'month'
-                      ? 'mes'
-                      : effectiveChartMode === 'week'
-                        ? 'semana'
-                        : 'día'}
-                  </h2>
-                  <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
-                    {(
-                      [
-                        { key: 'auto', label: 'Auto' },
-                        { key: 'day', label: 'Días' },
-                        { key: 'week', label: 'Semanas' },
-                        { key: 'month', label: 'Meses' },
-                      ] as { key: 'auto' | PeriodGroupMode; label: string }[]
-                    ).map((m) => (
+                <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-200 flex items-center gap-2">
+                      <TrendingUp className="w-4 h-4 text-amber-400" />
+                      Ventas por{' '}
+                      {chartGranularity === 'turno'
+                        ? 'turno'
+                        : chartGranularity === 'day'
+                          ? 'día'
+                          : chartGranularity === 'week'
+                            ? 'semana'
+                            : chartGranularity === 'month'
+                              ? 'mes (día a día)'
+                              : chartGranularity === 'months'
+                                ? 'meses'
+                                : chartGranularity === 'year'
+                                  ? 'año (Ene – Dic)'
+                                  : 'años'}
+                    </h2>
+                    {chartSubtitle && (
+                      <p className="text-[11px] text-slate-400 mt-0.5">{chartSubtitle}</p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                      {(
+                        [
+                          { key: 'turno', label: 'Turno' },
+                          { key: 'day', label: 'Día' },
+                          { key: 'week', label: 'Semana' },
+                          { key: 'month', label: 'Mes' },
+                          { key: 'months', label: 'Meses' },
+                          { key: 'year', label: 'Año' },
+                          { key: 'years', label: 'Años' },
+                        ] as { key: ChartGranularity; label: string }[]
+                      ).map((m) => (
+                        <button
+                          key={m.key}
+                          type="button"
+                          onClick={() => setChartGranularity(m.key)}
+                          className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all ${chartGranularity === m.key
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
                       <button
-                        key={m.key}
                         type="button"
-                        onClick={() => setChartGroupMode(m.key)}
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${chartGroupMode === m.key
-                          ? 'bg-amber-500 text-slate-950'
+                        onClick={() => setChartStyle('bar')}
+                        className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all ${chartStyle === 'bar'
+                          ? 'bg-cyan-500 text-slate-950'
                           : 'text-slate-400 hover:text-slate-200'
                           }`}
                       >
-                        {m.label}
+                        Barras
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        onClick={() => setChartStyle('line')}
+                        className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all ${chartStyle === 'line'
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                      >
+                        Línea
+                      </button>
+                    </div>
                   </div>
                 </div>
-                {loadingCharts ? (
-                  <Skeleton className="h-36" />
+
+                {/* Sub-selector en Turno para alternar Hora a hora vs Comparar turnos */}
+                {chartGranularity === 'turno' && preset === 'turno' && (
+                  <div className="flex items-center gap-1.5 mb-3">
+                    <button
+                      type="button"
+                      onClick={() => setTurnoChartView('hourly')}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all ${turnoChartView === 'hourly'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                    >
+                      Hora a hora (turno actual)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTurnoChartView('sessions')}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all ${turnoChartView === 'sessions'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                    >
+                      Comparar últimos turnos
+                    </button>
+                  </div>
+                )}
+
+                {loadingChartSeries ? (
+                  <Skeleton className="h-[240px]" />
+                ) : chartStyle === 'bar' ? (
+                  <ColumnChart points={chartSeries} height={240} formatValue={fmt} />
                 ) : (
-                  <MiniLineChart points={linePoints} height={140} formatValue={fmt} />
+                  <MiniLineChart points={chartSeries} height={240} formatValue={fmt} />
+                )}
+
+                {!loadingChartSeries && chartSeries.length > 0 && (
+                  <div className="mt-3 pt-3 border-t border-slate-800 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] text-slate-400">
+                    <span>
+                      Total gráfico:{' '}
+                      <strong className="text-amber-400 font-mono">{fmt(chartTotal)}</strong>
+                    </span>
+                    <span>
+                      Ventas:{' '}
+                      <strong className="text-emerald-400 font-mono">{chartCountTotal}</strong>
+                    </span>
+                    {chartPeak && chartPeak.value > 0 && (
+                      <span>
+                        Pico:{' '}
+                        <strong className="text-cyan-300 font-mono">
+                          {fmt(chartPeak.value)}
+                        </strong>{' '}
+                        ({chartPeak.fullLabel ?? chartPeak.label})
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -2457,15 +3098,50 @@ export default function ReportesPage() {
             {/* 2. Historial de Cierres de Caja */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
               <div className="px-5 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/40">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <History className="w-4 h-4 text-amber-400" />
                   <h2 className="text-sm font-bold text-slate-100">
                     Historial de Cierres de Caja ({closedCashSessions.length})
                   </h2>
+                  {profile?.role === 'cajero' && (
+                    <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300">
+                      Solo lectura
+                    </span>
+                  )}
                 </div>
-                <p className="text-xs text-slate-400 font-mono">
-                  Período: {dateFrom} → {dateTo}
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCierresScope('all');
+                        setCierresPage(1);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all ${cierresScope === 'all'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                    >
+                      Todos los días
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCierresScope('period');
+                        setCierresPage(1);
+                      }}
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all ${cierresScope === 'period'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                    >
+                      Solo período filtrado
+                    </button>
+                  </div>
+                  <p className="text-xs text-slate-400 font-mono">
+                    {cierresScope === 'all' ? 'Histórico completo' : `${dateFrom} → ${dateTo}`}
+                  </p>
+                </div>
               </div>
 
               {loadingCierres ? (
@@ -2476,7 +3152,9 @@ export default function ReportesPage() {
                 </div>
               ) : closedCashSessions.length === 0 ? (
                 <div className="py-12 text-center text-slate-500 text-xs">
-                  No se encontraron turnos cerrados en el rango seleccionado ({dateFrom} a {dateTo}).
+                  {cierresScope === 'all'
+                    ? 'Aún no hay turnos cerrados registrados.'
+                    : `No se encontraron turnos cerrados en el rango seleccionado (${dateFrom} a ${dateTo}).`}
                 </div>
               ) : (() => {
                 const { paged: pagedCierres, safePage: safeCierresPage } = paginateSlice(closedCashSessions, cierresPage, 12);

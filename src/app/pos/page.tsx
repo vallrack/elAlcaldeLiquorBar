@@ -185,20 +185,20 @@ interface CompletedInvoiceRow {
 
 /* ── Helpers ─────────────────────────────────────────────────────────────── */
 const PAY_METHODS: { key: PaymentMethod; label: string }[] = [
-  { key: 'efectivo',    label: 'Efectivo' },
-  { key: 'nequi',       label: 'Nequi' },
-  { key: 'daviplata',   label: 'Daviplata' },
+  { key: 'efectivo', label: 'Efectivo' },
+  { key: 'nequi', label: 'Nequi' },
+  { key: 'daviplata', label: 'Daviplata' },
   { key: 'bancolombia', label: 'Bancolombia' },
-  { key: 'tarjeta',     label: 'Datáfono' },
-  { key: 'mixto',       label: 'Mixto' },
-  { key: 'fiado',       label: 'Fiado' },
+  { key: 'tarjeta', label: 'Datáfono' },
+  { key: 'mixto', label: 'Mixto' },
+  { key: 'fiado', label: 'Fiado' },
 ];
 
 const MIX_DIGITAL_METHODS: { key: DigitalMethod; label: string }[] = [
-  { key: 'nequi',       label: 'Nequi' },
-  { key: 'daviplata',   label: 'Daviplata' },
+  { key: 'nequi', label: 'Nequi' },
+  { key: 'daviplata', label: 'Daviplata' },
   { key: 'bancolombia', label: 'Bancolombia' },
-  { key: 'tarjeta',     label: 'Datáfono' },
+  { key: 'tarjeta', label: 'Datáfono' },
 ];
 
 function fmt(n: number) {
@@ -265,27 +265,28 @@ export default function POSPage() {
   const barcodeRef = useRef<HTMLInputElement>(null);
 
   /* ── State ─────────────────────────────────────────────────────────────── */
-  const [profile, setProfile]             = useState<{ id: string; full_name: string; role: string } | null>(null);
-  const [products, setProducts]           = useState<Product[]>([]);
-  const [cart, setCart]                   = useState<CartItem[]>([]);
+  const [profile, setProfile] = useState<{ id: string; full_name: string; role: string } | null>(null);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [cart, setCart] = useState<CartItem[]>([]);
   const [pendingOrders, setPendingOrders] = useState<PendingOrder[]>([]);
-  const [tableGroups, setTableGroups]     = useState<TableGroup[]>([]);
-  const [newOrderIds, setNewOrderIds]     = useState<Set<string>>(new Set());
-  const [fiados, setFiados]               = useState<FiadoCustomer[]>([]);
+  const [tableGroups, setTableGroups] = useState<TableGroup[]>([]);
+  const [newOrderIds, setNewOrderIds] = useState<Set<string>>(new Set());
+  const [fiados, setFiados] = useState<FiadoCustomer[]>([]);
 
-  const [search, setSearch]               = useState('');
-  const [reference, setReference]         = useState('Mostrador');
+  const [search, setSearch] = useState('');
+  const [reference, setReference] = useState('Mostrador');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('efectivo');
-  const [cashReceived, setCashReceived]   = useState('');
-  const [mixCash, setMixCash]             = useState('');
+  const [cashReceived, setCashReceived] = useState('');
+  const [mixCash, setMixCash] = useState('');
   const [mixSecondMethod, setMixSecondMethod] = useState<DigitalMethod>('nequi');
-  const [discount, setDiscount]           = useState('');
+  const [discount, setDiscount] = useState('');
   const [selectedFiadoId, setSelectedFiadoId] = useState('');
-  const [newFiadoName, setNewFiadoName]   = useState('');
+  const [newFiadoName, setNewFiadoName] = useState('');
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [activeSession, setActiveSession] = useState<ActiveCashSession | null>(null);
   const prevActiveSessionIdRef = useRef<string | null>(null);
+  const roleRef = useRef<string | null>(null);
   const [autoCloseCfg, setAutoCloseCfg] = useState<CashAutoCloseSettings>({
     auto_close_enabled: true,
     shift_start_time: '18:00',
@@ -324,35 +325,35 @@ export default function POSPage() {
     setInvoicesModalPage(1);
   }, [invoiceTableFilter, invoicesModalOpen]);
 
-  const [isOnline, setIsOnline]           = useState(true);
-  const [processing, setProcessing]       = useState(false);
-  const [lastReceipt, setLastReceipt]     = useState<ReceiptData | null>(null);
-  const [printMethod, setPrintMethod]     = useState('');
-  const [summaryTick, setSummaryTick]     = useState(0);
+  const [isOnline, setIsOnline] = useState(true);
+  const [processing, setProcessing] = useState(false);
+  const [lastReceipt, setLastReceipt] = useState<ReceiptData | null>(null);
+  const [printMethod, setPrintMethod] = useState('');
+  const [summaryTick, setSummaryTick] = useState(0);
 
   // Mobile tab switcher
   const [mobileTab, setMobileTab] = useState<'catalog' | 'cart' | 'comandas'>('catalog');
 
   // Comandas: mesa expandida & modal de cobro
-  const [expandedTable, setExpandedTable]   = useState<string | null>(null);
+  const [expandedTable, setExpandedTable] = useState<string | null>(null);
   const [checkoutTarget, setCheckoutTarget] = useState<CheckoutTarget | null>(null);
-  const [modalMethod, setModalMethod]       = useState<PaymentMethod>('efectivo');
-  const [modalCash, setModalCash]           = useState('');
-  const [modalMixCash, setModalMixCash]     = useState('');
+  const [modalMethod, setModalMethod] = useState<PaymentMethod>('efectivo');
+  const [modalCash, setModalCash] = useState('');
+  const [modalMixCash, setModalMixCash] = useState('');
   const [modalMixSecondMethod, setModalMixSecondMethod] = useState<DigitalMethod>('nequi');
-  const [modalDiscount, setModalDiscount]   = useState('');
-  const [modalTip, setModalTip]             = useState('');
-  const [modalFiadoId, setModalFiadoId]     = useState('');
-  const [modalNewFiado, setModalNewFiado]   = useState('');
-  const [modalError, setModalError]         = useState<string | null>(null);
+  const [modalDiscount, setModalDiscount] = useState('');
+  const [modalTip, setModalTip] = useState('');
+  const [modalFiadoId, setModalFiadoId] = useState('');
+  const [modalNewFiado, setModalNewFiado] = useState('');
+  const [modalError, setModalError] = useState<string | null>(null);
 
   // Scanner & Propinas
-  const [tipAmount, setTipAmount]           = useState('');
-  const [scannerOpen, setScannerOpen]       = useState(false);
+  const [tipAmount, setTipAmount] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [quickRegisterBarcode, setQuickRegisterBarcode] = useState<string | null>(null);
   const [quickRegisterPhoto, setQuickRegisterPhoto] = useState<string | null>(null);
   const [quickRegisterNotice, setQuickRegisterNotice] = useState<string | null>(null);
-  const [scannedInfo, setScannedInfo]       = useState<{
+  const [scannedInfo, setScannedInfo] = useState<{
     product: Product;
     qrPrice?: number;
     raw: string;
@@ -366,6 +367,7 @@ export default function POSPage() {
   const [savingCustomer, setSavingCustomer] = useState(false);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
+  const isSuperAdmin = profile?.role === 'super_admin';
   const { can } = useRolePermissions(profile?.role);
   const canVoidSale = can('anular_facturas');
   const canDeleteSale = can('eliminar_facturas');
@@ -421,16 +423,16 @@ export default function POSPage() {
 
     let data = salesPrimary.data as
       | {
-          id: string;
-          invoice_number: number;
-          table_or_reference: string;
-          subtotal: number;
-          tip_amount?: number;
-          created_at: string;
-          waiter_id?: string | null;
-          created_by?: string | null;
-          sale_items?: { waiter_id?: string | null }[];
-        }[]
+        id: string;
+        invoice_number: number;
+        table_or_reference: string;
+        subtotal: number;
+        tip_amount?: number;
+        created_at: string;
+        waiter_id?: string | null;
+        created_by?: string | null;
+        sale_items?: { waiter_id?: string | null }[];
+      }[]
       | null;
     if (salesPrimary.error) {
       const fb = await supabase
@@ -451,32 +453,32 @@ export default function POSPage() {
       setStaffProfiles(sortedStaff);
     }
 
-      if (data) {
-        const nameMap = new Map<string, string>(
-          (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
-        );
-        setPendingOrders((prev) => {
-          const itemsMap = new Map(prev.map((p) => [p.id, p.items]));
-          return data.map((d) => {
-            const itemOwnerNames = Array.from(
-              new Set(
-                (d.sale_items ?? [])
-                  .map((it) => (it.waiter_id ? nameMap.get(it.waiter_id) : null))
-                  .filter((n): n is string => Boolean(n))
-              )
-            );
-            const ownerId = d.waiter_id || d.created_by || null;
-            const fallbackName = ownerId ? nameMap.get(ownerId) ?? 'Mesero' : null;
-            const waiterLabel =
-              itemOwnerNames.length > 0 ? itemOwnerNames.join(', ') : fallbackName;
-            return {
-              ...d,
-              waiter_name: waiterLabel,
-              items: itemsMap.get(d.id),
-            };
-          });
+    if (data) {
+      const nameMap = new Map<string, string>(
+        (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
+      );
+      setPendingOrders((prev) => {
+        const itemsMap = new Map(prev.map((p) => [p.id, p.items]));
+        return data.map((d) => {
+          const itemOwnerNames = Array.from(
+            new Set(
+              (d.sale_items ?? [])
+                .map((it) => (it.waiter_id ? nameMap.get(it.waiter_id) : null))
+                .filter((n): n is string => Boolean(n))
+            )
+          );
+          const ownerId = d.waiter_id || d.created_by || null;
+          const fallbackName = ownerId ? nameMap.get(ownerId) ?? 'Mesero' : null;
+          const waiterLabel =
+            itemOwnerNames.length > 0 ? itemOwnerNames.join(', ') : fallbackName;
+          return {
+            ...d,
+            waiter_name: waiterLabel,
+            items: itemsMap.get(d.id),
+          };
         });
-      }
+      });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -705,7 +707,10 @@ export default function POSPage() {
         .select('id, full_name, role')
         .eq('id', user.id)
         .single();
-      if (prof) setProfile(prof);
+      if (prof) {
+        setProfile(prof);
+        roleRef.current = prof.role;
+      }
 
       const { map: permMap } = await loadRolePermissionsMap();
       if (!hasPermission(permMap, prof?.role, 'pos')) {
@@ -713,13 +718,14 @@ export default function POSPage() {
         return;
       }
 
+      const isSuper = prof?.role === 'super_admin';
       const [autoRes, cfg, recSummary] = await Promise.all([
         autoCloseExpiredCashSessions(),
         getCashAutoCloseSettings(),
-        getRecoverablePendingSummary(),
+        isSuper ? getRecoverablePendingSummary() : Promise.resolve(null),
       ]);
       setAutoCloseCfg(cfg);
-      setRecoverableInfo(recSummary);
+      setRecoverableInfo(isSuper ? recSummary : null);
       if (autoRes.closed_count > 0) {
         setAutoCloseBanner(
           `Se cerró automáticamente ${autoRes.closed_count} turno(s) vencido(s) por horario (${autoRes.auto_close_time} hora Colombia). Turno reiniciado en cero.`
@@ -780,7 +786,9 @@ export default function POSPage() {
         );
         await fetchActiveSession();
         await Promise.all([fetchPending(), fetchTables(), fetchProducts()]);
-        setRecoverableInfo(await getRecoverablePendingSummary());
+        if (roleRef.current === 'super_admin') {
+          setRecoverableInfo(await getRecoverablePendingSummary());
+        }
       } else if (res.blocked_by_pending) {
         setAutoCloseBanner(
           `⚠ Auto-cierre pausado (${res.auto_close_time} COL): hay ${res.pending_count ?? 0} cuenta(s) por cobrar (${fmt(res.pending_total ?? 0)}) pendientes.`
@@ -1420,12 +1428,14 @@ export default function POSPage() {
     setOpenCashModalOpen(false);
     await fetchActiveSession();
     await Promise.all([fetchPending(), fetchTables(), fetchProducts()]);
-    setRecoverableInfo(await getRecoverablePendingSummary());
+    if (isSuperAdmin) {
+      setRecoverableInfo(await getRecoverablePendingSummary());
+    }
     setSummaryTick((t) => t + 1);
   }
 
   async function handleRecoverShiftAccounts() {
-    if (recoveringShift) return;
+    if (!isSuperAdmin || recoveringShift) return;
     setRecoveringShift(true);
     try {
       const res = await recoverClosedShiftPendingAccounts(
@@ -1501,9 +1511,9 @@ export default function POSPage() {
     setCloseCashNotes('');
     setAutoCloseBanner(
       `✓ Turno cerrado correctamente. Diferencia: ${fmt(diff)}. ` +
-        ((resetInfo?.cancelled_pending_count ?? 0) > 0 || (resetInfo?.released_tables_count ?? 0) > 0
-          ? `Turno reiniciado (${resetInfo?.cancelled_pending_count ?? 0} comanda(s) pendiente(s) anulada(s), ${resetInfo?.released_tables_count ?? 0} mesa(s) liberada(s)).`
-          : 'Sistema reiniciado para iniciar el próximo turno desde cero.')
+      ((resetInfo?.cancelled_pending_count ?? 0) > 0 || (resetInfo?.released_tables_count ?? 0) > 0
+        ? `Turno reiniciado (${resetInfo?.cancelled_pending_count ?? 0} comanda(s) pendiente(s) anulada(s), ${resetInfo?.released_tables_count ?? 0} mesa(s) liberada(s)).`
+        : 'Sistema reiniciado para iniciar el próximo turno desde cero.')
     );
 
     if (canPrintTickets) {
@@ -1683,11 +1693,10 @@ export default function POSPage() {
         {/* ── Barra de estado y alerta visual no sonora ── */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 bg-slate-900 border border-slate-800 rounded-xl px-4 py-2">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className={`text-xs font-bold px-3 py-1 rounded-full border flex items-center gap-1.5 ${
-              activeSessionId
+            <span className={`text-xs font-bold px-3 py-1 rounded-full border flex items-center gap-1.5 ${activeSessionId
                 ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/40'
                 : 'bg-rose-950/60 text-rose-300 border-rose-700/40'
-            }`}>
+              }`}>
               <span className={`w-2 h-2 rounded-full ${activeSessionId ? 'bg-emerald-400 animate-pulse' : 'bg-rose-400'}`} />
               {activeSessionId ? 'Caja Abierta' : 'Sin turno — Abre caja'}
             </span>
@@ -1805,7 +1814,8 @@ export default function POSPage() {
           </div>
         )}
 
-        {recoverableInfo &&
+        {isSuperAdmin &&
+          recoverableInfo &&
           (recoverableInfo.count > 0 ||
             (!activeSessionId && recoverableInfo.last_auto_closed && recoverableInfo.last_closed_session_id)) && (
             <div className="shrink-0 bg-cyan-950/50 border border-cyan-500/50 text-cyan-100 rounded-xl px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3">
@@ -1835,29 +1845,26 @@ export default function POSPage() {
         <div className="lg:hidden grid grid-cols-3 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 shrink-0">
           <button
             onClick={() => setMobileTab('catalog')}
-            className={`py-2 rounded-lg text-xs font-bold ${
-              mobileTab === 'catalog' ? 'bg-brand-500 text-slate-950' : 'text-slate-400'
-            }`}
+            className={`py-2 rounded-lg text-xs font-bold ${mobileTab === 'catalog' ? 'bg-brand-500 text-slate-950' : 'text-slate-400'
+              }`}
           >
             Catálogo
           </button>
           <button
             onClick={() => setMobileTab('cart')}
-            className={`py-2 rounded-lg text-xs font-bold ${
-              mobileTab === 'cart' ? 'bg-brand-500 text-slate-950' : 'text-slate-400'
-            }`}
+            className={`py-2 rounded-lg text-xs font-bold ${mobileTab === 'cart' ? 'bg-brand-500 text-slate-950' : 'text-slate-400'
+              }`}
           >
             Caja ({totalCartItems})
           </button>
           <button
             onClick={() => setMobileTab('comandas')}
-            className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 ${
-              mobileTab === 'comandas'
+            className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 ${mobileTab === 'comandas'
                 ? 'bg-brand-500 text-slate-950'
                 : totalNewAlerts > 0
-                ? 'text-amber-300 bg-amber-500/15 animate-pulse'
-                : 'text-slate-400'
-            }`}
+                  ? 'text-amber-300 bg-amber-500/15 animate-pulse'
+                  : 'text-slate-400'
+              }`}
           >
             Mesas ({tableGroups.length})
           </button>
@@ -2080,17 +2087,15 @@ export default function POSPage() {
                           setMixCash(String(Math.round(netTotal / 2)));
                         }
                       }}
-                      className={`py-1.5 rounded-lg text-[10px] font-bold transition-all ${
-                        m.key === 'mixto' ? 'col-span-2' : ''
-                      } ${
-                        paymentMethod === m.key
+                      className={`py-1.5 rounded-lg text-[10px] font-bold transition-all ${m.key === 'mixto' ? 'col-span-2' : ''
+                        } ${paymentMethod === m.key
                           ? m.key === 'fiado'
                             ? 'bg-rose-600 text-white'
                             : m.key === 'mixto'
                               ? 'bg-cyan-500 text-slate-950'
                               : 'bg-brand-500 text-slate-950'
                           : 'bg-slate-800 text-slate-400 hover:bg-slate-700 border border-slate-700'
-                      }`}
+                        }`}
                     >
                       {m.label}
                     </button>
@@ -2139,11 +2144,10 @@ export default function POSPage() {
                           key={dm.key}
                           type="button"
                           onClick={() => setMixSecondMethod(dm.key)}
-                          className={`flex-1 py-1 rounded text-[9px] font-bold border ${
-                            mixSecondMethod === dm.key
+                          className={`flex-1 py-1 rounded text-[9px] font-bold border ${mixSecondMethod === dm.key
                               ? 'bg-sky-500 text-slate-950 border-sky-400'
                               : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
-                          }`}
+                            }`}
                         >
                           {dm.label}
                         </button>
@@ -2266,11 +2270,10 @@ export default function POSPage() {
                 ) : paginateSlice(tableGroups, comandasPage, 8).paged.map((group) => (
                   <div
                     key={group.tableRef}
-                    className={`rounded-xl border overflow-hidden transition-all ${
-                      group.isNew
+                    className={`rounded-xl border overflow-hidden transition-all ${group.isNew
                         ? 'border-amber-400 bg-amber-500/10 shadow-lg shadow-amber-500/20 ring-1 ring-amber-400/50'
                         : 'border-slate-800 bg-slate-950/60'
-                    }`}
+                      }`}
                   >
                     {/* Cabecera Mesa */}
                     <button
@@ -2593,17 +2596,15 @@ export default function POSPage() {
                           setModalMixCash(String(Math.round(tot / 2)));
                         }
                       }}
-                      className={`py-2 rounded-lg text-xs font-bold transition-all ${
-                        m.key === 'mixto' ? 'col-span-2' : ''
-                      } ${
-                        modalMethod === m.key
+                      className={`py-2 rounded-lg text-xs font-bold transition-all ${m.key === 'mixto' ? 'col-span-2' : ''
+                        } ${modalMethod === m.key
                           ? m.key === 'fiado'
                             ? 'bg-rose-600 text-white'
                             : m.key === 'mixto'
                               ? 'bg-cyan-500 text-slate-950'
                               : 'bg-brand-500 text-slate-950'
                           : 'bg-slate-800 text-slate-400 hover:bg-slate-700 border border-slate-700'
-                      }`}
+                        }`}
                     >
                       {m.label}
                     </button>
@@ -2656,11 +2657,10 @@ export default function POSPage() {
                           key={dm.key}
                           type="button"
                           onClick={() => setModalMixSecondMethod(dm.key)}
-                          className={`py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
-                            modalMixSecondMethod === dm.key
+                          className={`py-1.5 rounded-lg text-[11px] font-bold border transition-all ${modalMixSecondMethod === dm.key
                               ? 'bg-sky-500 text-slate-950 border-sky-400'
                               : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
-                          }`}
+                            }`}
                         >
                           {dm.label}
                         </button>
@@ -2717,7 +2717,7 @@ export default function POSPage() {
                       Math.max(
                         0,
                         Number(modalCash || 0) -
-                          (Math.max(0, checkoutTarget.subtotal - Number(modalDiscount || 0)) + Number(modalTip || 0))
+                        (Math.max(0, checkoutTarget.subtotal - Number(modalDiscount || 0)) + Number(modalTip || 0))
                       )
                     )}
                   </p>
@@ -2850,11 +2850,10 @@ export default function POSPage() {
                 />
                 {closeActualCash && (
                   <p
-                    className={`text-xs mt-1 font-bold ${
-                      Number(closeActualCash) >= (activeSession.expected_cash ?? 0)
+                    className={`text-xs mt-1 font-bold ${Number(closeActualCash) >= (activeSession.expected_cash ?? 0)
                         ? 'text-emerald-400'
                         : 'text-rose-400'
-                    }`}
+                      }`}
                   >
                     Diferencia:{' '}
                     {fmt(Number(closeActualCash) - (activeSession.expected_cash ?? 0))}
@@ -3002,11 +3001,10 @@ export default function POSPage() {
                       setInvoiceTableFilter(tName);
                       setInvoicesModalPage(1);
                     }}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
-                      invoiceTableFilter === tName
+                    className={`px-3 py-1 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-all ${invoiceTableFilter === tName
                         ? 'bg-amber-500 text-slate-950'
                         : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                    }`}
+                      }`}
                   >
                     {tName === 'TODAS' ? 'Todas las mesas' : tName}
                   </button>
@@ -3025,9 +3023,9 @@ export default function POSPage() {
                     invoiceTableFilter === 'TODAS'
                       ? recentInvoices
                       : recentInvoices.filter(
-                          (inv) =>
-                            inv.table_or_reference.split('—')[0].trim() === invoiceTableFilter
-                        );
+                        (inv) =>
+                          inv.table_or_reference.split('—')[0].trim() === invoiceTableFilter
+                      );
                   if (list.length === 0) {
                     return (
                       <p className="py-10 text-center text-slate-500 text-xs">
@@ -3039,53 +3037,53 @@ export default function POSPage() {
                   return (
                     <>
                       {pagedInvoices.map((inv) => (
-                    <div
-                      key={inv.id}
-                      className="flex items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono font-black text-xs text-amber-400">
-                            #{inv.invoice_number}
-                          </span>
-                          <span className="font-bold text-xs text-slate-200 truncate">
-                            {inv.table_or_reference}
-                          </span>
+                        <div
+                          key={inv.id}
+                          className="flex items-center justify-between gap-3 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-black text-xs text-amber-400">
+                                #{inv.invoice_number}
+                              </span>
+                              <span className="font-bold text-xs text-slate-200 truncate">
+                                {inv.table_or_reference}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              {new Date(inv.completed_at ?? inv.created_at).toLocaleString('es-CO')} ·{' '}
+                              <span>{formatPaymentSummary(inv)}</span>
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                            <span className="font-mono font-black text-sm text-emerald-400">
+                              {fmt(inv.total ?? inv.subtotal ?? 0)}
+                            </span>
+                            {canPrintTickets && (
+                              <button
+                                type="button"
+                                disabled={processing}
+                                onClick={() => handlePrintCompletedInvoice(inv)}
+                                className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                Imprimir
+                              </button>
+                            )}
+                            {canVoidSale && (
+                              <button
+                                type="button"
+                                disabled={processing}
+                                onClick={() => handleVoidCompletedInvoice(inv)}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900 text-rose-300 border border-rose-500/40 font-bold text-xs flex items-center gap-1 disabled:opacity-50"
+                                title="Anular factura y reintegrar inventario"
+                              >
+                                <Ban className="w-3.5 h-3.5" />
+                                Anular
+                              </button>
+                            )}
+                          </div>
                         </div>
-                        <p className="text-[11px] text-slate-500">
-                          {new Date(inv.completed_at ?? inv.created_at).toLocaleString('es-CO')} ·{' '}
-                          <span>{formatPaymentSummary(inv)}</span>
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
-                        <span className="font-mono font-black text-sm text-emerald-400">
-                          {fmt(inv.total ?? inv.subtotal ?? 0)}
-                        </span>
-                        {canPrintTickets && (
-                          <button
-                            type="button"
-                            disabled={processing}
-                            onClick={() => handlePrintCompletedInvoice(inv)}
-                            className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 disabled:opacity-50"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            Imprimir
-                          </button>
-                        )}
-                        {canVoidSale && (
-                          <button
-                            type="button"
-                            disabled={processing}
-                            onClick={() => handleVoidCompletedInvoice(inv)}
-                            className="px-2.5 py-1.5 rounded-lg bg-rose-950/50 hover:bg-rose-900 text-rose-300 border border-rose-500/40 font-bold text-xs flex items-center gap-1 disabled:opacity-50"
-                            title="Anular factura y reintegrar inventario"
-                          >
-                            <Ban className="w-3.5 h-3.5" />
-                            Anular
-                          </button>
-                        )}
-                      </div>
-                    </div>
                       ))}
                       <PaginationBar
                         page={invoicesModalPage}
@@ -3271,11 +3269,10 @@ export default function POSPage() {
                         value={t.assigned_waiter_id || ''}
                         disabled={assignBusyId === t.id}
                         onChange={(e) => handleAssignWaiterPos(t.id, e.target.value || null)}
-                        className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border outline-none ${
-                          t.assigned_waiter_id
+                        className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold border outline-none ${t.assigned_waiter_id
                             ? 'bg-cyan-950/30 border-cyan-500/40 text-cyan-200'
                             : 'bg-slate-900 border-slate-700 text-slate-400'
-                        }`}
+                          }`}
                       >
                         <option value="">Sin asignar (libre)</option>
                         {staffProfiles.map((sp) => (
@@ -3339,15 +3336,15 @@ function DailySummaryPanel({
 
       let rawSales = primary.data as
         | {
-            total: number | null;
-            subtotal: number | null;
-            payment_method: string | null;
-            payment_breakdown?: PaymentSplitItem[] | null;
-            status: string;
-            completed_at?: string | null;
-            paid_at?: string | null;
-            created_at: string;
-          }[]
+          total: number | null;
+          subtotal: number | null;
+          payment_method: string | null;
+          payment_breakdown?: PaymentSplitItem[] | null;
+          status: string;
+          completed_at?: string | null;
+          paid_at?: string | null;
+          created_at: string;
+        }[]
         | null;
       if (primary.error) {
         const fb = await supabase

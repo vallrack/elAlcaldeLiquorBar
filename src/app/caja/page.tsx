@@ -167,9 +167,8 @@ function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: b
   return (
     <>
       <tr
-        className={`cursor-pointer hover:bg-slate-800/50 transition-colors ${
-          diff >= 0 ? 'bg-emerald-950/5' : 'bg-rose-950/5'
-        }`}
+        className={`cursor-pointer hover:bg-slate-800/50 transition-colors ${diff >= 0 ? 'bg-emerald-950/5' : 'bg-rose-950/5'
+          }`}
         onClick={handleExpand}
       >
         <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
@@ -188,9 +187,8 @@ function ClosedSessionRow({ session, isLast }: { session: CashSession; isLast: b
           {fmt(session.actual_cash ?? 0)}
         </td>
         <td
-          className={`py-2.5 px-4 text-right font-black font-mono ${
-            diff >= 0 ? 'text-emerald-400' : 'text-rose-400'
-          }`}
+          className={`py-2.5 px-4 text-right font-black font-mono ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'
+            }`}
         >
           {diff >= 0 ? '+' : ''}
           {fmt(diff)}
@@ -395,6 +393,7 @@ export default function CajaPage() {
   const actualCashInputRef = useRef<HTMLInputElement>(null);
 
   const isAdmin = profile?.role === 'super_admin' || profile?.role === 'admin';
+  const isSuperAdmin = profile?.role === 'super_admin';
   const canManageShiftSchedule = ['super_admin', 'admin', 'cajero'].includes(profile?.role ?? '');
   const { can } = useRolePermissions(profile?.role);
   const canViewWaiters = can('ver_ventas_meseros');
@@ -584,7 +583,7 @@ export default function CajaPage() {
         .select('*, profiles(full_name)')
         .in('status', ['cerrada', 'closed'])
         .order('closed_at', { ascending: false })
-        .limit(100);
+        .limit(500);
       if (histErr) {
         const [{ data: plain }, { data: profs }] = await Promise.all([
           supabase
@@ -592,7 +591,7 @@ export default function CajaPage() {
             .select('*')
             .in('status', ['cerrada', 'closed'])
             .order('closed_at', { ascending: false })
-            .limit(100),
+            .limit(500),
           supabase.from('profiles').select('id, full_name'),
         ]);
         const profMap = new Map<string, string>(
@@ -617,21 +616,22 @@ export default function CajaPage() {
   useEffect(() => {
     if (!authLoading && profile) {
       (async () => {
+        const isSuper = profile.role === 'super_admin';
         const [res, cfg, recSummary] = await Promise.all([
           autoCloseExpiredCashSessions(),
           getCashAutoCloseSettings(),
-          getRecoverablePendingSummary(),
+          isSuper ? getRecoverablePendingSummary() : Promise.resolve(null),
         ]);
         setAutoCloseSettings(cfg);
-        setRecoverableInfo(recSummary);
+        setRecoverableInfo(isSuper ? recSummary : null);
         if (res.closed_count > 0) {
           const cancelled = res.reset_result?.cancelled_pending_count ?? 0;
           const released = res.reset_result?.released_tables_count ?? 0;
           setScheduleNotice(
             `Se cerró automáticamente ${res.closed_count} turno(s) vencido(s) (${res.auto_close_time}).` +
-              (cancelled > 0 || released > 0
-                ? ` Turno reiniciado: ${cancelled} comanda(s) pendiente(s) anulada(s) y ${released} mesa(s) liberada(s).`
-                : '')
+            (cancelled > 0 || released > 0
+              ? ` Turno reiniciado: ${cancelled} comanda(s) pendiente(s) anulada(s) y ${released} mesa(s) liberada(s).`
+              : '')
           );
         } else if (res.blocked_by_pending) {
           setScheduleNotice(
@@ -649,7 +649,9 @@ export default function CajaPage() {
           );
           await fetchSession();
           await fetchHistory();
-          setRecoverableInfo(await getRecoverablePendingSummary());
+          if (profile.role === 'super_admin') {
+            setRecoverableInfo(await getRecoverablePendingSummary());
+          }
         } else if (res.blocked_by_pending) {
           setScheduleNotice(
             `⚠ Auto-cierre pausado (${res.auto_close_time} COL): hay ${res.pending_count ?? 0} cuenta(s) por cobrar (${fmt(res.pending_total ?? 0)}) pendientes.`
@@ -730,7 +732,9 @@ export default function CajaPage() {
       setScheduleNotice(`✓ Se cerraron ${res.closed_count} turno(s) vencido(s).`);
       await fetchSession();
       if (tab === 'historial') await fetchHistory();
-      setRecoverableInfo(await getRecoverablePendingSummary());
+      if (isSuperAdmin) {
+        setRecoverableInfo(await getRecoverablePendingSummary());
+      }
     } else if (res.blocked_by_pending) {
       setScheduleNotice(
         `⚠ No se cerró automáticamente: hay ${res.pending_count ?? 0} cuenta(s) por cobrar (${fmt(res.pending_total ?? 0)}) abiertas.`
@@ -741,7 +745,7 @@ export default function CajaPage() {
   }
 
   async function handleRecoverShiftAccounts() {
-    if (recoveringShift) return;
+    if (!isSuperAdmin || recoveringShift) return;
     setRecoveringShift(true);
     try {
       const res = await recoverClosedShiftPendingAccounts(
@@ -784,7 +788,9 @@ export default function CajaPage() {
     } else {
       setInitialCash('');
       await fetchSession();
-      setRecoverableInfo(await getRecoverablePendingSummary());
+      if (isSuperAdmin) {
+        setRecoverableInfo(await getRecoverablePendingSummary());
+      }
     }
     setBusy(false);
   }
@@ -1058,7 +1064,8 @@ export default function CajaPage() {
           </div>
         )}
 
-        {recoverableInfo &&
+        {isSuperAdmin &&
+          recoverableInfo &&
           (recoverableInfo.count > 0 ||
             (!session && recoverableInfo.last_auto_closed && recoverableInfo.last_closed_session_id)) && (
             <div className="bg-cyan-950/50 border border-cyan-500/50 text-cyan-100 rounded-2xl px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
@@ -1095,11 +1102,10 @@ export default function CajaPage() {
             <button
               key={key}
               onClick={() => setTab(key)}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${
-                tab === key
+              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold transition-all ${tab === key
                   ? 'bg-amber-500 text-slate-950'
                   : 'text-slate-400 hover:text-slate-100'
-              }`}
+                }`}
             >
               <Icon className="w-3.5 h-3.5" />
               {label}
@@ -1127,11 +1133,10 @@ export default function CajaPage() {
                 {/* Result after close */}
                 {closedResult && !session && (
                   <div
-                    className={`border rounded-2xl p-5 ${
-                      (closedResult.difference ?? 0) >= 0
+                    className={`border rounded-2xl p-5 ${(closedResult.difference ?? 0) >= 0
                         ? 'bg-emerald-950/20 border-emerald-700'
                         : 'bg-rose-950/20 border-rose-700'
-                    }`}
+                      }`}
                   >
                     <div className="flex items-center gap-2 mb-4">
                       <CheckCircle2 className="w-5 h-5 text-emerald-400" />
@@ -1346,9 +1351,8 @@ export default function CajaPage() {
                               {item.label}
                             </p>
                             <p
-                              className={`text-sm font-black text-amber-400 leading-tight mt-0.5 ${
-                                item.mono ? 'font-mono' : ''
-                              }`}
+                              className={`text-sm font-black text-amber-400 leading-tight mt-0.5 ${item.mono ? 'font-mono' : ''
+                                }`}
                             >
                               {item.value}
                             </p>
@@ -1426,50 +1430,50 @@ export default function CajaPage() {
                       ) : (() => {
                         const { paged: pagedExpenses, safePage: safeExpPage } = paginateSlice(expenses, expensesPage, 10);
                         return (
-                        <>
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-xs">
-                            <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider">
-                              <tr>
-                                <th className="py-2 px-4 text-left">Hora</th>
-                                <th className="py-2 px-4 text-left">Categoría</th>
-                                <th className="py-2 px-4 text-left">Descripción</th>
-                                <th className="py-2 px-4 text-right">Monto</th>
-                                <th className="py-2 px-4 text-center">Caja</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-800">
-                              {pagedExpenses.map((exp) => (
-                                <tr key={exp.id} className="hover:bg-slate-800/40">
-                                  <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                                    {new Date(exp.created_at).toLocaleTimeString('es-CO')}
-                                  </td>
-                                  <td className="py-2.5 px-4 text-slate-400">{exp.category}</td>
-                                  <td className="py-2.5 px-4 text-slate-300">{exp.description}</td>
-                                  <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-400">
-                                    -{fmt(exp.amount)}
-                                  </td>
-                                  <td className="py-2.5 px-4 text-center">
-                                    {exp.from_cash_drawer ? (
-                                      <span className="text-[10px] text-orange-400 bg-orange-500/10 px-1.5 py-0.5 rounded">
-                                        Sí
-                                      </span>
-                                    ) : (
-                                      <span className="text-[10px] text-slate-500">—</span>
-                                    )}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                        <PaginationBar
-                          page={safeExpPage}
-                          pageSize={10}
-                          totalItems={expenses.length}
-                          onPageChange={setExpensesPage}
-                        />
-                        </>
+                          <>
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-xs">
+                                <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider">
+                                  <tr>
+                                    <th className="py-2 px-4 text-left">Hora</th>
+                                    <th className="py-2 px-4 text-left">Categoría</th>
+                                    <th className="py-2 px-4 text-left">Descripción</th>
+                                    <th className="py-2 px-4 text-right">Monto</th>
+                                    <th className="py-2 px-4 text-center">Caja</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-800">
+                                  {pagedExpenses.map((exp) => (
+                                    <tr key={exp.id} className="hover:bg-slate-800/40">
+                                      <td className="py-2.5 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                        {new Date(exp.created_at).toLocaleTimeString('es-CO')}
+                                      </td>
+                                      <td className="py-2.5 px-4 text-slate-400">{exp.category}</td>
+                                      <td className="py-2.5 px-4 text-slate-300">{exp.description}</td>
+                                      <td className="py-2.5 px-4 text-right font-mono font-bold text-rose-400">
+                                        -{fmt(exp.amount)}
+                                      </td>
+                                      <td className="py-2.5 px-4 text-center">
+                                        {exp.from_cash_drawer ? (
+                                          <span className="text-[10px] text-orange-400 bg-orange-500/10 px-1.5 py-0.5 rounded">
+                                            Sí
+                                          </span>
+                                        ) : (
+                                          <span className="text-[10px] text-slate-500">—</span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                            <PaginationBar
+                              page={safeExpPage}
+                              pageSize={10}
+                              totalItems={expenses.length}
+                              onPageChange={setExpensesPage}
+                            />
+                          </>
                         );
                       })()}
                     </div>
@@ -1506,11 +1510,10 @@ export default function CajaPage() {
                           />
                           {actualCash && (
                             <p
-                              className={`text-xs mt-1.5 font-bold flex items-center gap-1 ${
-                                Number(actualCash) >= (session.expected_cash ?? 0)
+                              className={`text-xs mt-1.5 font-bold flex items-center gap-1 ${Number(actualCash) >= (session.expected_cash ?? 0)
                                   ? 'text-emerald-400'
                                   : 'text-rose-400'
-                              }`}
+                                }`}
                             >
                               Diferencia estimada:{' '}
                               {(Number(actualCash) - (session.expected_cash ?? 0)).toLocaleString(
@@ -1562,9 +1565,19 @@ export default function CajaPage() {
         {/* ── TAB 2: Historial ───────────────────────────────────────────── */}
         {tab === 'historial' && (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center gap-2">
-              <History className="w-4 h-4 text-amber-400" />
-              <h2 className="font-bold text-sm text-slate-200">Historial de Cierres</h2>
+            <div className="px-5 py-3.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <History className="w-4 h-4 text-amber-400" />
+                <h2 className="font-bold text-sm text-slate-200">
+                  Historial de Cierres ({closedSessions.length})
+                </h2>
+                {profile?.role === 'cajero' && (
+                  <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-300">
+                    Solo lectura
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] text-slate-400">Todos los días</span>
             </div>
 
             {loadingHistory ? (
@@ -1580,69 +1593,68 @@ export default function CajaPage() {
             ) : (() => {
               const { paged: pagedClosedSessions, safePage: safeHistPage } = paginateSlice(closedSessions, historyPage, 12);
               return (
-              <>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
-                    <tr>
-                      <th className="py-2 px-4 text-left">Fecha cierre</th>
-                      <th className="py-2 px-4 text-left">Cajero</th>
-                      <th className="py-2 px-4 text-right">Base apertura</th>
-                      <th className="py-2 px-4 text-right">Esperado</th>
-                      <th className="py-2 px-4 text-right">Contado</th>
-                      <th className="py-2 px-4 text-right">Diferencia</th>
-                      <th className="py-2 px-4 text-left">Notas</th>
-                      <th className="py-2 px-3 text-center">Acciones</th>
-                      <th className="py-2 px-4 text-center w-8" />
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {pagedClosedSessions.map((s, i) => (
-                      <ClosedSessionRow
-                        key={s.id}
-                        session={s}
-                        isLast={i === pagedClosedSessions.length - 1}
-                      />
-                    ))}
-                  </tbody>
-                  {/* Summary row */}
-                  <tfoot className="bg-slate-950 border-t-2 border-slate-700">
-                    <tr>
-                      <td
-                        colSpan={2}
-                        className="py-3 px-4 text-xs font-black text-slate-300 uppercase tracking-wider"
-                      >
-                        TOTALES ({closedSessions.length} turnos)
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-black text-slate-300">
-                        {fmt(historyTotals.initial)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-black text-slate-300">
-                        {fmt(historyTotals.expected)}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-black text-slate-300">
-                        {fmt(historyTotals.actual)}
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-right font-mono font-black ${
-                          historyTotals.difference >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {historyTotals.difference >= 0 ? '+' : ''}
-                        {fmt(historyTotals.difference)}
-                      </td>
-                      <td colSpan={3} />
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-              <PaginationBar
-                page={safeHistPage}
-                pageSize={12}
-                totalItems={closedSessions.length}
-                onPageChange={setHistoryPage}
-              />
-              </>
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                        <tr>
+                          <th className="py-2 px-4 text-left">Fecha cierre</th>
+                          <th className="py-2 px-4 text-left">Cajero</th>
+                          <th className="py-2 px-4 text-right">Base apertura</th>
+                          <th className="py-2 px-4 text-right">Esperado</th>
+                          <th className="py-2 px-4 text-right">Contado</th>
+                          <th className="py-2 px-4 text-right">Diferencia</th>
+                          <th className="py-2 px-4 text-left">Notas</th>
+                          <th className="py-2 px-3 text-center">Acciones</th>
+                          <th className="py-2 px-4 text-center w-8" />
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {pagedClosedSessions.map((s, i) => (
+                          <ClosedSessionRow
+                            key={s.id}
+                            session={s}
+                            isLast={i === pagedClosedSessions.length - 1}
+                          />
+                        ))}
+                      </tbody>
+                      {/* Summary row */}
+                      <tfoot className="bg-slate-950 border-t-2 border-slate-700">
+                        <tr>
+                          <td
+                            colSpan={2}
+                            className="py-3 px-4 text-xs font-black text-slate-300 uppercase tracking-wider"
+                          >
+                            TOTALES ({closedSessions.length} turnos)
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-black text-slate-300">
+                            {fmt(historyTotals.initial)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-black text-slate-300">
+                            {fmt(historyTotals.expected)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-black text-slate-300">
+                            {fmt(historyTotals.actual)}
+                          </td>
+                          <td
+                            className={`py-3 px-4 text-right font-mono font-black ${historyTotals.difference >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                          >
+                            {historyTotals.difference >= 0 ? '+' : ''}
+                            {fmt(historyTotals.difference)}
+                          </td>
+                          <td colSpan={3} />
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                  <PaginationBar
+                    page={safeHistPage}
+                    pageSize={12}
+                    totalItems={closedSessions.length}
+                    onPageChange={setHistoryPage}
+                  />
+                </>
               );
             })()}
           </div>
