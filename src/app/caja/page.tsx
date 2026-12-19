@@ -6,6 +6,7 @@ import { SidebarLayout } from '@/components/SidebarLayout';
 import {
   autoCloseExpiredCashSessions,
   getCashAutoCloseSettings,
+  getSessionScheduledCloseInfo,
   saveCashShiftScheduleSettings,
   CashAutoCloseSettings,
   resetShiftOperationalState,
@@ -757,6 +758,10 @@ export default function CajaPage() {
             ? '✓ Turno cerrado reabierto correctamente.'
             : 'No había cuentas pendientes anuladas por recuperar.'
       );
+    } catch (err: unknown) {
+      setScheduleNotice(
+        `No se pudo completar la recuperación: ${err instanceof Error ? err.message : 'Error inesperado'}`
+      );
     } finally {
       setRecoveringShift(false);
     }
@@ -1295,11 +1300,18 @@ export default function CajaPage() {
                     {/* Session banner */}
                     <div className="bg-emerald-950/20 border border-emerald-800/50 rounded-2xl p-5">
                       <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                           <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider">
                             Turno en curso
                           </span>
+                          {autoCloseSettings.auto_close_enabled &&
+                            !String(session.notes ?? '').includes('Reabierto para recuperar') && (
+                              <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-amber-300">
+                                Cierre programado:{' '}
+                                {getSessionScheduledCloseInfo(session.opened_at, autoCloseSettings.auto_close_time).closeLabel}
+                              </span>
+                            )}
                         </div>
                         <button
                           type="button"

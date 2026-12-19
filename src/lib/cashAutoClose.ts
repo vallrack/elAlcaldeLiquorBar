@@ -269,6 +269,40 @@ export function getActiveShiftWindow(
 }
 
 /**
+ * Calcula la fecha/hora exacta programada de cierre para una sesión abierta
+ * (ej. si abre el día 18 a las 17:30 y el cierre es a las 03:00, cierra el día 19 a las 03:00).
+ */
+export function getSessionScheduledCloseInfo(
+  openedAtIso: string,
+  autoCloseHHMM: string
+): {
+  closeIso: string;
+  closeLabel: string;
+  endDateBogota: string;
+  endTime: string;
+} {
+  const endTime = formatTimeHHMM(autoCloseHHMM, DEFAULT_TIME);
+  const [eh, em] = endTime.split(':').map(Number);
+  const endMin = (Number.isFinite(eh) ? eh : 3) * 60 + (Number.isFinite(em) ? em : 0);
+
+  const openedDt = new Date(openedAtIso);
+  const { ymd: openedYmd, curH, curM } = getBogotaDateTimeParts(openedDt);
+  const openedMin = curH * 60 + curM;
+
+  const endDateBogota = openedMin >= endMin ? addDaysToYmd(openedYmd, 1) : openedYmd;
+  const closeIso = new Date(`${endDateBogota}T${endTime}:00-05:00`).toISOString();
+  const closeLabel = new Date(closeIso).toLocaleString('es-CO', {
+    timeZone: 'America/Bogota',
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  return { closeIso, closeLabel, endDateBogota, endTime };
+}
+
+/**
  * Calcula el timestamp ISO (UTC) del último corte programado en hora Colombia (UTC-5).
  */
 export function getLatestBogotaCutoffIso(timeHHMM: string): string {
@@ -538,14 +572,19 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
     };
   }
 
-  const cutoffIso = getLatestBogotaCutoffIso(settings.auto_close_time);
+  const nowMs = Date.now();
   const { data: openSessions } = await supabase
     .from('cash_sessions')
-    .select('id, expected_cash, initial_cash, opened_at, status')
-    .in('status', ['abierta', 'open'])
-    .lt('opened_at', cutoffIso);
+    .select('id, expected_cash, initial_cash, opened_at, status, notes')
+    .in('status', ['abierta', 'open']);
 
-  if (!openSessions || openSessions.length === 0) {
+  const expiredSessions = (openSessions ?? []).filter((sess) => {
+    if (String(sess.notes ?? '').includes('Reabierto para recuperar')) return false;
+    const { closeIso } = getSessionScheduledCloseInfo(sess.opened_at, settings.auto_close_time);
+    return nowMs >= new Date(closeIso).getTime();
+  });
+
+  if (expiredSessions.length === 0) {
     return {
       closed_count: 0,
       enabled: true,
@@ -579,7 +618,7 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
   }
 
   let closedCount = 0;
-  for (const sess of openSessions) {
+  for (const sess of expiredSessions) {
     const expected = Number(sess.expected_cash ?? sess.initial_cash ?? 0);
     const { error: updErr } = await supabase
       .from('cash_sessions')
@@ -758,6 +797,40 @@ export async function recoverClosedShiftPendingAccounts(
   sessionId?: string | null,
   actorId?: string | null
 ): Promise<RecoverShiftResult> {
+  // 1. Llamar primero al endpoint de servidor con service_role (rápido e inmune a RLS)
+  if (typeof window !== 'undefined' && navigator.onLine) {
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        const res = await fetch('/api/caja/recover-shift', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ sessionId: sessionId ?? null }),
+          cache: 'no-store',
+        });
+        if (res.ok) {
+          const json = await res.json();
+          const r = json?.result;
+          if (r) {
+            return {
+              recovered_session_id: r.recovered_session_id ?? null,
+              reopened_session: Boolean(r.reopened_session ?? false),
+              recovered_sales_count: Number(r.recovered_sales_count ?? 0),
+              recovered_total: Number(r.recovered_total ?? 0),
+            };
+          }
+        }
+      }
+    } catch {
+      // sigue a RPC directa
+    }
+  }
+
   try {
     const { data, error } = await supabase.rpc('recover_closed_shift_pending_accounts', {
       p_session_id: sessionId ?? null,

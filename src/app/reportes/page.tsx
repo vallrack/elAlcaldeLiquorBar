@@ -43,7 +43,11 @@ import {
   exportSalesAndExpensesExcel,
   exportCashSessionShiftExcel,
 } from '@/lib/excelExport';
-import { getActiveShiftWindow, getCashAutoCloseSettings } from '@/lib/cashAutoClose';
+import {
+  getActiveShiftWindow,
+  getCashAutoCloseSettings,
+  getSessionScheduledCloseInfo,
+} from '@/lib/cashAutoClose';
 import { PaginationBar, paginateSlice } from '@/components/Pagination';
 import {
   buildWaiterLeaderboard,
@@ -487,134 +491,134 @@ export default function ReportesPage() {
           return true;
         });
 
-      const completedRows = allSales
-        .filter((r) => ['completada', 'paid', 'completed'].includes(String(r.status)))
-        .sort(
+        const completedRows = allSales
+          .filter((r) => ['completada', 'paid', 'completed'].includes(String(r.status)))
+          .sort(
+            (a, b) =>
+              new Date(b.completed_at ?? b.paid_at ?? b.created_at).getTime() -
+              new Date(a.completed_at ?? a.paid_at ?? a.created_at).getTime()
+          );
+
+        const cancelledRows = allSales
+          .filter((r) => ['anulada', 'cancelled'].includes(String(r.status)))
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+        setPeriodSales([...completedRows, ...cancelledRows].sort(
           (a, b) =>
             new Date(b.completed_at ?? b.paid_at ?? b.created_at).getTime() -
             new Date(a.completed_at ?? a.paid_at ?? a.created_at).getTime()
+        ));
+        setCancelledSales(cancelledRows);
+
+        // Agrupar ventas por día (zona horaria Bogotá)
+        const dateArr = generateDateArray(from, to);
+        const byDate: Record<string, { revenue: number; count: number }> = {};
+        for (const d of dateArr) byDate[d] = { revenue: 0, count: 0 };
+        for (const row of completedRows) {
+          const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+          const day = toBogotaDateStr(new Date(ts));
+          if (byDate[day]) {
+            byDate[day].revenue += Number(row.total ?? row.subtotal ?? 0);
+            byDate[day].count += 1;
+          }
+        }
+        setDailySales(
+          dateArr.map((d) => ({ date: d, revenue: byDate[d].revenue, count: byDate[d].count }))
         );
 
-      const cancelledRows = allSales
-        .filter((r) => ['anulada', 'cancelled'].includes(String(r.status)))
-        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
-
-      setPeriodSales([...completedRows, ...cancelledRows].sort(
-        (a, b) =>
-          new Date(b.completed_at ?? b.paid_at ?? b.created_at).getTime() -
-          new Date(a.completed_at ?? a.paid_at ?? a.created_at).getTime()
-      ));
-      setCancelledSales(cancelledRows);
-
-      // Agrupar ventas por día (zona horaria Bogotá)
-      const dateArr = generateDateArray(from, to);
-      const byDate: Record<string, { revenue: number; count: number }> = {};
-      for (const d of dateArr) byDate[d] = { revenue: 0, count: 0 };
-      for (const row of completedRows) {
-        const ts = row.completed_at ?? row.paid_at ?? row.created_at;
-        const day = toBogotaDateStr(new Date(ts));
-        if (byDate[day]) {
-          byDate[day].revenue += Number(row.total ?? row.subtotal ?? 0);
-          byDate[day].count += 1;
+        // Métodos de pago (desglosando pagos mixtos)
+        const pmGroup: Record<string, number> = {};
+        for (const row of completedRows) {
+          for (const sp of expandSalePayments(row)) {
+            pmGroup[sp.method] = (pmGroup[sp.method] ?? 0) + sp.amount;
+          }
         }
-      }
-      setDailySales(
-        dateArr.map((d) => ({ date: d, revenue: byDate[d].revenue, count: byDate[d].count }))
-      );
+        setPaymentMethods(
+          Object.entries(pmGroup).map(([payment_method, total]) => ({ payment_method, total }))
+        );
 
-      // Métodos de pago (desglosando pagos mixtos)
-      const pmGroup: Record<string, number> = {};
-      for (const row of completedRows) {
-        for (const sp of expandSalePayments(row)) {
-          pmGroup[sp.method] = (pmGroup[sp.method] ?? 0) + sp.amount;
+        // Total fiados activos
+        try {
+          const { data: fiadoRows } = await supabase
+            .from('fiados')
+            .select('total_debt')
+            .eq('active', true);
+          if (fiadoRows) {
+            setFiadosTotal(fiadoRows.reduce((s, f) => s + Number(f.total_debt ?? 0), 0));
+          }
+        } catch {
+          setFiadosTotal(null);
         }
-      }
-      setPaymentMethods(
-        Object.entries(pmGroup).map(([payment_method, total]) => ({ payment_method, total }))
-      );
 
-      // Total fiados activos
-      try {
-        const { data: fiadoRows } = await supabase
-          .from('fiados')
-          .select('total_debt')
-          .eq('active', true);
-        if (fiadoRows) {
-          setFiadosTotal(fiadoRows.reduce((s, f) => s + Number(f.total_debt ?? 0), 0));
-        }
-      } catch {
-        setFiadosTotal(null);
-      }
+        // 2) Cargar gastos del período para Excel y respaldo
+        const expRes = await supabase
+          .from('expenses')
+          .select('created_at, category, description, amount, from_cash_drawer, session_id, profiles(full_name)')
+          .gte('created_at', win ? win.startIso : `${from}T00:00:00-05:00`)
+          .lte('created_at', win ? win.endIso : `${to}T23:59:59-05:00`)
+          .order('created_at', { ascending: false });
+        const expRows = (expRes.data ?? []) as unknown as PeriodExpenseRow[];
+        setPeriodExpenses(expRows);
 
-      // 2) Cargar gastos del período para Excel y respaldo
-      const expRes = await supabase
-        .from('expenses')
-        .select('created_at, category, description, amount, from_cash_drawer, session_id, profiles(full_name)')
-        .gte('created_at', win ? win.startIso : `${from}T00:00:00-05:00`)
-        .lte('created_at', win ? win.endIso : `${to}T23:59:59-05:00`)
-        .order('created_at', { ascending: false });
-      const expRows = (expRes.data ?? []) as unknown as PeriodExpenseRow[];
-      setPeriodExpenses(expRows);
-
-      // 3) Si es ventana exacta de turno (cruza medianoche), calcular directo para no cortar a las 12 AM;
-      //    en rangos calendario intentar RPC get_sales_summary primero
-      const { data: rpcSummary, error: rpcErr } = win
-        ? { data: null, error: null }
-        : await supabase.rpc('get_sales_summary', {
+        // 3) Si es ventana exacta de turno (cruza medianoche), calcular directo para no cortar a las 12 AM;
+        //    en rangos calendario intentar RPC get_sales_summary primero
+        const { data: rpcSummary, error: rpcErr } = win
+          ? { data: null, error: null }
+          : await supabase.rpc('get_sales_summary', {
             p_date_from: from,
             p_date_to: to,
           });
 
-      const totalRevenueExact = completedRows.reduce(
-        (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
-        0
-      );
-      const totalExpensesExact = expRows.reduce((s, e) => s + Number(e.amount ?? 0), 0);
-      const cancelledTotalExact = cancelledRows.reduce(
-        (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
-        0
-      );
+        const totalRevenueExact = completedRows.reduce(
+          (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
+          0
+        );
+        const totalExpensesExact = expRows.reduce((s, e) => s + Number(e.amount ?? 0), 0);
+        const cancelledTotalExact = cancelledRows.reduce(
+          (s, r) => s + Number(r.total ?? r.subtotal ?? 0),
+          0
+        );
 
-      if (!rpcErr && rpcSummary) {
-        const rpcCost = Number(rpcSummary.total_cost ?? 0);
-        setSummary({
-          ...rpcSummary,
-          total_sales: completedRows.length,
-          total_revenue: totalRevenueExact,
-          gross_profit: totalRevenueExact - rpcCost,
-          total_expenses: totalExpensesExact,
-          net_cash: totalRevenueExact - totalExpensesExact,
-          cancelled_count: cancelledRows.length,
-          cancelled_total: cancelledTotalExact,
-        });
-      } else {
-        // Fallback directo sin RPC
-        let totalCost = 0;
-        const completedIds = completedRows.map((r) => r.id);
-        if (completedIds.length > 0) {
-          const { data: itemsCost } = await supabase
-            .from('sale_items')
-            .select('quantity, unit_cost')
-            .in('sale_id', completedIds.slice(0, 300));
-          if (itemsCost) {
-            totalCost = itemsCost.reduce(
-              (s, it) => s + Number(it.quantity ?? 0) * Number(it.unit_cost ?? 0),
-              0
-            );
+        if (!rpcErr && rpcSummary) {
+          const rpcCost = Number(rpcSummary.total_cost ?? 0);
+          setSummary({
+            ...rpcSummary,
+            total_sales: completedRows.length,
+            total_revenue: totalRevenueExact,
+            gross_profit: totalRevenueExact - rpcCost,
+            total_expenses: totalExpensesExact,
+            net_cash: totalRevenueExact - totalExpensesExact,
+            cancelled_count: cancelledRows.length,
+            cancelled_total: cancelledTotalExact,
+          });
+        } else {
+          // Fallback directo sin RPC
+          let totalCost = 0;
+          const completedIds = completedRows.map((r) => r.id);
+          if (completedIds.length > 0) {
+            const { data: itemsCost } = await supabase
+              .from('sale_items')
+              .select('quantity, unit_cost')
+              .in('sale_id', completedIds.slice(0, 300));
+            if (itemsCost) {
+              totalCost = itemsCost.reduce(
+                (s, it) => s + Number(it.quantity ?? 0) * Number(it.unit_cost ?? 0),
+                0
+              );
+            }
           }
-        }
 
-        setSummary({
-          total_sales: completedRows.length,
-          total_revenue: totalRevenueExact,
-          total_cost: totalCost,
-          gross_profit: totalRevenueExact - totalCost,
-          total_expenses: totalExpensesExact,
-          net_cash: totalRevenueExact - totalExpensesExact,
-          cancelled_count: cancelledRows.length,
-          cancelled_total: cancelledTotalExact,
-        });
-      }
+          setSummary({
+            total_sales: completedRows.length,
+            total_revenue: totalRevenueExact,
+            total_cost: totalCost,
+            gross_profit: totalRevenueExact - totalCost,
+            total_expenses: totalExpensesExact,
+            net_cash: totalRevenueExact - totalExpensesExact,
+            cancelled_count: cancelledRows.length,
+            cancelled_total: cancelledTotalExact,
+          });
+        }
       } catch (e: unknown) {
         setLoadError(e instanceof Error ? e.message : 'Error cargando reportes');
       } finally {
@@ -666,38 +670,38 @@ export default function ReportesPage() {
           })
           .map((s) => s.id);
 
-      if (validIds.length === 0) {
-        setTopProducts([]);
+        if (validIds.length === 0) {
+          setTopProducts([]);
+          setLoadingProducts(false);
+          return;
+        }
+
+        const { data: saleItems } = await supabase
+          .from('sale_items')
+          .select('product_id, quantity, subtotal')
+          .in('sale_id', validIds.slice(0, 300));
+
+        const { data: prods } = await supabase.from('products').select('id, name');
+        const prodMap = new Map<string, string>((prods ?? []).map((p) => [p.id, p.name]));
+
+        const agg = new Map<string, TopProduct>();
+        for (const it of saleItems ?? []) {
+          const name = prodMap.get(it.product_id) ?? 'Producto';
+          const cur = agg.get(name) ?? { product_name: name, total_qty: 0, total_revenue: 0 };
+          cur.total_qty += Number(it.quantity ?? 0);
+          cur.total_revenue += Number(it.subtotal ?? 0);
+          agg.set(name, cur);
+        }
+
+        setTopProducts(
+          Array.from(agg.values())
+            .sort((a, b) => b.total_qty - a.total_qty)
+            .slice(0, 10)
+        );
+      } finally {
         setLoadingProducts(false);
-        return;
       }
-
-      const { data: saleItems } = await supabase
-        .from('sale_items')
-        .select('product_id, quantity, subtotal')
-        .in('sale_id', validIds.slice(0, 300));
-
-      const { data: prods } = await supabase.from('products').select('id, name');
-      const prodMap = new Map<string, string>((prods ?? []).map((p) => [p.id, p.name]));
-
-      const agg = new Map<string, TopProduct>();
-      for (const it of saleItems ?? []) {
-        const name = prodMap.get(it.product_id) ?? 'Producto';
-        const cur = agg.get(name) ?? { product_name: name, total_qty: 0, total_revenue: 0 };
-        cur.total_qty += Number(it.quantity ?? 0);
-        cur.total_revenue += Number(it.subtotal ?? 0);
-        agg.set(name, cur);
-      }
-
-      setTopProducts(
-        Array.from(agg.values())
-          .sort((a, b) => b.total_qty - a.total_qty)
-          .slice(0, 10)
-      );
-    } finally {
-      setLoadingProducts(false);
-    }
-  }, []);
+    }, []);
 
   const loadLowStock = useCallback(async () => {
     setLoadingStock(true);
@@ -914,11 +918,11 @@ export default function ReportesPage() {
             .limit(5000),
         ]);
 
-      let rawSales = primaryRes.data;
-      if (primaryRes.error) {
-        const fallbackRes = await supabase
-          .from('sales')
-          .select(`
+        let rawSales = primaryRes.data;
+        if (primaryRes.error) {
+          const fallbackRes = await supabase
+            .from('sales')
+            .select(`
             id,
             invoice_number,
             table_or_reference,
@@ -940,14 +944,14 @@ export default function ReportesPage() {
               products ( name )
             )
           `)
-          .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-          .limit(5000);
-        rawSales = fallbackRes.data as typeof primaryRes.data;
+            .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
+            .limit(5000);
+          rawSales = fallbackRes.data as typeof primaryRes.data;
 
-        if (fallbackRes.error) {
-          const basicRes = await supabase
-            .from('sales')
-            .select(`
+          if (fallbackRes.error) {
+            const basicRes = await supabase
+              .from('sales')
+              .select(`
               id,
               invoice_number,
               table_or_reference,
@@ -966,43 +970,43 @@ export default function ReportesPage() {
                 products ( name )
               )
             `)
-            .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
-            .limit(5000);
-          rawSales = basicRes.data as typeof primaryRes.data;
+              .or(`completed_at.gte.${from}T00:00:00-05:00,created_at.gte.${bufferIso}`)
+              .limit(5000);
+            rawSales = basicRes.data as typeof primaryRes.data;
+          }
         }
+
+        const winStartMs = win ? new Date(win.startIso).getTime() : null;
+        const winEndMs = win ? new Date(win.endIso).getTime() : null;
+
+        const filtered = ((rawSales ?? []) as unknown as WaiterSaleInput[]).filter((row) => {
+          if (!['pendiente', 'completada', 'paid', 'completed'].includes(String(row.status))) {
+            return false;
+          }
+          const ts = row.completed_at ?? row.paid_at ?? row.created_at;
+          if (!ts) return false;
+          if (winStartMs !== null && winEndMs !== null) {
+            const ms = new Date(ts).getTime();
+            return ms >= winStartMs && ms <= winEndMs;
+          }
+          const dStr = toBogotaDateStr(new Date(ts));
+          return dStr >= from && dStr <= to;
+        });
+
+        const profMap = new Map<string, { full_name: string; role: string }>(
+          (profs ?? []).map((p: { id: string; full_name: string; role: string }) => [
+            p.id,
+            { full_name: p.full_name, role: p.role },
+          ])
+        );
+
+        setWaiterLeaderboard(buildWaiterLeaderboard(filtered, profMap));
+      } catch {
+        setWaiterLeaderboard([]);
+      } finally {
+        setLoadingWaiters(false);
       }
-
-      const winStartMs = win ? new Date(win.startIso).getTime() : null;
-      const winEndMs = win ? new Date(win.endIso).getTime() : null;
-
-      const filtered = ((rawSales ?? []) as unknown as WaiterSaleInput[]).filter((row) => {
-        if (!['pendiente', 'completada', 'paid', 'completed'].includes(String(row.status))) {
-          return false;
-        }
-        const ts = row.completed_at ?? row.paid_at ?? row.created_at;
-        if (!ts) return false;
-        if (winStartMs !== null && winEndMs !== null) {
-          const ms = new Date(ts).getTime();
-          return ms >= winStartMs && ms <= winEndMs;
-        }
-        const dStr = toBogotaDateStr(new Date(ts));
-        return dStr >= from && dStr <= to;
-      });
-
-      const profMap = new Map<string, { full_name: string; role: string }>(
-        (profs ?? []).map((p: { id: string; full_name: string; role: string }) => [
-          p.id,
-          { full_name: p.full_name, role: p.role },
-        ])
-      );
-
-      setWaiterLeaderboard(buildWaiterLeaderboard(filtered, profMap));
-    } catch {
-      setWaiterLeaderboard([]);
-    } finally {
-      setLoadingWaiters(false);
-    }
-  }, []);
+    }, []);
 
   const resolveCurrentShiftRange = useCallback(async (): Promise<{
     from: string;
@@ -1023,7 +1027,8 @@ export default function ReportesPage() {
     const cfgWin = getActiveShiftWindow(cfg);
     if (openSess?.opened_at) {
       const now = new Date();
-      const endMs = Math.max(now.getTime(), new Date(cfgWin.endIso).getTime());
+      const schedInfo = getSessionScheduledCloseInfo(openSess.opened_at, cfg.auto_close_time);
+      const endMs = Math.max(now.getTime(), new Date(schedInfo.closeIso).getTime());
       const startDate = toBogotaDateStr(new Date(openSess.opened_at));
       const endDate = toBogotaDateStr(new Date(endMs));
       const openTimeStr = new Date(openSess.opened_at).toLocaleString('es-CO', {
@@ -1038,7 +1043,7 @@ export default function ReportesPage() {
         win: {
           startIso: openSess.opened_at,
           endIso: new Date(endMs).toISOString(),
-          label: `Turno abierto desde ${openTimeStr} (${cfgWin.startTime} → ${cfgWin.endTime})`,
+          label: `Turno abierto desde ${openTimeStr} (cierra ${schedInfo.closeLabel})`,
         },
       };
     }
@@ -1156,55 +1161,55 @@ export default function ReportesPage() {
       waiterDateFilter === 'ALL'
         ? waiterLeaderboard
         : waiterLeaderboard
-            .map((w) => {
-              const periodContribs = w.contributions.filter((c) => {
-                const dStr = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
-                return getPeriodKeyAndLabel(dStr, waiterGroupMode).key === waiterDateFilter;
-              });
-              if (periodContribs.length === 0) return null;
-              let completedTotal = 0;
-              let completedNet = 0;
-              let completedTips = 0;
-              let completedCount = 0;
-              let pendingTotal = 0;
-              let pendingCount = 0;
-              let itemsSoldCount = 0;
-              const tablesSet = new Set<string>();
-              for (const c of periodContribs) {
-                tablesSet.add(c.tableRef);
-                if (c.status === 'completed') {
-                  completedTotal += c.totalWithTip;
-                  completedNet += c.netSalesAmount;
-                  completedTips += c.tipShare;
-                  completedCount += 1;
-                  itemsSoldCount += c.items.reduce((acc, it) => acc + Number(it.quantity ?? 0), 0);
-                } else if (c.status === 'pending') {
-                  pendingTotal += c.totalWithTip;
-                  pendingCount += 1;
-                }
+          .map((w) => {
+            const periodContribs = w.contributions.filter((c) => {
+              const dStr = toBogotaDateStr(new Date(c.completedAt ?? c.createdAt));
+              return getPeriodKeyAndLabel(dStr, waiterGroupMode).key === waiterDateFilter;
+            });
+            if (periodContribs.length === 0) return null;
+            let completedTotal = 0;
+            let completedNet = 0;
+            let completedTips = 0;
+            let completedCount = 0;
+            let pendingTotal = 0;
+            let pendingCount = 0;
+            let itemsSoldCount = 0;
+            const tablesSet = new Set<string>();
+            for (const c of periodContribs) {
+              tablesSet.add(c.tableRef);
+              if (c.status === 'completed') {
+                completedTotal += c.totalWithTip;
+                completedNet += c.netSalesAmount;
+                completedTips += c.tipShare;
+                completedCount += 1;
+                itemsSoldCount += c.items.reduce((acc, it) => acc + Number(it.quantity ?? 0), 0);
+              } else if (c.status === 'pending') {
+                pendingTotal += c.totalWithTip;
+                pendingCount += 1;
               }
-              return {
-                ...w,
-                completedTotal,
-                completedNet,
-                completedTips,
-                completedCount,
-                pendingTotal,
-                pendingCount,
-                itemsSoldCount,
-                tablesServed: Array.from(tablesSet),
-                contributions: periodContribs,
-              };
-            })
-            .filter((w): w is WaiterLeaderboardRow => Boolean(w));
+            }
+            return {
+              ...w,
+              completedTotal,
+              completedNet,
+              completedTips,
+              completedCount,
+              pendingTotal,
+              pendingCount,
+              itemsSoldCount,
+              tablesServed: Array.from(tablesSet),
+              contributions: periodContribs,
+            };
+          })
+          .filter((w): w is WaiterLeaderboardRow => Boolean(w));
 
     const filteredByQuery = q
       ? baseList.filter(
-          (w) =>
-            w.waiterName.toLowerCase().includes(q) ||
-            w.role.toLowerCase().includes(q) ||
-            w.tablesServed.some((t) => t.toLowerCase().includes(q))
-        )
+        (w) =>
+          w.waiterName.toLowerCase().includes(q) ||
+          w.role.toLowerCase().includes(q) ||
+          w.tablesServed.some((t) => t.toLowerCase().includes(q))
+      )
       : baseList;
 
     return [...filteredByQuery].sort(
@@ -1439,19 +1444,19 @@ export default function ReportesPage() {
 
                   let rawProds = prodRes.data as
                     | {
-                        id?: string;
-                        barcode?: string | null;
-                        name: string;
-                        presentation?: string | null;
-                        category_id?: string | null;
-                        categories?: { name: string } | null;
-                        cost_price: number;
-                        sale_price: number;
-                        stock: number;
-                        min_stock_alert: number;
-                        is_combo: boolean;
-                        active: boolean;
-                      }[]
+                      id?: string;
+                      barcode?: string | null;
+                      name: string;
+                      presentation?: string | null;
+                      category_id?: string | null;
+                      categories?: { name: string } | null;
+                      cost_price: number;
+                      sale_price: number;
+                      stock: number;
+                      min_stock_alert: number;
+                      is_combo: boolean;
+                      active: boolean;
+                    }[]
                     | null;
                   if (prodRes.error) {
                     const plainProds = await supabase.from('products').select('*').order('name');
@@ -1460,24 +1465,24 @@ export default function ReportesPage() {
 
                   let rawMovs = movRes.data as
                     | {
-                        created_at: string;
-                        product_id?: string | null;
-                        type: string;
-                        quantity: number;
-                        stock_before: number;
-                        stock_after: number;
-                        reason: string;
-                        products?: { name: string } | null;
-                        profiles?: { full_name: string } | null;
-                      }[]
+                      created_at: string;
+                      product_id?: string | null;
+                      type: string;
+                      quantity: number;
+                      stock_before: number;
+                      stock_after: number;
+                      reason: string;
+                      products?: { name: string } | null;
+                      profiles?: { full_name: string } | null;
+                    }[]
                     | null;
                   if (movRes.error) {
                     const [plainMovs, pList, profList] = await Promise.all([
                       supabase
                         .from('stock_movements')
                         .select('*')
-                        .gte('created_at', `${dateFrom}T00:00:00-05:00`)
-                        .lte('created_at', `${dateTo}T23:59:59-05:00`)
+                        .gte('created_at', preset === 'turno' && activeShiftWindow ? activeShiftWindow.startIso : `${dateFrom}T00:00:00-05:00`)
+                        .lte('created_at', preset === 'turno' && activeShiftWindow ? activeShiftWindow.endIso : `${dateTo}T23:59:59-05:00`)
                         .order('created_at', { ascending: false })
                         .limit(5000),
                       supabase.from('products').select('id, name'),
@@ -1635,11 +1640,10 @@ export default function ReportesPage() {
               <button
                 key={btn.key}
                 onClick={() => applyPreset(btn.key)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  preset === btn.key
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'bg-slate-800 text-slate-400 hover:text-slate-100 hover:bg-slate-700'
-                }`}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${preset === btn.key
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-400 hover:text-slate-100 hover:bg-slate-700'
+                  }`}
               >
                 {btn.label}
               </button>
@@ -1748,11 +1752,10 @@ export default function ReportesPage() {
         <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl p-1.5 overflow-x-auto scrollbar-none">
           <button
             onClick={() => setActiveTab('resumen')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'resumen'
-                ? 'bg-amber-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${activeTab === 'resumen'
+              ? 'bg-amber-500 text-slate-950'
+              : 'text-slate-400 hover:text-slate-100'
+              }`}
           >
             <BarChart3 className="w-3.5 h-3.5" />
             Resumen y Gráficas
@@ -1760,11 +1763,10 @@ export default function ReportesPage() {
           {canViewWaiters && (
             <button
               onClick={() => setActiveTab('tomadores')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                activeTab === 'tomadores'
-                  ? 'bg-cyan-500 text-slate-950'
-                  : 'text-cyan-300 hover:bg-cyan-950/40'
-              }`}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${activeTab === 'tomadores'
+                ? 'bg-cyan-500 text-slate-950'
+                : 'text-cyan-300 hover:bg-cyan-950/40'
+                }`}
             >
               <Users className="w-3.5 h-3.5" />
               Tomadores de Pedidos ({waiterLeaderboard.length})
@@ -1772,33 +1774,30 @@ export default function ReportesPage() {
           )}
           <button
             onClick={() => setActiveTab('cierres')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'cierres'
-                ? 'bg-amber-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${activeTab === 'cierres'
+              ? 'bg-amber-500 text-slate-950'
+              : 'text-slate-400 hover:text-slate-100'
+              }`}
           >
             <Wallet className="w-3.5 h-3.5" />
             Cierres y Turnos ({closedCashSessions.length})
           </button>
           <button
             onClick={() => setActiveTab('facturas')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'facturas'
-                ? 'bg-amber-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${activeTab === 'facturas'
+              ? 'bg-amber-500 text-slate-950'
+              : 'text-slate-400 hover:text-slate-100'
+              }`}
           >
             <Receipt className="w-3.5 h-3.5" />
             Facturas ({periodSales.length})
           </button>
           <button
             onClick={() => setActiveTab('anulados')}
-            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'anulados'
-                ? 'bg-rose-500 text-white'
-                : 'text-rose-300 hover:bg-rose-950/40'
-            }`}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${activeTab === 'anulados'
+              ? 'bg-rose-500 text-white'
+              : 'text-rose-300 hover:bg-rose-950/40'
+              }`}
           >
             <FileX2 className="w-3.5 h-3.5" />
             Anulados y Eliminados ({cancelledPlusDeletedCount})
@@ -1806,11 +1805,10 @@ export default function ReportesPage() {
           {canFinancial && (
             <button
               onClick={() => setActiveTab('auditoria')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                activeTab === 'auditoria'
-                  ? 'bg-purple-500 text-white'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${activeTab === 'auditoria'
+                ? 'bg-purple-500 text-white'
+                : 'text-slate-400 hover:text-slate-100'
+                }`}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
               Auditoría ({auditLogs.length})
@@ -1858,7 +1856,7 @@ export default function ReportesPage() {
                       {waiterDateFilter === 'ALL'
                         ? `${dateFrom} → ${dateTo}`
                         : availableWaiterPeriods.find((p) => p.key === waiterDateFilter)?.label ??
-                          waiterDateFilter}
+                        waiterDateFilter}
                       )
                     </h2>
                     <p className="text-[11px] text-slate-400">
@@ -1902,11 +1900,10 @@ export default function ReportesPage() {
                           setWaiterPeriodPages({});
                           setWaiterOrderPages({});
                         }}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
-                          waiterGroupMode === m.key
-                            ? 'bg-cyan-500 text-slate-950 shadow'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${waiterGroupMode === m.key
+                          ? 'bg-cyan-500 text-slate-950 shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                          }`}
                       >
                         {m.label}
                       </button>
@@ -2125,11 +2122,10 @@ export default function ReportesPage() {
                                                     <span className="font-mono font-bold text-amber-400">#{c.invoiceNumber}</span>
                                                     <span className="text-slate-200 font-semibold truncate">{c.tableRef}</span>
                                                     <span
-                                                      className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${
-                                                        c.status === 'completed'
-                                                          ? 'bg-emerald-500/15 text-emerald-300'
-                                                          : 'bg-amber-500/15 text-amber-300'
-                                                      }`}
+                                                      className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold uppercase ${c.status === 'completed'
+                                                        ? 'bg-emerald-500/15 text-emerald-300'
+                                                        : 'bg-amber-500/15 text-amber-300'
+                                                        }`}
                                                     >
                                                       {c.status === 'completed' ? 'Cobrada' : 'Pendiente'}
                                                     </span>
@@ -2231,11 +2227,10 @@ export default function ReportesPage() {
                         key={m.key}
                         type="button"
                         onClick={() => setChartGroupMode(m.key)}
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${
-                          chartGroupMode === m.key
-                            ? 'bg-amber-500 text-slate-950'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-all ${chartGroupMode === m.key
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-200'
+                          }`}
                       >
                         {m.label}
                       </button>
@@ -2279,17 +2274,15 @@ export default function ReportesPage() {
                   <div className="flex bg-slate-950 p-0.5 rounded-lg border border-slate-800">
                     <button
                       onClick={() => setTopMetric('revenue')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
-                        topMetric === 'revenue' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
-                      }`}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${topMetric === 'revenue' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
+                        }`}
                     >
                       Ingresos ($)
                     </button>
                     <button
                       onClick={() => setTopMetric('qty')}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${
-                        topMetric === 'qty' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
-                      }`}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold ${topMetric === 'qty' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
+                        }`}
                     >
                       Unidades
                     </button>
@@ -2488,135 +2481,132 @@ export default function ReportesPage() {
               ) : (() => {
                 const { paged: pagedCierres, safePage: safeCierresPage } = paginateSlice(closedCashSessions, cierresPage, 12);
                 return (
-                <>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
-                      <tr>
-                        <th className="py-2.5 px-4 text-left">Fecha Cierre</th>
-                        <th className="py-2.5 px-4 text-left">Cajero</th>
-                        <th className="py-2.5 px-4 text-right">Base Inicial</th>
-                        <th className="py-2.5 px-4 text-right">Efectivo Esperado</th>
-                        <th className="py-2.5 px-4 text-right">Efectivo Contado</th>
-                        <th className="py-2.5 px-4 text-right">Diferencia</th>
-                        <th className="py-2.5 px-4 text-left">Notas / Modo</th>
-                        <th className="py-2.5 px-4 text-center">Acción</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                      {pagedCierres.map((sess) => {
-                        const diff = sess.difference ?? 0;
-                        return (
-                          <tr
-                            key={sess.id}
-                            className={`hover:bg-slate-800/40 transition-colors ${
-                              diff >= 0 ? 'bg-emerald-950/5' : 'bg-rose-950/5'
-                            }`}
-                          >
-                            <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                              {sess.closed_at ? new Date(sess.closed_at).toLocaleString('es-CO') : '—'}
-                            </td>
-                            <td className="py-2.5 px-4 text-slate-200 font-semibold">
-                              {sess.profiles?.full_name ?? '—'}
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono text-slate-300">
-                              {fmt(sess.initial_cash)}
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono text-slate-300">
-                              {fmt(sess.expected_cash ?? 0)}
-                            </td>
-                            <td className="py-2.5 px-4 text-right font-mono text-slate-300">
-                              {fmt(sess.actual_cash ?? 0)}
-                            </td>
-                            <td
-                              className={`py-2.5 px-4 text-right font-black font-mono ${
-                                diff >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                              }`}
-                            >
-                              {diff >= 0 ? '+' : ''}
-                              {fmt(diff)}
-                            </td>
-                            <td className="py-2.5 px-4 text-slate-400 max-w-[14rem] truncate text-xs">
-                              {(sess.auto_closed || sess.notes?.includes('Cierre automático')) && (
-                                <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
-                                  Auto
-                                </span>
-                              )}
-                              {sess.notes || '—'}
-                            </td>
-                            <td className="py-2.5 px-4 text-center whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleExportShiftExcel(sess)}
-                                  disabled={exportingShiftId === sess.id}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 font-bold text-[11px] transition-all disabled:opacity-50"
-                                  title="Exportar Excel exclusivo de este turno (pagos e inventario)"
-                                >
-                                  {exportingShiftId === sess.id ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : (
-                                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                                  )}
-                                  <span>Excel</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handlePrintCashSession(sess)}
-                                  disabled={printingCierreId === sess.id}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 font-bold text-[11px] transition-all disabled:opacity-50"
-                                  title="Imprimir tirilla térmica de 80mm de este cierre"
-                                >
-                                  {printingCierreId === sess.id ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : (
-                                    <Printer className="w-3.5 h-3.5" />
-                                  )}
-                                  <span>Imprimir Cierre</span>
-                                </button>
-                              </div>
-                            </td>
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                          <tr>
+                            <th className="py-2.5 px-4 text-left">Fecha Cierre</th>
+                            <th className="py-2.5 px-4 text-left">Cajero</th>
+                            <th className="py-2.5 px-4 text-right">Base Inicial</th>
+                            <th className="py-2.5 px-4 text-right">Efectivo Esperado</th>
+                            <th className="py-2.5 px-4 text-right">Efectivo Contado</th>
+                            <th className="py-2.5 px-4 text-right">Diferencia</th>
+                            <th className="py-2.5 px-4 text-left">Notas / Modo</th>
+                            <th className="py-2.5 px-4 text-center">Acción</th>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                    {closedCashSessions.length > 0 && (
-                      <tfoot className="bg-slate-950 border-t-2 border-slate-700 font-mono font-black">
-                        <tr>
-                          <td colSpan={2} className="py-3 px-4 text-xs text-slate-300 uppercase tracking-wider">
-                            TOTALES ({closedCashSessions.length} cierres)
-                          </td>
-                          <td className="py-3 px-4 text-right text-slate-300">
-                            {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.initial_cash ?? 0), 0))}
-                          </td>
-                          <td className="py-3 px-4 text-right text-slate-300">
-                            {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.expected_cash ?? 0), 0))}
-                          </td>
-                          <td className="py-3 px-4 text-right text-slate-300">
-                            {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.actual_cash ?? 0), 0))}
-                          </td>
-                          <td
-                            className={`py-3 px-4 text-right ${
-                              closedCashSessions.reduce((acc, s) => acc + Number(s.difference ?? 0), 0) >= 0
-                                ? 'text-emerald-400'
-                                : 'text-rose-400'
-                            }`}
-                          >
-                            {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.difference ?? 0), 0))}
-                          </td>
-                          <td colSpan={2} />
-                        </tr>
-                      </tfoot>
-                    )}
-                  </table>
-                </div>
-                <PaginationBar
-                  page={safeCierresPage}
-                  pageSize={12}
-                  totalItems={closedCashSessions.length}
-                  onPageChange={setCierresPage}
-                />
-                </>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {pagedCierres.map((sess) => {
+                            const diff = sess.difference ?? 0;
+                            return (
+                              <tr
+                                key={sess.id}
+                                className={`hover:bg-slate-800/40 transition-colors ${diff >= 0 ? 'bg-emerald-950/5' : 'bg-rose-950/5'
+                                  }`}
+                              >
+                                <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                                  {sess.closed_at ? new Date(sess.closed_at).toLocaleString('es-CO') : '—'}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-200 font-semibold">
+                                  {sess.profiles?.full_name ?? '—'}
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+                                  {fmt(sess.initial_cash)}
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+                                  {fmt(sess.expected_cash ?? 0)}
+                                </td>
+                                <td className="py-2.5 px-4 text-right font-mono text-slate-300">
+                                  {fmt(sess.actual_cash ?? 0)}
+                                </td>
+                                <td
+                                  className={`py-2.5 px-4 text-right font-black font-mono ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                    }`}
+                                >
+                                  {diff >= 0 ? '+' : ''}
+                                  {fmt(diff)}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-400 max-w-[14rem] truncate text-xs">
+                                  {(sess.auto_closed || sess.notes?.includes('Cierre automático')) && (
+                                    <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                                      Auto
+                                    </span>
+                                  )}
+                                  {sess.notes || '—'}
+                                </td>
+                                <td className="py-2.5 px-4 text-center whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleExportShiftExcel(sess)}
+                                      disabled={exportingShiftId === sess.id}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-300 hover:text-slate-950 border border-emerald-500/40 font-bold text-[11px] transition-all disabled:opacity-50"
+                                      title="Exportar Excel exclusivo de este turno (pagos e inventario)"
+                                    >
+                                      {exportingShiftId === sess.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>Excel</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handlePrintCashSession(sess)}
+                                      disabled={printingCierreId === sess.id}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border border-amber-500/30 font-bold text-[11px] transition-all disabled:opacity-50"
+                                      title="Imprimir tirilla térmica de 80mm de este cierre"
+                                    >
+                                      {printingCierreId === sess.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Printer className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>Imprimir Cierre</span>
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        {closedCashSessions.length > 0 && (
+                          <tfoot className="bg-slate-950 border-t-2 border-slate-700 font-mono font-black">
+                            <tr>
+                              <td colSpan={2} className="py-3 px-4 text-xs text-slate-300 uppercase tracking-wider">
+                                TOTALES ({closedCashSessions.length} cierres)
+                              </td>
+                              <td className="py-3 px-4 text-right text-slate-300">
+                                {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.initial_cash ?? 0), 0))}
+                              </td>
+                              <td className="py-3 px-4 text-right text-slate-300">
+                                {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.expected_cash ?? 0), 0))}
+                              </td>
+                              <td className="py-3 px-4 text-right text-slate-300">
+                                {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.actual_cash ?? 0), 0))}
+                              </td>
+                              <td
+                                className={`py-3 px-4 text-right ${closedCashSessions.reduce((acc, s) => acc + Number(s.difference ?? 0), 0) >= 0
+                                  ? 'text-emerald-400'
+                                  : 'text-rose-400'
+                                  }`}
+                              >
+                                {fmt(closedCashSessions.reduce((acc, s) => acc + Number(s.difference ?? 0), 0))}
+                              </td>
+                              <td colSpan={2} />
+                            </tr>
+                          </tfoot>
+                        )}
+                      </table>
+                    </div>
+                    <PaginationBar
+                      page={safeCierresPage}
+                      pageSize={12}
+                      totalItems={closedCashSessions.length}
+                      onPageChange={setCierresPage}
+                    />
+                  </>
                 );
               })()}
             </div>
@@ -2645,96 +2635,95 @@ export default function ReportesPage() {
             ) : (() => {
               const { paged: pagedFacturas, safePage: safeFacturasPage } = paginateSlice(periodSales, facturasPage, facturasPageSize);
               return (
-              <>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
-                    <tr>
-                      <th className="py-2 px-4 text-left"># Factura</th>
-                      <th className="py-2 px-4 text-left">Fecha</th>
-                      <th className="py-2 px-4 text-left">Mesa / Ref</th>
-                      <th className="py-2 px-4 text-left">Pago</th>
-                      <th className="py-2 px-4 text-right">Total</th>
-                      <th className="py-2 px-4 text-center">Estado</th>
-                      {(canVoidSale || canDeleteSale) && (
-                        <th className="py-2 px-4 text-right">Acción</th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {pagedFacturas.map((s) => {
-                      const isCompleted = ['completada', 'paid', 'completed'].includes(String(s.status));
-                      return (
-                        <tr
-                          key={s.id}
-                          className={`hover:bg-slate-800/40 ${!isCompleted ? 'opacity-60' : ''}`}
-                        >
-                          <td className="py-2.5 px-4 font-mono font-bold text-amber-400">
-                            #{s.invoice_number}
-                          </td>
-                          <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                            {new Date(s.completed_at ?? s.paid_at ?? s.created_at).toLocaleString('es-CO')}
-                          </td>
-                          <td className="py-2.5 px-4 text-slate-200">{s.table_or_reference}</td>
-                          <td className="py-2.5 px-4 text-slate-300">
-                            {formatPaymentSummary(s)}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-100">
-                            {fmt(s.total ?? s.subtotal ?? 0)}
-                          </td>
-                          <td className="py-2.5 px-4 text-center">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                isCompleted
-                                  ? 'bg-emerald-500/20 text-emerald-400'
-                                  : 'bg-rose-500/20 text-rose-400'
-                              }`}
-                            >
-                              {isCompleted ? 'Cobrada' : 'Anulada'}
-                            </span>
-                          </td>
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                        <tr>
+                          <th className="py-2 px-4 text-left"># Factura</th>
+                          <th className="py-2 px-4 text-left">Fecha</th>
+                          <th className="py-2 px-4 text-left">Mesa / Ref</th>
+                          <th className="py-2 px-4 text-left">Pago</th>
+                          <th className="py-2 px-4 text-right">Total</th>
+                          <th className="py-2 px-4 text-center">Estado</th>
                           {(canVoidSale || canDeleteSale) && (
-                            <td className="py-2.5 px-4 text-right">
-                              <div className="inline-flex items-center gap-1.5 justify-end">
-                                {canVoidSale && isCompleted && (
-                                  <button
-                                    disabled={voidingId === s.id}
-                                    onClick={() => handleVoidSale(s)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30 text-[11px] font-bold disabled:opacity-50"
-                                    title="Anular factura y reintegrar inventario"
-                                  >
-                                    <Ban className="w-3 h-3" />
-                                    Anular
-                                  </button>
-                                )}
-                                {canDeleteSale && (
-                                  <button
-                                    disabled={voidingId === s.id}
-                                    onClick={() => handleDeleteSale(s)}
-                                    className="inline-flex items-center gap-1 p-1 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold disabled:opacity-50"
-                                    title="Eliminar factura permanentemente"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
+                            <th className="py-2 px-4 text-right">Acción</th>
                           )}
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <PaginationBar
-                page={safeFacturasPage}
-                pageSize={facturasPageSize}
-                totalItems={periodSales.length}
-                onPageChange={setFacturasPage}
-                onPageSizeChange={setFacturasPageSize}
-                pageSizeOptions={[15, 30, 50]}
-              />
-              </>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {pagedFacturas.map((s) => {
+                          const isCompleted = ['completada', 'paid', 'completed'].includes(String(s.status));
+                          return (
+                            <tr
+                              key={s.id}
+                              className={`hover:bg-slate-800/40 ${!isCompleted ? 'opacity-60' : ''}`}
+                            >
+                              <td className="py-2.5 px-4 font-mono font-bold text-amber-400">
+                                #{s.invoice_number}
+                              </td>
+                              <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                                {new Date(s.completed_at ?? s.paid_at ?? s.created_at).toLocaleString('es-CO')}
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-200">{s.table_or_reference}</td>
+                              <td className="py-2.5 px-4 text-slate-300">
+                                {formatPaymentSummary(s)}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-100">
+                                {fmt(s.total ?? s.subtotal ?? 0)}
+                              </td>
+                              <td className="py-2.5 px-4 text-center">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${isCompleted
+                                    ? 'bg-emerald-500/20 text-emerald-400'
+                                    : 'bg-rose-500/20 text-rose-400'
+                                    }`}
+                                >
+                                  {isCompleted ? 'Cobrada' : 'Anulada'}
+                                </span>
+                              </td>
+                              {(canVoidSale || canDeleteSale) && (
+                                <td className="py-2.5 px-4 text-right">
+                                  <div className="inline-flex items-center gap-1.5 justify-end">
+                                    {canVoidSale && isCompleted && (
+                                      <button
+                                        disabled={voidingId === s.id}
+                                        onClick={() => handleVoidSale(s)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-950/40 hover:bg-rose-950 text-rose-400 border border-rose-500/30 text-[11px] font-bold disabled:opacity-50"
+                                        title="Anular factura y reintegrar inventario"
+                                      >
+                                        <Ban className="w-3 h-3" />
+                                        Anular
+                                      </button>
+                                    )}
+                                    {canDeleteSale && (
+                                      <button
+                                        disabled={voidingId === s.id}
+                                        onClick={() => handleDeleteSale(s)}
+                                        className="inline-flex items-center gap-1 p-1 rounded-lg bg-red-950/60 hover:bg-red-900 text-red-300 border border-red-500/40 text-[11px] font-bold disabled:opacity-50"
+                                        title="Eliminar factura permanentemente"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <PaginationBar
+                    page={safeFacturasPage}
+                    pageSize={facturasPageSize}
+                    totalItems={periodSales.length}
+                    onPageChange={setFacturasPage}
+                    onPageSizeChange={setFacturasPageSize}
+                    pageSizeOptions={[15, 30, 50]}
+                  />
+                </>
               );
             })()}
           </div>
@@ -2767,53 +2756,53 @@ export default function ReportesPage() {
               ) : (() => {
                 const { paged: pagedCancelled, safePage: safeCancelledPage } = paginateSlice(cancelledSales, cancelledPage, 12);
                 return (
-                <>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
-                      <tr>
-                        <th className="py-2 px-4 text-left"># Comanda/Fact</th>
-                        <th className="py-2 px-4 text-left">Fecha</th>
-                        <th className="py-2 px-4 text-left">Mesa / Ref</th>
-                        <th className="py-2 px-4 text-right">Valor</th>
-                        <th className="py-2 px-4 text-left">Anulado por</th>
-                        <th className="py-2 px-4 text-left">Motivo</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                      {pagedCancelled.map((s) => {
-                        const audit = cancelAuditBySaleId.get(s.id);
-                        return (
-                          <tr key={s.id} className="hover:bg-rose-950/10">
-                            <td className="py-2.5 px-4 font-mono font-bold text-rose-400">
-                              #{s.invoice_number}
-                            </td>
-                            <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                              {new Date(audit?.created_at ?? s.created_at).toLocaleString('es-CO')}
-                            </td>
-                            <td className="py-2.5 px-4 text-slate-200">{s.table_or_reference}</td>
-                            <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-200">
-                              {fmt(s.total ?? s.subtotal ?? 0)}
-                            </td>
-                            <td className="py-2.5 px-4 text-slate-300">
-                              {audit?.profiles?.full_name ?? audit?.details?.actor_name ?? '—'}
-                            </td>
-                            <td className="py-2.5 px-4 text-slate-400 max-w-xs truncate">
-                              {audit?.reason ?? 'Anulada en el sistema'}
-                            </td>
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                          <tr>
+                            <th className="py-2 px-4 text-left"># Comanda/Fact</th>
+                            <th className="py-2 px-4 text-left">Fecha</th>
+                            <th className="py-2 px-4 text-left">Mesa / Ref</th>
+                            <th className="py-2 px-4 text-right">Valor</th>
+                            <th className="py-2 px-4 text-left">Anulado por</th>
+                            <th className="py-2 px-4 text-left">Motivo</th>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                <PaginationBar
-                  page={safeCancelledPage}
-                  pageSize={12}
-                  totalItems={cancelledSales.length}
-                  onPageChange={setCancelledPage}
-                />
-                </>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {pagedCancelled.map((s) => {
+                            const audit = cancelAuditBySaleId.get(s.id);
+                            return (
+                              <tr key={s.id} className="hover:bg-rose-950/10">
+                                <td className="py-2.5 px-4 font-mono font-bold text-rose-400">
+                                  #{s.invoice_number}
+                                </td>
+                                <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                                  {new Date(audit?.created_at ?? s.created_at).toLocaleString('es-CO')}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-200">{s.table_or_reference}</td>
+                                <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-200">
+                                  {fmt(s.total ?? s.subtotal ?? 0)}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-300">
+                                  {audit?.profiles?.full_name ?? audit?.details?.actor_name ?? '—'}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-400 max-w-xs truncate">
+                                  {audit?.reason ?? 'Anulada en el sistema'}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <PaginationBar
+                      page={safeCancelledPage}
+                      pageSize={12}
+                      totalItems={cancelledSales.length}
+                      onPageChange={setCancelledPage}
+                    />
+                  </>
                 );
               })()}
             </div>
@@ -2839,58 +2828,58 @@ export default function ReportesPage() {
               ) : (() => {
                 const { paged: pagedDeleted, safePage: safeDeletedPage } = paginateSlice(deletedOrdersAudit, deletedPage, 12);
                 return (
-                <>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
-                      <tr>
-                        <th className="py-2 px-4 text-left"># Comanda/Fact</th>
-                        <th className="py-2 px-4 text-left">Fecha Eliminación</th>
-                        <th className="py-2 px-4 text-left">Mesa / Ref</th>
-                        <th className="py-2 px-4 text-right">Valor</th>
-                        <th className="py-2 px-4 text-center">Estado Previo</th>
-                        <th className="py-2 px-4 text-left">Eliminado por</th>
-                        <th className="py-2 px-4 text-left">Motivo</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800">
-                      {pagedDeleted.map((log) => (
-                        <tr key={log.id} className="hover:bg-red-950/15">
-                          <td className="py-2.5 px-4 font-mono font-bold text-red-400">
-                            {log.details?.invoice ? `#${log.details.invoice}` : '—'}
-                          </td>
-                          <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                            {new Date(log.created_at).toLocaleString('es-CO')}
-                          </td>
-                          <td className="py-2.5 px-4 text-slate-200">
-                            {log.details?.table ?? '—'}
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-200">
-                            {fmt(Number(log.details?.total ?? log.details?.subtotal ?? 0))}
-                          </td>
-                          <td className="py-2.5 px-4 text-center">
-                            <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[10px] uppercase">
-                              {log.details?.status_before_delete ?? '—'}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-4 text-slate-300">
-                            {log.profiles?.full_name ?? log.details?.actor_name ?? 'Admin'}
-                          </td>
-                          <td className="py-2.5 px-4 text-slate-400 max-w-xs truncate">
-                            {log.reason ?? '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <PaginationBar
-                  page={safeDeletedPage}
-                  pageSize={12}
-                  totalItems={deletedOrdersAudit.length}
-                  onPageChange={setDeletedPage}
-                />
-                </>
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                          <tr>
+                            <th className="py-2 px-4 text-left"># Comanda/Fact</th>
+                            <th className="py-2 px-4 text-left">Fecha Eliminación</th>
+                            <th className="py-2 px-4 text-left">Mesa / Ref</th>
+                            <th className="py-2 px-4 text-right">Valor</th>
+                            <th className="py-2 px-4 text-center">Estado Previo</th>
+                            <th className="py-2 px-4 text-left">Eliminado por</th>
+                            <th className="py-2 px-4 text-left">Motivo</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {pagedDeleted.map((log) => (
+                            <tr key={log.id} className="hover:bg-red-950/15">
+                              <td className="py-2.5 px-4 font-mono font-bold text-red-400">
+                                {log.details?.invoice ? `#${log.details.invoice}` : '—'}
+                              </td>
+                              <td className="py-2.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                                {new Date(log.created_at).toLocaleString('es-CO')}
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-200">
+                                {log.details?.table ?? '—'}
+                              </td>
+                              <td className="py-2.5 px-4 text-right font-mono font-bold text-slate-200">
+                                {fmt(Number(log.details?.total ?? log.details?.subtotal ?? 0))}
+                              </td>
+                              <td className="py-2.5 px-4 text-center">
+                                <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 text-[10px] uppercase">
+                                  {log.details?.status_before_delete ?? '—'}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-300">
+                                {log.profiles?.full_name ?? log.details?.actor_name ?? 'Admin'}
+                              </td>
+                              <td className="py-2.5 px-4 text-slate-400 max-w-xs truncate">
+                                {log.reason ?? '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <PaginationBar
+                      page={safeDeletedPage}
+                      pageSize={12}
+                      totalItems={deletedOrdersAudit.length}
+                      onPageChange={setDeletedPage}
+                    />
+                  </>
                 );
               })()}
             </div>
@@ -2915,56 +2904,56 @@ export default function ReportesPage() {
             ) : (() => {
               const { paged: pagedAudit, safePage: safeAuditPage } = paginateSlice(auditLogs, auditPage, 15);
               return (
-              <>
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
-                    <tr>
-                      <th className="py-2 px-4 text-left">Fecha</th>
-                      <th className="py-2 px-4 text-left">Acción</th>
-                      <th className="py-2 px-4 text-left">Detalle</th>
-                      <th className="py-2 px-4 text-left">Usuario</th>
-                      <th className="py-2 px-4 text-left">Motivo</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800">
-                    {auditLogs.length === 0 ? (
-                      <tr>
-                        <td colSpan={5} className="py-8 text-center text-slate-500">
-                          Sin registros de auditoría.
-                        </td>
-                      </tr>
-                    ) : (
-                      pagedAudit.map((log) => (
-                        <tr key={log.id} className="hover:bg-slate-800/40">
-                          <td className="py-2 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
-                            {new Date(log.created_at).toLocaleString('es-CO')}
-                          </td>
-                          <td className="py-2 px-4 font-bold text-purple-300">
-                            {ACTION_LABELS[log.action] ?? log.action}
-                          </td>
-                          <td className="py-2 px-4 text-slate-300 font-mono text-[11px]">
-                            {formatAuditDetails(log)}
-                          </td>
-                          <td className="py-2 px-4 text-slate-300">
-                            {log.profiles?.full_name ?? log.details?.actor_name ?? 'Sistema'}
-                          </td>
-                          <td className="py-2 px-4 text-slate-500 max-w-xs truncate">
-                            {log.reason ?? '—'}
-                          </td>
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-950 text-slate-500 text-[10px] uppercase tracking-wider sticky top-0">
+                        <tr>
+                          <th className="py-2 px-4 text-left">Fecha</th>
+                          <th className="py-2 px-4 text-left">Acción</th>
+                          <th className="py-2 px-4 text-left">Detalle</th>
+                          <th className="py-2 px-4 text-left">Usuario</th>
+                          <th className="py-2 px-4 text-left">Motivo</th>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-              <PaginationBar
-                page={safeAuditPage}
-                pageSize={15}
-                totalItems={auditLogs.length}
-                onPageChange={setAuditPage}
-              />
-              </>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {auditLogs.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-8 text-center text-slate-500">
+                              Sin registros de auditoría.
+                            </td>
+                          </tr>
+                        ) : (
+                          pagedAudit.map((log) => (
+                            <tr key={log.id} className="hover:bg-slate-800/40">
+                              <td className="py-2 px-4 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                                {new Date(log.created_at).toLocaleString('es-CO')}
+                              </td>
+                              <td className="py-2 px-4 font-bold text-purple-300">
+                                {ACTION_LABELS[log.action] ?? log.action}
+                              </td>
+                              <td className="py-2 px-4 text-slate-300 font-mono text-[11px]">
+                                {formatAuditDetails(log)}
+                              </td>
+                              <td className="py-2 px-4 text-slate-300">
+                                {log.profiles?.full_name ?? log.details?.actor_name ?? 'Sistema'}
+                              </td>
+                              <td className="py-2 px-4 text-slate-500 max-w-xs truncate">
+                                {log.reason ?? '—'}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  <PaginationBar
+                    page={safeAuditPage}
+                    pageSize={15}
+                    totalItems={auditLogs.length}
+                    onPageChange={setAuditPage}
+                  />
+                </>
               );
             })()}
           </div>

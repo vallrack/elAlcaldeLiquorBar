@@ -19,17 +19,19 @@ SET search_path = public
 AS $$
 DECLARE
     v_settings RECORD;
-    v_now_bogota TIMESTAMP;
-    v_cutoff_bogota TIMESTAMP;
-    v_cutoff_utc TIMESTAMPTZ;
+    v_now_utc TIMESTAMPTZ := now();
     v_sess RECORD;
+    v_opened_bogota TIMESTAMP;
+    v_sess_end_bogota TIMESTAMP;
+    v_sess_end_utc TIMESTAMPTZ;
+    v_end_time TIME;
     v_closed_count INT := 0;
     v_expected NUMERIC(12, 2);
-    v_tz TEXT;
+    v_tz TEXT := 'America/Bogota';
     v_has_other_open BOOLEAN := false;
     v_pending_count INT := 0;
     v_pending_total NUMERIC(12, 2) := 0;
-    v_expired_count INT := 0;
+    v_expired_ids UUID[] := ARRAY[]::UUID[];
     v_reset JSONB := jsonb_build_object('cancelled_pending_count', 0, 'released_tables_count', 0);
 BEGIN
     SELECT * INTO v_settings FROM public.cash_settings WHERE id = 1;
@@ -40,6 +42,8 @@ BEGIN
         SELECT * INTO v_settings FROM public.cash_settings WHERE id = 1;
     END IF;
 
+    v_end_time := COALESCE(v_settings.auto_close_time, '03:00:00'::time);
+
     IF NOT COALESCE(v_settings.auto_close_enabled, false) THEN
         RETURN jsonb_build_object(
             'closed_count', 0,
@@ -47,27 +51,31 @@ BEGIN
             'blocked_by_pending', false,
             'pending_count', 0,
             'shift_start_time', to_char(COALESCE(v_settings.shift_start_time, '18:00:00'::time), 'HH24:MI'),
-            'auto_close_time', to_char(COALESCE(v_settings.auto_close_time, '03:00:00'::time), 'HH24:MI')
+            'auto_close_time', to_char(v_end_time, 'HH24:MI')
         );
     END IF;
 
-    v_tz := COALESCE(NULLIF(v_settings.timezone, ''), 'America/Bogota');
-    v_now_bogota := timezone(v_tz, now());
-    v_cutoff_bogota := date_trunc('day', v_now_bogota) + v_settings.auto_close_time;
+    -- Evaluar sesión por sesión su hora exacta de cierre (respetando turnos que terminan en la madrugada del día siguiente)
+    FOR v_sess IN
+        SELECT * FROM public.cash_sessions
+        WHERE status::text IN ('abierta', 'open')
+          AND COALESCE(notes, '') NOT LIKE '%Reabierto para recuperar%'
+        FOR UPDATE
+    LOOP
+        v_opened_bogota := timezone(v_tz, v_sess.opened_at);
+        IF v_opened_bogota::time >= v_end_time THEN
+            v_sess_end_bogota := date_trunc('day', v_opened_bogota) + interval '1 day' + v_end_time;
+        ELSE
+            v_sess_end_bogota := date_trunc('day', v_opened_bogota) + v_end_time;
+        END IF;
+        v_sess_end_utc := v_sess_end_bogota AT TIME ZONE v_tz;
 
-    IF v_now_bogota::time < v_settings.auto_close_time THEN
-        v_cutoff_bogota := v_cutoff_bogota - interval '1 day';
-    END IF;
+        IF v_now_utc >= v_sess_end_utc THEN
+            v_expired_ids := array_append(v_expired_ids, v_sess.id);
+        END IF;
+    END LOOP;
 
-    v_cutoff_utc := v_cutoff_bogota AT TIME ZONE v_tz;
-
-    SELECT COUNT(*)
-    INTO v_expired_count
-    FROM public.cash_sessions
-    WHERE status::text IN ('abierta', 'open')
-      AND opened_at < v_cutoff_utc;
-
-    IF v_expired_count > 0 THEN
+    IF COALESCE(array_length(v_expired_ids, 1), 0) > 0 THEN
         -- NUNCA cerrar automáticamente ni reiniciar si hay cuentas pendientes por cobrar en mesas
         SELECT COUNT(*), COALESCE(SUM(COALESCE(subtotal, 0) + COALESCE(tip_amount, 0)), 0)
         INTO v_pending_count, v_pending_total
@@ -82,16 +90,14 @@ BEGIN
                 'pending_count', v_pending_count,
                 'pending_total', v_pending_total,
                 'shift_start_time', to_char(COALESCE(v_settings.shift_start_time, '18:00:00'::time), 'HH24:MI'),
-                'auto_close_time', to_char(COALESCE(v_settings.auto_close_time, '03:00:00'::time), 'HH24:MI'),
-                'cutoff_utc', v_cutoff_utc
+                'auto_close_time', to_char(v_end_time, 'HH24:MI')
             );
         END IF;
     END IF;
 
     FOR v_sess IN
         SELECT * FROM public.cash_sessions
-        WHERE status::text IN ('abierta', 'open')
-          AND opened_at < v_cutoff_utc
+        WHERE id = ANY(v_expired_ids)
         FOR UPDATE
     LOOP
         v_expected := COALESCE(v_sess.expected_cash, v_sess.initial_cash, 0);
@@ -104,7 +110,7 @@ BEGIN
             auto_closed = true,
             notes = format(
                 'Cierre automático programado (%s hora Colombia) — sin cierre manual',
-                to_char(v_settings.auto_close_time, 'HH24:MI')
+                to_char(v_end_time, 'HH24:MI')
             )
         WHERE id = v_sess.id;
 
@@ -118,11 +124,10 @@ BEGIN
                 v_sess.id,
                 jsonb_build_object(
                     'opened_at', v_sess.opened_at,
-                    'cutoff_utc', v_cutoff_utc,
                     'expected', v_expected,
                     'auto_closed', true,
                     'shift_start_time', to_char(COALESCE(v_settings.shift_start_time, '18:00:00'::time), 'HH24:MI'),
-                    'auto_close_time', to_char(v_settings.auto_close_time, 'HH24:MI')
+                    'auto_close_time', to_char(v_end_time, 'HH24:MI')
                 ),
                 'Cierre automático por horario cumplido'
             );
@@ -143,7 +148,7 @@ BEGIN
             v_reset := public.reset_shift_operational_state(
                 format(
                     'Cierre automático programado (%s hora Colombia)',
-                    to_char(v_settings.auto_close_time, 'HH24:MI')
+                    to_char(v_end_time, 'HH24:MI')
                 ),
                 NULL
             );
@@ -157,8 +162,7 @@ BEGIN
         'pending_count', 0,
         'pending_total', 0,
         'shift_start_time', to_char(COALESCE(v_settings.shift_start_time, '18:00:00'::time), 'HH24:MI'),
-        'auto_close_time', to_char(COALESCE(v_settings.auto_close_time, '03:00:00'::time), 'HH24:MI'),
-        'cutoff_utc', v_cutoff_utc,
+        'auto_close_time', to_char(v_end_time, 'HH24:MI'),
         'reset_result', v_reset
     );
 END;

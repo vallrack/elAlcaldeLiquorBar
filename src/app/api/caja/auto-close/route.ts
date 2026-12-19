@@ -21,14 +21,15 @@ function formatTimeHHMM(raw?: string | null, fallback = '03:00'): string {
   return fallback;
 }
 
-function computeBogotaCutoffIso(timeHHMM: string): string {
-  const [hhStr, mmStr] = formatTimeHHMM(timeHHMM).split(':');
+function getSessionScheduledCloseIso(openedAtIso: string, autoCloseHHMM: string): string {
+  const endTime = formatTimeHHMM(autoCloseHHMM, '03:00');
+  const [hhStr, mmStr] = endTime.split(':');
   const parsedH = Number(hhStr);
   const parsedM = Number(mmStr);
   const hh = Number.isFinite(parsedH) ? Math.min(23, Math.max(0, parsedH)) : 3;
   const mm = Number.isFinite(parsedM) ? Math.min(59, Math.max(0, parsedM)) : 0;
+  const endMin = hh * 60 + mm;
 
-  const now = new Date();
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Bogota',
     year: 'numeric',
@@ -37,23 +38,23 @@ function computeBogotaCutoffIso(timeHHMM: string): string {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-  }).formatToParts(now);
+  }).formatToParts(new Date(openedAtIso));
 
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
-  const y = get('year');
-  const m = get('month');
-  const d = get('day');
+  const y = Number(get('year'));
+  const m = Number(get('month'));
+  const d = Number(get('day'));
   const curH = Number(get('hour')) % 24;
   const curM = Number(get('minute'));
+  const openedMin = curH * 60 + curM;
 
-  const cutoff = new Date(
-    `${y}-${m}-${d}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00-05:00`
-  );
-
-  if (curH < hh || (curH === hh && curM < mm)) {
-    cutoff.setTime(cutoff.getTime() - 24 * 60 * 60 * 1000);
+  let ymd = `${get('year')}-${get('month')}-${get('day')}`;
+  if (openedMin >= endMin) {
+    const dt = new Date(Date.UTC(y, m - 1, d + 1, 12, 0, 0));
+    ymd = dt.toISOString().slice(0, 10);
   }
-  return cutoff.toISOString();
+
+  return new Date(`${ymd}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:00-05:00`).toISOString();
 }
 
 /**
@@ -127,18 +128,23 @@ async function runAutoClose() {
     });
   }
 
-  const cutoffIso = computeBogotaCutoffIso(autoCloseTime);
-  const { data: expiredSessions, error: queryErr } = await supabaseAdmin
+  const nowMs = Date.now();
+  const { data: openSessions, error: queryErr } = await supabaseAdmin
     .from('cash_sessions')
-    .select('id, expected_cash, initial_cash, cashier_id, user_id, opened_at')
-    .in('status', ['abierta', 'open'])
-    .lt('opened_at', cutoffIso);
+    .select('id, expected_cash, initial_cash, cashier_id, user_id, opened_at, notes')
+    .in('status', ['abierta', 'open']);
 
   if (queryErr) {
     return NextResponse.json({ error: queryErr.message }, { status: 500 });
   }
 
-  if ((expiredSessions ?? []).length > 0) {
+  const expiredSessions = (openSessions ?? []).filter((sess) => {
+    if (String(sess.notes ?? '').includes('Reabierto para recuperar')) return false;
+    const scheduledIso = getSessionScheduledCloseIso(sess.opened_at, autoCloseTime);
+    return nowMs >= new Date(scheduledIso).getTime();
+  });
+
+  if (expiredSessions.length > 0) {
     // Proteger cuentas por cobrar: nunca cerrar automáticamente si hay comandas pendientes
     const { data: pendingRows } = await supabaseAdmin
       .from('sales')
@@ -161,7 +167,6 @@ async function runAutoClose() {
           pending_total: pendingTotal,
           shift_start_time: shiftStartTime,
           auto_close_time: autoCloseTime,
-          cutoff_utc: cutoffIso,
         },
         method: 'fallback',
       });
@@ -169,7 +174,8 @@ async function runAutoClose() {
   }
 
   let closedCount = 0;
-  for (const sess of expiredSessions ?? []) {
+  for (const sess of expiredSessions) {
+    const scheduledIso = getSessionScheduledCloseIso(sess.opened_at, autoCloseTime);
     const expected = Number(sess.expected_cash ?? sess.initial_cash ?? 0);
     const { error: updErr } = await supabaseAdmin
       .from('cash_sessions')
@@ -194,7 +200,7 @@ async function runAutoClose() {
           target_id: sess.id,
           details: {
             opened_at: sess.opened_at,
-            cutoff_utc: cutoffIso,
+            cutoff_utc: scheduledIso,
             expected,
             auto_closed: true,
             auto_close_time: autoCloseTime,
@@ -221,7 +227,6 @@ async function runAutoClose() {
       closed_count: closedCount,
       enabled: true,
       auto_close_time: autoCloseTime,
-      cutoff_utc: cutoffIso,
       reset_result: resetResult,
     },
     method: 'fallback',

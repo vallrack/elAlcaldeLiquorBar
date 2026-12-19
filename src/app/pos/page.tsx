@@ -29,6 +29,7 @@ import { fetchReceiptSettings } from '@/lib/receiptSettings';
 import {
   autoCloseExpiredCashSessions,
   getCashAutoCloseSettings,
+  getSessionScheduledCloseInfo,
   CashAutoCloseSettings,
   resetShiftOperationalState,
   getRecoverablePendingSummary,
@@ -1442,6 +1443,10 @@ export default function POSPage() {
             ? '✓ Turno anterior reabierto correctamente.'
             : 'No se encontraron cuentas pendientes anuladas por recuperar.'
       );
+    } catch (err: unknown) {
+      setAutoCloseBanner(
+        `No se pudo completar la recuperación: ${err instanceof Error ? err.message : 'Error inesperado'}`
+      );
     } finally {
       setRecoveringShift(false);
     }
@@ -1723,7 +1728,9 @@ export default function POSPage() {
             >
               <Timer className="w-3 h-3 text-amber-400" />
               {autoCloseCfg.auto_close_enabled
-                ? `Turno ${autoCloseCfg.shift_start_time} → ${autoCloseCfg.auto_close_time}`
+                ? activeSession?.opened_at
+                  ? `Turno ${autoCloseCfg.shift_start_time} → Cierra ${getSessionScheduledCloseInfo(activeSession.opened_at, autoCloseCfg.auto_close_time).closeLabel}`
+                  : `Turno ${autoCloseCfg.shift_start_time} → ${autoCloseCfg.auto_close_time}`
                 : `Turno ${autoCloseCfg.shift_start_time} · Manual`}
             </button>
 
