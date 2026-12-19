@@ -9,6 +9,9 @@ import {
   saveCashShiftScheduleSettings,
   CashAutoCloseSettings,
   resetShiftOperationalState,
+  getRecoverablePendingSummary,
+  recoverClosedShiftPendingAccounts,
+  RecoverablePendingSummary,
 } from '@/lib/cashAutoClose';
 import {
   Coins,
@@ -27,6 +30,7 @@ import {
   Timer,
   Users,
   FileSpreadsheet,
+  RefreshCw,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { openCashCloseInDedicatedWindow, printFullCashSessionClose } from '@/lib/printer';
@@ -384,6 +388,8 @@ export default function CajaPage() {
   });
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleNotice, setScheduleNotice] = useState<string | null>(null);
+  const [recoverableInfo, setRecoverableInfo] = useState<RecoverablePendingSummary | null>(null);
+  const [recoveringShift, setRecoveringShift] = useState(false);
   const closeSectionRef = useRef<HTMLDivElement>(null);
   const actualCashInputRef = useRef<HTMLInputElement>(null);
 
@@ -575,17 +581,30 @@ export default function CajaPage() {
       const { data, error: histErr } = await supabase
         .from('cash_sessions')
         .select('*, profiles(full_name)')
-        .eq('status', 'cerrada')
+        .in('status', ['cerrada', 'closed'])
         .order('closed_at', { ascending: false })
-        .limit(50);
+        .limit(100);
       if (histErr) {
-        const { data: plain } = await supabase
-          .from('cash_sessions')
-          .select('*')
-          .eq('status', 'cerrada')
-          .order('closed_at', { ascending: false })
-          .limit(50);
-        setClosedSessions((plain ?? []) as CashSession[]);
+        const [{ data: plain }, { data: profs }] = await Promise.all([
+          supabase
+            .from('cash_sessions')
+            .select('*')
+            .in('status', ['cerrada', 'closed'])
+            .order('closed_at', { ascending: false })
+            .limit(100),
+          supabase.from('profiles').select('id, full_name'),
+        ]);
+        const profMap = new Map<string, string>(
+          (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
+        );
+        const hydrated = ((plain ?? []) as (CashSession & { user_id?: string | null })[]).map((row) => {
+          const cid = row.cashier_id ?? row.user_id ?? null;
+          return {
+            ...row,
+            profiles: cid && profMap.has(cid) ? { full_name: profMap.get(cid)! } : null,
+          };
+        });
+        setClosedSessions(hydrated);
       } else {
         setClosedSessions((data ?? []) as CashSession[]);
       }
@@ -597,7 +616,13 @@ export default function CajaPage() {
   useEffect(() => {
     if (!authLoading && profile) {
       (async () => {
-        const res = await autoCloseExpiredCashSessions();
+        const [res, cfg, recSummary] = await Promise.all([
+          autoCloseExpiredCashSessions(),
+          getCashAutoCloseSettings(),
+          getRecoverablePendingSummary(),
+        ]);
+        setAutoCloseSettings(cfg);
+        setRecoverableInfo(recSummary);
         if (res.closed_count > 0) {
           const cancelled = res.reset_result?.cancelled_pending_count ?? 0;
           const released = res.reset_result?.released_tables_count ?? 0;
@@ -607,9 +632,11 @@ export default function CajaPage() {
                 ? ` Turno reiniciado: ${cancelled} comanda(s) pendiente(s) anulada(s) y ${released} mesa(s) liberada(s).`
                 : '')
           );
+        } else if (res.blocked_by_pending) {
+          setScheduleNotice(
+            `⚠ Auto-cierre pausado (${res.auto_close_time} COL): hay ${res.pending_count ?? 0} cuenta(s) por cobrar (${fmt(res.pending_total ?? 0)}) abiertas en mesas. El turno sigue abierto para protegerlas.`
+          );
         }
-        const cfg = await getCashAutoCloseSettings();
-        setAutoCloseSettings(cfg);
         await fetchSession();
       })();
 
@@ -621,12 +648,17 @@ export default function CajaPage() {
           );
           await fetchSession();
           await fetchHistory();
+          setRecoverableInfo(await getRecoverablePendingSummary());
+        } else if (res.blocked_by_pending) {
+          setScheduleNotice(
+            `⚠ Auto-cierre pausado (${res.auto_close_time} COL): hay ${res.pending_count ?? 0} cuenta(s) por cobrar (${fmt(res.pending_total ?? 0)}) pendientes.`
+          );
         }
       }, 60_000);
 
       return () => clearInterval(timer);
     }
-  }, [authLoading, profile, fetchSession]);
+  }, [authLoading, profile, fetchSession, fetchHistory]);
 
   useEffect(() => {
     if (tab === 'historial') void fetchHistory();
@@ -697,8 +729,36 @@ export default function CajaPage() {
       setScheduleNotice(`✓ Se cerraron ${res.closed_count} turno(s) vencido(s).`);
       await fetchSession();
       if (tab === 'historial') await fetchHistory();
+      setRecoverableInfo(await getRecoverablePendingSummary());
+    } else if (res.blocked_by_pending) {
+      setScheduleNotice(
+        `⚠ No se cerró automáticamente: hay ${res.pending_count ?? 0} cuenta(s) por cobrar (${fmt(res.pending_total ?? 0)}) abiertas.`
+      );
     } else {
       setScheduleNotice('No hay turnos abiertos vencidos respecto al horario configurado.');
+    }
+  }
+
+  async function handleRecoverShiftAccounts() {
+    if (recoveringShift) return;
+    setRecoveringShift(true);
+    try {
+      const res = await recoverClosedShiftPendingAccounts(
+        recoverableInfo?.last_closed_session_id ?? null,
+        profile?.id ?? null
+      );
+      await fetchSession();
+      await fetchHistory();
+      setRecoverableInfo(await getRecoverablePendingSummary());
+      setScheduleNotice(
+        res.recovered_sales_count > 0
+          ? `✓ Recuperación exitosa: ${res.recovered_sales_count} cuenta(s) por cobrar (${fmt(res.recovered_total)}) restauradas${res.reopened_session ? ' y turno de caja reabierto' : ''}.`
+          : res.reopened_session
+            ? '✓ Turno cerrado reabierto correctamente.'
+            : 'No había cuentas pendientes anuladas por recuperar.'
+      );
+    } finally {
+      setRecoveringShift(false);
     }
   }
 
@@ -707,7 +767,6 @@ export default function CajaPage() {
     if (!profile) return;
     setBusy(true);
     setFormError(null);
-    await resetShiftOperationalState('Limpieza previa al abrir nuevo turno', profile.id);
     const { error: err } = await supabase.from('cash_sessions').insert({
       cashier_id: profile.id,
       user_id: profile.id,
@@ -720,6 +779,7 @@ export default function CajaPage() {
     } else {
       setInitialCash('');
       await fetchSession();
+      setRecoverableInfo(await getRecoverablePendingSummary());
     }
     setBusy(false);
   }
@@ -983,6 +1043,41 @@ export default function CajaPage() {
             </button>
           </div>
         )}
+
+        {autoCloseSettings.auto_close_enabled && autoCloseSettings.auto_close_time === '00:00' && (
+          <div className="bg-rose-950/40 border border-rose-500/40 text-rose-200 rounded-xl px-4 py-2.5 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>
+              <strong>Atención:</strong> la hora de cierre está en <strong>00:00 (12:00 a. m. medianoche)</strong>. Si el turno continúa en la madrugada, cámbiala a <strong>02:00</strong> o <strong>03:00</strong> y guarda.
+            </span>
+          </div>
+        )}
+
+        {recoverableInfo &&
+          (recoverableInfo.count > 0 ||
+            (!session && recoverableInfo.last_auto_closed && recoverableInfo.last_closed_session_id)) && (
+            <div className="bg-cyan-950/50 border border-cyan-500/50 text-cyan-100 rounded-2xl px-4 py-3 text-xs flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-bold text-cyan-300 text-sm">
+                  {recoverableInfo.count > 0
+                    ? `🔄 Cuentas por cobrar recuperables: ${recoverableInfo.count} comanda(s) (${fmt(recoverableInfo.total)})`
+                    : '🔄 Turno reciente cerrado automáticamente'}
+                </p>
+                <p className="text-[11px] text-cyan-200/80 mt-0.5">
+                  Restaura las cuentas pendientes que quedaron anuladas en el cierre y reabre el turno si está cerrado.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={recoveringShift}
+                onClick={handleRecoverShiftAccounts}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs shadow-lg disabled:opacity-50"
+              >
+                {recoveringShift ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+                {recoveringShift ? 'Recuperando…' : 'Recuperar Turno y Cuentas por Cobrar'}
+              </button>
+            </div>
+          )}
 
         {/* Tabs */}
         <div className="flex gap-1 bg-slate-900 border border-slate-800 rounded-xl p-1 w-full sm:w-fit overflow-x-auto scrollbar-none">

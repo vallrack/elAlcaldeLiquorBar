@@ -323,7 +323,7 @@ export default function PedidosPage() {
           )
         `)
         .eq('status', 'pendiente')
-        .gte('created_at', openSess.opened_at)
+        .or(`cash_session_id.eq.${openSess.id},created_at.gte.${openSess.opened_at}`)
         .order('created_at', { ascending: true });
 
       if (!error && data) {
@@ -333,7 +333,7 @@ export default function PedidosPage() {
           .from('sales')
           .select('id, invoice_number, table_or_reference, subtotal, created_at')
           .eq('status', 'pendiente')
-          .gte('created_at', openSess.opened_at)
+          .or(`cash_session_id.eq.${openSess.id},created_at.gte.${openSess.opened_at}`)
           .order('created_at', { ascending: true });
         if (simple) setPendingOrders(simple as unknown as PendingTableOrder[]);
       }

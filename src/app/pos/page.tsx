@@ -31,6 +31,9 @@ import {
   getCashAutoCloseSettings,
   CashAutoCloseSettings,
   resetShiftOperationalState,
+  getRecoverablePendingSummary,
+  recoverClosedShiftPendingAccounts,
+  RecoverablePendingSummary,
 } from '@/lib/cashAutoClose';
 import { ThermalReceipt } from '@/components/ThermalReceipt';
 import { SidebarLayout } from '@/components/SidebarLayout';
@@ -289,6 +292,8 @@ export default function POSPage() {
     timezone: 'America/Bogota',
   });
   const [autoCloseBanner, setAutoCloseBanner] = useState<string | null>(null);
+  const [recoverableInfo, setRecoverableInfo] = useState<RecoverablePendingSummary | null>(null);
+  const [recoveringShift, setRecoveringShift] = useState(false);
   const [closeCashModalOpen, setCloseCashModalOpen] = useState(false);
   const [openCashModalOpen, setOpenCashModalOpen] = useState(false);
   const [printerModalOpen, setPrinterModalOpen] = useState(false);
@@ -397,17 +402,6 @@ export default function POSPage() {
       .maybeSingle();
 
     if (!openSess) {
-      // Si la caja está cerrada, limpiar cualquier comanda huérfana de turnos previos
-      const { count: staleCount } = await supabase
-        .from('sales')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'pendiente');
-
-      if ((staleCount ?? 0) > 0) {
-        await resetShiftOperationalState('Limpieza automática — turno cerrado previo', null);
-        void fetchTables();
-        void fetchProducts();
-      }
       setPendingOrders([]);
       setNewOrderIds(new Set());
       setExpandedTable(null);
@@ -419,7 +413,7 @@ export default function POSPage() {
         .from('sales')
         .select('id, invoice_number, table_or_reference, subtotal, tip_amount, created_at, waiter_id, created_by, sale_items(waiter_id)')
         .eq('status', 'pendiente')
-        .gte('created_at', openSess.opened_at)
+        .or(`cash_session_id.eq.${openSess.id},created_at.gte.${openSess.opened_at}`)
         .order('created_at', { ascending: true }),
       supabase.from('profiles').select('id, full_name, role, active').eq('active', true),
     ]);
@@ -442,7 +436,7 @@ export default function POSPage() {
         .from('sales')
         .select('id, invoice_number, table_or_reference, subtotal, tip_amount, created_at, waiter_id, created_by')
         .eq('status', 'pendiente')
-        .gte('created_at', openSess.opened_at)
+        .or(`cash_session_id.eq.${openSess.id},created_at.gte.${openSess.opened_at}`)
         .order('created_at', { ascending: true });
       data = fb.data as typeof data;
     }
@@ -718,14 +712,20 @@ export default function POSPage() {
         return;
       }
 
-      const [autoRes, cfg] = await Promise.all([
+      const [autoRes, cfg, recSummary] = await Promise.all([
         autoCloseExpiredCashSessions(),
         getCashAutoCloseSettings(),
+        getRecoverablePendingSummary(),
       ]);
       setAutoCloseCfg(cfg);
+      setRecoverableInfo(recSummary);
       if (autoRes.closed_count > 0) {
         setAutoCloseBanner(
           `Se cerró automáticamente ${autoRes.closed_count} turno(s) vencido(s) por horario (${autoRes.auto_close_time} hora Colombia). Turno reiniciado en cero.`
+        );
+      } else if (autoRes.blocked_by_pending) {
+        setAutoCloseBanner(
+          `⚠ Auto-cierre pausado (${autoRes.auto_close_time} COL): hay ${autoRes.pending_count ?? 0} cuenta(s) por cobrar (${fmt(autoRes.pending_total ?? 0)}) abiertas en mesas. El turno sigue abierto para no perderlas.`
         );
       }
 
@@ -779,6 +779,11 @@ export default function POSPage() {
         );
         await fetchActiveSession();
         await Promise.all([fetchPending(), fetchTables(), fetchProducts()]);
+        setRecoverableInfo(await getRecoverablePendingSummary());
+      } else if (res.blocked_by_pending) {
+        setAutoCloseBanner(
+          `⚠ Auto-cierre pausado (${res.auto_close_time} COL): hay ${res.pending_count ?? 0} cuenta(s) por cobrar (${fmt(res.pending_total ?? 0)}) pendientes.`
+        );
       }
       setSummaryTick((t) => t + 1);
     }, 60_000);
@@ -1397,7 +1402,6 @@ export default function POSPage() {
     if (!profile) return;
     setCashActionBusy(true);
     setCashModalError(null);
-    await resetShiftOperationalState('Limpieza previa al abrir nuevo turno', profile.id);
     const initial = Number(openInitialCash || 0);
     const { error: err } = await supabase.from('cash_sessions').insert({
       cashier_id: profile.id,
@@ -1415,7 +1419,32 @@ export default function POSPage() {
     setOpenCashModalOpen(false);
     await fetchActiveSession();
     await Promise.all([fetchPending(), fetchTables(), fetchProducts()]);
+    setRecoverableInfo(await getRecoverablePendingSummary());
     setSummaryTick((t) => t + 1);
+  }
+
+  async function handleRecoverShiftAccounts() {
+    if (recoveringShift) return;
+    setRecoveringShift(true);
+    try {
+      const res = await recoverClosedShiftPendingAccounts(
+        recoverableInfo?.last_closed_session_id ?? null,
+        profile?.id ?? null
+      );
+      await fetchActiveSession();
+      await Promise.all([fetchPending(), fetchTables(), fetchProducts()]);
+      setRecoverableInfo(await getRecoverablePendingSummary());
+      setSummaryTick((t) => t + 1);
+      setAutoCloseBanner(
+        res.recovered_sales_count > 0
+          ? `✓ Recuperado: ${res.recovered_sales_count} cuenta(s) por cobrar (${fmt(res.recovered_total)}) restauradas${res.reopened_session ? ' y turno de caja reabierto' : ''}.`
+          : res.reopened_session
+            ? '✓ Turno anterior reabierto correctamente.'
+            : 'No se encontraron cuentas pendientes anuladas por recuperar.'
+      );
+    } finally {
+      setRecoveringShift(false);
+    }
   }
 
   async function handleQuickCloseCash(e: React.FormEvent) {
@@ -1768,6 +1797,32 @@ export default function POSPage() {
             </button>
           </div>
         )}
+
+        {recoverableInfo &&
+          (recoverableInfo.count > 0 ||
+            (!activeSessionId && recoverableInfo.last_auto_closed && recoverableInfo.last_closed_session_id)) && (
+            <div className="shrink-0 bg-cyan-950/50 border border-cyan-500/50 text-cyan-100 rounded-xl px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="font-bold text-cyan-300">
+                  {recoverableInfo.count > 0
+                    ? `🔄 Se detectaron ${recoverableInfo.count} cuenta(s) por cobrar (${fmt(recoverableInfo.total)}) anuladas en el último cierre.`
+                    : '🔄 El turno anterior se cerró automáticamente hace poco.'}
+                </p>
+                <p className="text-[11px] text-cyan-200/80">
+                  Puedes restaurar las cuentas pendientes en sus mesas y continuar el turno sin perder los pedidos.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={recoveringShift}
+                onClick={handleRecoverShiftAccounts}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-black text-xs shadow-md disabled:opacity-50"
+              >
+                {recoveringShift ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                {recoveringShift ? 'Restaurando…' : 'Restaurar Cuentas por Cobrar'}
+              </button>
+            </div>
+          )}
 
         {/* ── Tabs solo para móvil/tablet (< lg) ── */}
         <div className="lg:hidden grid grid-cols-3 gap-1.5 bg-slate-900 p-1 rounded-xl border border-slate-800 shrink-0">

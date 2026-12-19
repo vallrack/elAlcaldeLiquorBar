@@ -615,13 +615,15 @@ export default function ReportesPage() {
           cancelled_total: cancelledTotalExact,
         });
       }
-    } catch (e: unknown) {
-      setLoadError(e instanceof Error ? e.message : 'Error cargando reportes');
-    } finally {
-      setLoadingSummary(false);
-      setLoadingCharts(false);
-    }
-  }, []);
+      } catch (e: unknown) {
+        setLoadError(e instanceof Error ? e.message : 'Error cargando reportes');
+      } finally {
+        setLoadingSummary(false);
+        setLoadingCharts(false);
+      }
+    },
+    [profile?.id, profile?.role]
+  );
 
   const loadTopProducts = useCallback(
     async (from: string, to: string, win?: ExactShiftWindow | null) => {
@@ -786,13 +788,13 @@ export default function ReportesPage() {
         setOpenCashSessions((openData ?? []) as CashSessionReport[]);
       }
 
-      // 2. Historial de cierres de caja en el período
+      // 2. Historial de cierres de caja en el período (hora Colombia -05:00)
       let closedQuery = supabase
         .from('cash_sessions')
         .select('*, profiles(full_name)')
-        .eq('status', 'cerrada')
-        .gte('closed_at', from + 'T00:00:00Z')
-        .lte('closed_at', to + 'T23:59:59Z')
+        .in('status', ['cerrada', 'closed'])
+        .gte('closed_at', `${from}T00:00:00-05:00`)
+        .lte('closed_at', `${to}T23:59:59-05:00`)
         .order('closed_at', { ascending: false });
 
       if (!isPrivileged && profile?.id) {
@@ -805,17 +807,37 @@ export default function ReportesPage() {
         let closedPlainQuery = supabase
           .from('cash_sessions')
           .select('*')
-          .eq('status', 'cerrada')
-          .gte('closed_at', from + 'T00:00:00Z')
-          .lte('closed_at', to + 'T23:59:59Z')
+          .in('status', ['cerrada', 'closed'])
+          .gte('closed_at', `${from}T00:00:00-05:00`)
+          .lte('closed_at', `${to}T23:59:59-05:00`)
           .order('closed_at', { ascending: false });
 
         if (!isPrivileged && profile?.id) {
           closedPlainQuery = closedPlainQuery.eq('cashier_id', profile.id);
         }
 
-        const { data: closedPlain } = await closedPlainQuery;
-        setClosedCashSessions((closedPlain ?? []) as CashSessionReport[]);
+        const [{ data: closedPlain }, { data: profs }] = await Promise.all([
+          closedPlainQuery,
+          supabase.from('profiles').select('id, full_name'),
+        ]);
+        const profMap = new Map<string, string>(
+          (profs ?? []).map((p: { id: string; full_name: string }) => [p.id, p.full_name])
+        );
+        const hydrated = (
+          (closedPlain ?? []) as (CashSessionReport & {
+            cashier_id?: string | null;
+            user_id?: string | null;
+          })[]
+        ).map(
+          (row) => {
+            const cid = row.cashier_id ?? row.user_id ?? null;
+            return {
+              ...row,
+              profiles: cid && profMap.has(cid) ? { full_name: profMap.get(cid)! } : null,
+            };
+          }
+        );
+        setClosedCashSessions(hydrated);
       } else {
         setClosedCashSessions((closedData ?? []) as CashSessionReport[]);
       }

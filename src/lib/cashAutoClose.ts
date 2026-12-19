@@ -10,12 +10,31 @@ export interface CashAutoCloseSettings {
 export interface AutoCloseResult {
   closed_count: number;
   enabled: boolean;
+  blocked_by_pending?: boolean;
+  pending_count?: number;
+  pending_total?: number;
   shift_start_time?: string;
   auto_close_time: string;
   reset_result?: {
     cancelled_pending_count: number;
     released_tables_count: number;
   };
+}
+
+export interface RecoverablePendingSummary {
+  count: number;
+  total: number;
+  has_open_session: boolean;
+  last_closed_session_id: string | null;
+  last_closed_at: string | null;
+  last_auto_closed: boolean;
+}
+
+export interface RecoverShiftResult {
+  recovered_session_id: string | null;
+  reopened_session: boolean;
+  recovered_sales_count: number;
+  recovered_total: number;
 }
 
 const DEFAULT_START_TIME = '18:00';
@@ -254,8 +273,10 @@ export function getActiveShiftWindow(
  */
 export function getLatestBogotaCutoffIso(timeHHMM: string): string {
   const [hhStr, mmStr] = formatTimeHHMM(timeHHMM).split(':');
-  const hh = Math.min(23, Math.max(0, Number(hhStr) || 3));
-  const mm = Math.min(59, Math.max(0, Number(mmStr) || 0));
+  const parsedH = Number(hhStr);
+  const parsedM = Number(mmStr);
+  const hh = Number.isFinite(parsedH) ? Math.min(23, Math.max(0, parsedH)) : 3;
+  const mm = Number.isFinite(parsedM) ? Math.min(59, Math.max(0, parsedM)) : 0;
 
   const now = new Date();
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -463,6 +484,10 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
           return {
             closed_count: Number(r.closed_count ?? 0),
             enabled: Boolean(r.enabled ?? true),
+            blocked_by_pending: Boolean(r.blocked_by_pending ?? false),
+            pending_count: Number(r.pending_count ?? 0),
+            pending_total: Number(r.pending_total ?? 0),
+            shift_start_time: r.shift_start_time ? formatTimeHHMM(r.shift_start_time, DEFAULT_START_TIME) : undefined,
             auto_close_time: formatTimeHHMM(r.auto_close_time),
             reset_result: r.reset_result,
           };
@@ -489,6 +514,10 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
       return {
         closed_count: closedCount,
         enabled: Boolean(data.enabled ?? true),
+        blocked_by_pending: Boolean(data.blocked_by_pending ?? false),
+        pending_count: Number(data.pending_count ?? 0),
+        pending_total: Number(data.pending_total ?? 0),
+        shift_start_time: data.shift_start_time ? formatTimeHHMM(data.shift_start_time, DEFAULT_START_TIME) : undefined,
         auto_close_time: formatTimeHHMM(data.auto_close_time),
         reset_result: resetResult,
       };
@@ -502,6 +531,9 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
     return {
       closed_count: 0,
       enabled: false,
+      blocked_by_pending: false,
+      pending_count: 0,
+      shift_start_time: settings.shift_start_time,
       auto_close_time: settings.auto_close_time,
     };
   }
@@ -517,6 +549,31 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
     return {
       closed_count: 0,
       enabled: true,
+      blocked_by_pending: false,
+      pending_count: 0,
+      shift_start_time: settings.shift_start_time,
+      auto_close_time: settings.auto_close_time,
+    };
+  }
+
+  // Proteger cuentas por cobrar: nunca cerrar automáticamente si hay comandas pendientes
+  const { data: pendingRows } = await supabase
+    .from('sales')
+    .select('id, subtotal, tip_amount')
+    .eq('status', 'pendiente');
+
+  if ((pendingRows ?? []).length > 0) {
+    const pendingTotal = (pendingRows ?? []).reduce(
+      (acc, r) => acc + Number(r.subtotal ?? 0) + Number(r.tip_amount ?? 0),
+      0
+    );
+    return {
+      closed_count: 0,
+      enabled: true,
+      blocked_by_pending: true,
+      pending_count: (pendingRows ?? []).length,
+      pending_total: pendingTotal,
+      shift_start_time: settings.shift_start_time,
       auto_close_time: settings.auto_close_time,
     };
   }
@@ -550,7 +607,313 @@ export async function autoCloseExpiredCashSessions(): Promise<AutoCloseResult> {
   return {
     closed_count: closedCount,
     enabled: true,
+    blocked_by_pending: false,
+    pending_count: 0,
+    shift_start_time: settings.shift_start_time,
     auto_close_time: settings.auto_close_time,
     reset_result: resetResult,
+  };
+}
+
+async function findRecoverableCancelledSalesFallback(): Promise<
+  {
+    id: string;
+    invoice_number: number;
+    table_or_reference: string | null;
+    subtotal: number | null;
+    tip_amount: number | null;
+    stock_deducted: boolean | null;
+  }[]
+> {
+  const sinceIso = new Date(Date.now() - 72 * 60 * 60 * 1000).toISOString();
+  const minShiftIso = '2026-12-18T00:00:00-05:00';
+
+  const [auditRes, movRes, manualAuditRes, uncompletedRes] = await Promise.all([
+    supabase
+      .from('audit_logs')
+      .select('target_id')
+      .eq('action', 'CANCEL_PENDING_ON_CASH_CLOSE')
+      .gte('created_at', sinceIso),
+    supabase
+      .from('stock_movements')
+      .select('reference_id, reason')
+      .eq('type', 'cancellation')
+      .gte('created_at', sinceIso),
+    supabase
+      .from('audit_logs')
+      .select('target_id')
+      .in('action', ['CANCEL_PENDING_ORDER', 'VOID_SALE', 'DELETE_ORDER'])
+      .gte('created_at', sinceIso),
+    supabase
+      .from('sales')
+      .select('id, invoice_number, table_or_reference, subtotal, tip_amount, stock_deducted, status')
+      .eq('status', 'anulada')
+      .is('completed_at', null)
+      .is('paid_at', null)
+      .is('payment_method', null)
+      .gte('created_at', minShiftIso)
+      .order('created_at', { ascending: true }),
+  ]);
+
+  const manualCancelledIds = new Set<string>(
+    (manualAuditRes.data ?? []).map((a) => String(a.target_id)).filter(Boolean)
+  );
+  const candidateIds = new Set<string>();
+  for (const a of auditRes.data ?? []) {
+    if (a.target_id) candidateIds.add(String(a.target_id));
+  }
+  for (const m of movRes.data ?? []) {
+    const r = String(m.reason ?? '');
+    if (
+      m.reference_id &&
+      (r.startsWith('Reintegro por cierre') || r.startsWith('Reintegro por inicio de nuevo turno'))
+    ) {
+      candidateIds.add(String(m.reference_id));
+    }
+  }
+  for (const s of uncompletedRes.data ?? []) {
+    if (s.id && !manualCancelledIds.has(String(s.id))) {
+      candidateIds.add(String(s.id));
+    }
+  }
+
+  if (candidateIds.size === 0) return [];
+
+  const { data: sales } = await supabase
+    .from('sales')
+    .select('id, invoice_number, table_or_reference, subtotal, tip_amount, stock_deducted, status')
+    .in('id', Array.from(candidateIds))
+    .eq('status', 'anulada')
+    .gte('created_at', minShiftIso)
+    .order('created_at', { ascending: true });
+
+  return (sales ?? []) as {
+    id: string;
+    invoice_number: number;
+    table_or_reference: string | null;
+    subtotal: number | null;
+    tip_amount: number | null;
+    stock_deducted: boolean | null;
+  }[];
+}
+
+/**
+ * Consulta si hay cuentas por cobrar (comandas pendientes) anuladas en un cierre reciente
+ * o un turno recién cerrado automáticamente que puedan recuperarse.
+ */
+export async function getRecoverablePendingSummary(): Promise<RecoverablePendingSummary> {
+  try {
+    const { data, error } = await supabase.rpc('get_recoverable_pending_summary');
+    if (!error && data) {
+      return {
+        count: Number(data.count ?? 0),
+        total: Number(data.total ?? 0),
+        has_open_session: Boolean(data.has_open_session ?? false),
+        last_closed_session_id: data.last_closed_session_id ?? null,
+        last_closed_at: data.last_closed_at ?? null,
+        last_auto_closed: Boolean(data.last_auto_closed ?? false),
+      };
+    }
+  } catch {
+    // Fallback JS si la migración 018 aún no se ha aplicado
+  }
+
+  const [{ data: openSess }, { data: lastClosed }, cancelledSales] = await Promise.all([
+    supabase
+      .from('cash_sessions')
+      .select('id')
+      .in('status', ['abierta', 'open'])
+      .limit(1)
+      .maybeSingle(),
+    supabase
+      .from('cash_sessions')
+      .select('id, closed_at, auto_closed')
+      .in('status', ['cerrada', 'closed'])
+      .order('closed_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    findRecoverableCancelledSalesFallback(),
+  ]);
+
+  const total = cancelledSales.reduce(
+    (acc, s) => acc + Number(s.subtotal ?? 0) + Number(s.tip_amount ?? 0),
+    0
+  );
+
+  return {
+    count: cancelledSales.length,
+    total,
+    has_open_session: Boolean(openSess),
+    last_closed_session_id: lastClosed?.id ?? null,
+    last_closed_at: lastClosed?.closed_at ?? null,
+    last_auto_closed: Boolean(lastClosed?.auto_closed ?? false),
+  };
+}
+
+/**
+ * Reabre el último turno cerrado (si no hay uno abierto) y restaura las cuentas por cobrar
+ * anuladas durante un cierre automático o accidental, re-descontando su inventario.
+ */
+export async function recoverClosedShiftPendingAccounts(
+  sessionId?: string | null,
+  actorId?: string | null
+): Promise<RecoverShiftResult> {
+  try {
+    const { data, error } = await supabase.rpc('recover_closed_shift_pending_accounts', {
+      p_session_id: sessionId ?? null,
+      p_actor_id: actorId ?? null,
+    });
+    if (!error && data) {
+      return {
+        recovered_session_id: data.recovered_session_id ?? null,
+        reopened_session: Boolean(data.reopened_session ?? false),
+        recovered_sales_count: Number(data.recovered_sales_count ?? 0),
+        recovered_total: Number(data.recovered_total ?? 0),
+      };
+    }
+  } catch {
+    // Fallback JS si la migración 018 aún no se ha aplicado
+  }
+
+  const { data: openSess } = await supabase
+    .from('cash_sessions')
+    .select('id')
+    .in('status', ['abierta', 'open'])
+    .order('opened_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  let destSessionId: string | null = openSess?.id ?? null;
+  let reopened = false;
+
+  if (!destSessionId) {
+    const targetQuery = sessionId
+      ? supabase.from('cash_sessions').select('id, notes').eq('id', sessionId).maybeSingle()
+      : supabase
+          .from('cash_sessions')
+          .select('id, notes')
+          .in('status', ['cerrada', 'closed'])
+          .order('closed_at', { ascending: false })
+          .limit(1)
+          .maybeSingle();
+    const { data: targetSess } = await targetQuery;
+
+    if (targetSess?.id) {
+      const prevNotes = String(targetSess.notes ?? '').trim();
+      const nextNotes = prevNotes
+        ? `${prevNotes} | Reabierto para recuperar cuentas por cobrar`
+        : 'Reabierto para recuperar cuentas por cobrar';
+      const { error: reErr } = await supabase
+        .from('cash_sessions')
+        .update({
+          status: 'abierta',
+          closed_at: null,
+          actual_cash: null,
+          difference: null,
+          auto_closed: false,
+          notes: nextNotes,
+        })
+        .eq('id', targetSess.id);
+      if (!reErr) {
+        destSessionId = targetSess.id;
+        reopened = true;
+      }
+    }
+  }
+
+  const cancelledSales = await findRecoverableCancelledSalesFallback();
+  let recoveredCount = 0;
+  let recoveredTotal = 0;
+
+  for (const s of cancelledSales) {
+    if (!s.stock_deducted) {
+      const { data: items } = await supabase
+        .from('sale_items')
+        .select('product_id, quantity, products(is_combo)')
+        .eq('sale_id', s.id);
+
+      for (const it of (items ?? []) as unknown as {
+        product_id: string;
+        quantity: number;
+        products?: { is_combo?: boolean } | null;
+      }[]) {
+        if (it.products?.is_combo) {
+          const { data: comps } = await supabase
+            .from('combo_items')
+            .select('component_product_id, quantity_deducted')
+            .eq('parent_combo_id', it.product_id);
+          for (const c of comps ?? []) {
+            const { data: prod } = await supabase
+              .from('products')
+              .select('stock')
+              .eq('id', c.component_product_id)
+              .maybeSingle();
+            if (prod) {
+              const before = Number(prod.stock ?? 0);
+              const qty = Number(it.quantity ?? 0) * Number(c.quantity_deducted ?? 0);
+              const after = before - qty;
+              await supabase
+                .from('products')
+                .update({ stock: after, updated_at: new Date().toISOString() })
+                .eq('id', c.component_product_id);
+              await supabase.from('stock_movements').insert({
+                product_id: c.component_product_id,
+                type: 'sale',
+                quantity: -qty,
+                stock_before: before,
+                stock_after: after,
+                reason: `Re-descuento al recuperar cuenta por cobrar (Comanda #${s.invoice_number})`,
+                reference_id: s.id,
+                user_id: actorId ?? null,
+              });
+            }
+          }
+        } else {
+          const { data: prod } = await supabase
+            .from('products')
+            .select('stock')
+            .eq('id', it.product_id)
+            .maybeSingle();
+          if (prod) {
+            const before = Number(prod.stock ?? 0);
+            const qty = Number(it.quantity ?? 0);
+            const after = before - qty;
+            await supabase
+              .from('products')
+              .update({ stock: after, updated_at: new Date().toISOString() })
+              .eq('id', it.product_id);
+            await supabase.from('stock_movements').insert({
+              product_id: it.product_id,
+              type: 'sale',
+              quantity: -qty,
+              stock_before: before,
+              stock_after: after,
+              reason: `Re-descuento al recuperar cuenta por cobrar (Comanda #${s.invoice_number})`,
+              reference_id: s.id,
+              user_id: actorId ?? null,
+            });
+          }
+        }
+      }
+    }
+
+    const updatePayload: { status: string; stock_deducted: boolean; cash_session_id?: string } = {
+      status: 'pendiente',
+      stock_deducted: true,
+    };
+    if (destSessionId) updatePayload.cash_session_id = destSessionId;
+
+    const { error: updErr } = await supabase.from('sales').update(updatePayload).eq('id', s.id);
+    if (!updErr) {
+      recoveredCount += 1;
+      recoveredTotal += Number(s.subtotal ?? 0) + Number(s.tip_amount ?? 0);
+    }
+  }
+
+  return {
+    recovered_session_id: destSessionId,
+    reopened_session: reopened,
+    recovered_sales_count: recoveredCount,
+    recovered_total: recoveredTotal,
   };
 }

@@ -12,19 +12,21 @@ function getAdminClient() {
   });
 }
 
-function formatTimeHHMM(raw?: string | null): string {
-  if (!raw) return '03:00';
+function formatTimeHHMM(raw?: string | null, fallback = '03:00'): string {
+  if (!raw) return fallback;
   const parts = String(raw).split(':');
   if (parts.length >= 2) {
     return `${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}`;
   }
-  return '03:00';
+  return fallback;
 }
 
 function computeBogotaCutoffIso(timeHHMM: string): string {
   const [hhStr, mmStr] = formatTimeHHMM(timeHHMM).split(':');
-  const hh = Math.min(23, Math.max(0, Number(hhStr) || 3));
-  const mm = Math.min(59, Math.max(0, Number(mmStr) || 0));
+  const parsedH = Number(hhStr);
+  const parsedM = Number(mmStr);
+  const hh = Number.isFinite(parsedH) ? Math.min(23, Math.max(0, parsedH)) : 3;
+  const mm = Number.isFinite(parsedM) ? Math.min(59, Math.max(0, parsedM)) : 0;
 
   const now = new Date();
   const parts = new Intl.DateTimeFormat('en-CA', {
@@ -83,25 +85,44 @@ async function runAutoClose() {
 
   // 2. Respaldo directo en servidor con service_role (nunca depende de RLS ni de si audit_logs falla)
   let enabled = true;
+  let shiftStartTime = '18:00';
   let autoCloseTime = '03:00';
   try {
-    const { data: cfg } = await supabaseAdmin
+    const { data: cfg, error: cfgErr } = await supabaseAdmin
       .from('cash_settings')
-      .select('auto_close_enabled, auto_close_time')
+      .select('auto_close_enabled, shift_start_time, auto_close_time')
       .eq('id', 1)
       .maybeSingle();
-    if (cfg) {
+    if (!cfgErr && cfg) {
       enabled = Boolean(cfg.auto_close_enabled);
-      autoCloseTime = formatTimeHHMM(cfg.auto_close_time);
+      shiftStartTime = formatTimeHHMM((cfg as { shift_start_time?: string | null }).shift_start_time, '18:00');
+      autoCloseTime = formatTimeHHMM(cfg.auto_close_time, '03:00');
+    } else {
+      const { data: fbCfg } = await supabaseAdmin
+        .from('cash_settings')
+        .select('auto_close_enabled, auto_close_time')
+        .eq('id', 1)
+        .maybeSingle();
+      if (fbCfg) {
+        enabled = Boolean(fbCfg.auto_close_enabled);
+        autoCloseTime = formatTimeHHMM(fbCfg.auto_close_time, '03:00');
+      }
     }
   } catch {
-    // defaults 03:00
+    // defaults 18:00 -> 03:00
   }
 
   if (!enabled) {
     return NextResponse.json({
       ok: true,
-      result: { closed_count: 0, enabled: false, auto_close_time: autoCloseTime },
+      result: {
+        closed_count: 0,
+        enabled: false,
+        blocked_by_pending: false,
+        pending_count: 0,
+        shift_start_time: shiftStartTime,
+        auto_close_time: autoCloseTime,
+      },
       method: 'fallback',
     });
   }
@@ -115,6 +136,36 @@ async function runAutoClose() {
 
   if (queryErr) {
     return NextResponse.json({ error: queryErr.message }, { status: 500 });
+  }
+
+  if ((expiredSessions ?? []).length > 0) {
+    // Proteger cuentas por cobrar: nunca cerrar automáticamente si hay comandas pendientes
+    const { data: pendingRows } = await supabaseAdmin
+      .from('sales')
+      .select('id, subtotal, tip_amount')
+      .eq('status', 'pendiente');
+
+    const pendingCount = (pendingRows ?? []).length;
+    if (pendingCount > 0) {
+      const pendingTotal = (pendingRows ?? []).reduce(
+        (acc, r) => acc + Number(r.subtotal ?? 0) + Number(r.tip_amount ?? 0),
+        0
+      );
+      return NextResponse.json({
+        ok: true,
+        result: {
+          closed_count: 0,
+          enabled: true,
+          blocked_by_pending: true,
+          pending_count: pendingCount,
+          pending_total: pendingTotal,
+          shift_start_time: shiftStartTime,
+          auto_close_time: autoCloseTime,
+          cutoff_utc: cutoffIso,
+        },
+        method: 'fallback',
+      });
+    }
   }
 
   let closedCount = 0;
